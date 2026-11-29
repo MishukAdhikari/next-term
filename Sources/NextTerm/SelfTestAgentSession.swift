@@ -11,7 +11,7 @@ extension SelfTest {
     static let acpAgentStandIn = #"""
     #!/usr/bin/python3
     # A stand-in ACP agent for testing nxtrm agent: answers initialize, session/new, and a prompt with a message,
-    # a tool call, a plan, and (for a prompt containing "rm") a permission request.
+    # a tool call, a plan, an edit (for a prompt containing "patch") and (for one containing "rm") a permission request.
     import json, sys
     def send(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
     def upd(u): send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":u}})
@@ -34,6 +34,10 @@ extension SelfTest {
                 upd({"sessionUpdate":"tool_call","toolCallId":"t2","title":"Run rm -rf build","kind":"execute","status":"pending"})
                 send({"jsonrpc":"2.0","id":"perm1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t2"},"options":[{"optionId":"ok","name":"Allow once","kind":"allow_once"},{"optionId":"always","name":"Always allow","kind":"allow_always"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}})
                 continue
+            if "patch" in text:
+                # An edit whose result sends its output alone: the change row must stay.
+                upd({"sessionUpdate":"tool_call","toolCallId":"t3","title":"Edit app.py","kind":"edit","status":"in_progress","content":[{"type":"diff","path":"app.py","oldText":"a\nb\nc","newText":"a\nB\nc"}]})
+                upd({"sessionUpdate":"tool_call_update","toolCallId":"t3","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Edited app.py"}}]})
             upd({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"You said: " + text}})
             upd({"sessionUpdate":"usage_update","used":184000,"size":200000})
             send({"jsonrpc":"2.0","id":m["id"],"result":{"stopReason":"end_turn"}})

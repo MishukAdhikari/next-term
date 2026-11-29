@@ -101,6 +101,24 @@ import Testing
         #expect(session.tools["toolu_w"]?.changes.first?.path == "/project/new.py")
     }
 
+    /// The change row stays when the result comes, with the counts of Claude Code's own patch (plan 050 U7).
+    @Test func aResultKeepsTheChangeWithThePatchsCounts() {
+        let old = (1...30).map { "line \($0)" }.joined(separator: "\\n")
+        let new = old.replacingOccurrences(of: "line 12", with: "line twelve")
+        let (session, _) = session([
+            #"{"type":"assistant","message":{"id":"msg_6","role":"assistant","content":[{"type":"tool_use","id":"toolu_e","name":"Edit","input":{"file_path":"/project/a.txt","old_string":"OLD","new_string":"NEW"}}]},"parent_tool_use_id":null}"#
+                .replacingOccurrences(of: "OLD", with: old).replacingOccurrences(of: "NEW", with: new),
+            #"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_e","type":"tool_result","content":"The file has been updated."}]},"parent_tool_use_id":null}"#,
+            #"{"type":"assistant","message":{"id":"msg_7","role":"assistant","content":[{"type":"tool_use","id":"toolu_w","name":"Write","input":{"file_path":"/project/c.json","content":"{\n  \"a\": 2\n}"}}]},"parent_tool_use_id":null}"#,
+            #"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_w","type":"tool_result","content":"Updated."}]},"parent_tool_use_id":null,"tool_use_result":{"type":"update","filePath":"/project/c.json","structuredPatch":[{"oldStart":1,"oldLines":3,"newStart":1,"newLines":3,"lines":[" {","-  \"a\": 1","+  \"a\": 2"," }"]}]}}"#,
+        ])
+        #expect(session.tools["toolu_e"]?.status == .completed)
+        #expect(session.tools["toolu_e"]?.output == "The file has been updated.")
+        #expect(session.tools["toolu_e"]?.changes == [.init(path: "/project/a.txt", added: 1, removed: 1, created: false)])
+        #expect(session.tools["toolu_w"]?.changes == [.init(path: "/project/c.json", added: 1, removed: 1, created: false)])
+        #expect(session.tools["toolu_w"]?.output == "Updated.")
+    }
+
     @Test func todoWriteGivesThePlanAndNoToolCall() {
         let (session, _) = session([
             #"{"type":"assistant","message":{"id":"msg_6","role":"assistant","content":[{"type":"tool_use","id":"toolu_t","name":"TodoWrite","input":{"todos":[{"content":"Find the bug","status":"completed","activeForm":"Finding"},{"content":"Fix it","status":"in_progress","activeForm":"Fixing"},{"content":"Test","status":"pending","activeForm":"Testing"}]}}]},"parent_tool_use_id":null}"#,

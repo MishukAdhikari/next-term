@@ -10,14 +10,18 @@ public enum LiveChat {
     /// The agents whose sessions are read for a live chat. Others have none, and their tabs offer no chat view.
     public typealias Agent = AgentFormat
 
-    /// A file's change, as lines that begin with "+", "-" or " ".
+    /// A file's change, as lines that begin with "+", "-" or " ", and what it did to the file when the agent says
+    /// (apply_patch's Add, Update and Delete, or Claude Code's create and update).
     public struct Diff: Equatable, Sendable {
+        public typealias Action = AgentRecord.Edit.Action
         public var path: String
         public var lines: [String]
+        public var action: Action?
 
-        public init(path: String, lines: [String]) {
+        public init(path: String, lines: [String], action: Action? = nil) {
             self.path = path
             self.lines = lines
+            self.action = action
         }
 
         public var added: Int { lines.filter { $0.hasPrefix("+") }.count }
@@ -36,22 +40,25 @@ public enum LiveChat {
         }
     }
 
-    /// A tool the agent called: its name, one line saying what on (a command, a file, a pattern), and a change or a plan
-    /// when it made one.
+    /// A tool the agent called: its name, one line saying what on (a command, a file, a pattern), and the changes (one
+    /// per file, in the order it names them) or a plan when it made them.
     public struct ToolCall: Equatable, Sendable {
         public var id: String?
         public var name: String
         public var summary: String
-        public var diff: Diff?
+        public var diffs: [Diff]
         public var plan: [PlanStep]?
 
-        public init(id: String?, name: String, summary: String, diff: Diff? = nil, plan: [PlanStep]? = nil) {
+        public init(id: String?, name: String, summary: String, diff: Diff? = nil, diffs: [Diff] = [], plan: [PlanStep]? = nil) {
             self.id = id
             self.name = name
             self.summary = summary
-            self.diff = diff
+            self.diffs = diff.map { [$0] + diffs } ?? diffs
             self.plan = plan
         }
+
+        /// The first file's change.
+        public var diff: Diff? { diffs.first }
     }
 
     public enum Kind: Equatable, Sendable {
@@ -64,6 +71,10 @@ public enum LiveChat {
         case tool(ToolCall)
         /// A tool's answer, for the call with this id.
         case result(callID: String?, output: String, isError: Bool)
+        /// The change a tool's answer says it made (Claude Code's structuredPatch and create or update), for the call
+        /// with this id: it stands in for the change the call's input guessed. Empty lines: the answer names how, not
+        /// what (a created file's patch is empty).
+        case change(callID: String?, diff: Diff)
         /// The agent compacted its context here.
         case compacted
         /// A turn ended, with how long it took when the agent says.
@@ -169,37 +180,57 @@ public enum LiveChat {
     /// not shown; nor is a Claude Code system record of a kind not shown, or an image sent alone to Codex or Command
     /// Code (Claude Code's shows as "[Image]").
     public static func kinds(_ records: [AgentRecord], format: AgentFormat) -> [Kind] {
-        records.compactMap { (record: AgentRecord) -> Kind? in
-            if record.isSidechain { return nil }
-            switch record.kind {
-            case .prompt(let prompt):
-                if !prompt.text.isEmpty { return .user(prompt.text) }
-                return format == .claude && !prompt.images.isEmpty ? .user("[Image]") : nil
-            case .text(let text): return .text(text)
-            case .thought(let text): return .thinking(text)
-            case .toolCall(let call): return .tool(toolCall(call))
-            case .toolResult(let result):
-                return .result(callID: result.callID, output: result.output, isError: result.isError)
-            case .compacted: return .compacted
-            case .turnEnd(let ms): return .turnEnd(durationMs: ms)
-            case .error(let text, _): return .error(text)
-            case .queue(.enqueued(let text, let shown)): return .queued(text, shown: shown)
-            case .queue(.dequeued(let text)): return .unqueued(text)
-            case .queue(.cleared): return .unqueuedAll
-            case .unknown(let type?) where !type.hasPrefix("system:"): return .unknown(type)
-            case .unknown, .usage, .quiet, .interrupt, .toolExit: return nil
+        records.flatMap { (record: AgentRecord) -> [Kind] in
+            if record.isSidechain { return [] }
+            if case .toolResult(let result) = record.kind {
+                var out: [Kind] = [.result(callID: result.callID, output: result.output, isError: result.isError)]
+                if let change = change(result) { out.append(.change(callID: result.callID, diff: change)) }
+                return out
             }
+            return kind(record, format: format).map { [$0] } ?? []
         }
     }
 
-    /// A tool call as the chat shows it: one diff for all the files it changes, under the first one's path.
-    static func toolCall(_ call: AgentRecord.ToolCall) -> ToolCall {
-        var diff: Diff?
-        if let first = call.edits.first {
-            let lines: [String] = call.edits.flatMap(\.lines)
-            diff = Diff(path: first.path, lines: lines)
+    /// What the chat shows of one record that is not a tool's answer.
+    static func kind(_ record: AgentRecord, format: AgentFormat) -> Kind? {
+        switch record.kind {
+        case .prompt(let prompt):
+            if !prompt.text.isEmpty { return .user(prompt.text) }
+            return format == .claude && !prompt.images.isEmpty ? .user("[Image]") : nil
+        case .text(let text): return .text(text)
+        case .thought(let text): return .thinking(text)
+        case .toolCall(let call): return .tool(toolCall(call))
+        case .toolResult(let result):
+            return .result(callID: result.callID, output: result.output, isError: result.isError)
+        case .compacted: return .compacted
+        case .turnEnd(let ms): return .turnEnd(durationMs: ms)
+        case .error(let text, _): return .error(text)
+        case .queue(.enqueued(let text, let shown)): return .queued(text, shown: shown)
+        case .queue(.dequeued(let text)): return .unqueued(text)
+        case .queue(.cleared): return .unqueuedAll
+        case .unknown(let type?) where !type.hasPrefix("system:"): return .unknown(type)
+        case .unknown, .usage, .quiet, .interrupt, .toolExit: return nil
         }
-        return ToolCall(id: call.id, name: call.name, summary: call.summary, diff: diff, plan: call.plan)
+    }
+
+    /// The change a tool's answer records: its file, how, and the agent's own patch lines when it has them. Nil when
+    /// the answer names neither a patch nor how it changed the file.
+    static func change(_ result: AgentRecord.ToolResult) -> Diff? {
+        let lines: [String] = (result.patch ?? []).flatMap(\.lines)
+        let action: Diff.Action?
+        switch result.fileAction {
+        case .create?: action = .add
+        case .update?: action = .update
+        case nil: action = lines.isEmpty ? nil : .update
+        }
+        guard action != nil || !lines.isEmpty else { return nil }
+        return Diff(path: result.filePath ?? "", lines: lines, action: action)
+    }
+
+    /// A tool call as the chat shows it: one diff per file it changes, in the order it names them.
+    static func toolCall(_ call: AgentRecord.ToolCall) -> ToolCall {
+        let diffs: [Diff] = call.edits.map { Diff(path: $0.path, lines: $0.lines, action: $0.action) }
+        return ToolCall(id: call.id, name: call.name, summary: call.summary, diffs: diffs, plan: call.plan)
     }
 
     /// The session file a Command Code tab writes: `id`'s when its line resumed one, else the newest transcript (not its
@@ -246,9 +277,10 @@ public enum LiveChat {
         case .result(let id, let output, let isError): return .result(callID: id, output: m(output), isError: isError)
         case .tool(var call):
             call.summary = m(call.summary)
-            call.diff = call.diff.map { Diff(path: $0.path, lines: $0.lines.map(m)) }
+            call.diffs = call.diffs.map { Diff(path: $0.path, lines: $0.lines.map(m), action: $0.action) }
             call.plan = call.plan?.map { PlanStep(text: m($0.text), status: $0.status) }
             return .tool(call)
+        case .change(let id, let diff): return .change(callID: id, diff: Diff(path: diff.path, lines: diff.lines.map(m), action: diff.action))
         case .queued(let text, let shown): return .queued(m(text), shown: shown)
         case .unqueued(let text): return .unqueued(text.map(m))
         case .compacted, .turnEnd, .unknown, .unqueuedAll: return kind

@@ -309,7 +309,9 @@ public struct ClaudeStream: Sendable {
                     "toolCallId": .string(id),
                     "status": .string(failed ? "failed" : "completed"),
                 ]
-                let content = ACPWire.textContent(Self.resultText(block["content"]))
+                var content = ACPWire.textContent(Self.resultText(block["content"]))
+                // The change the tool made, from its own patch: exact counts, and a Write over a file reads as updated.
+                if let diff = Self.patchDiff(value["tool_use_result"] ?? value["toolUseResult"]) { content.append(diff) }
                 if !content.isEmpty { update["content"] = .array(content) }
                 updates.append(.object(["update": .object(update)]))
             case "text":
@@ -522,6 +524,34 @@ public struct ClaudeStream: Sendable {
         default:
             return []
         }
+    }
+
+    /// A tool result's change as ACP diff content, from Claude Code's structuredPatch: each hunk's kept and removed
+    /// lines are the old text, its kept and added lines the new, so a line diff of the two gives the patch's own
+    /// counts. Nil without a file and a patch (a created file's patch is empty: the call's own diff stays).
+    static func patchDiff(_ details: ACPWire.Value?) -> ACPWire.Value? {
+        guard let details, let path = details["filePath"]?.string, let hunks = details["structuredPatch"]?.array,
+              !hunks.isEmpty else { return nil }
+        var old: [String] = []
+        var new: [String] = []
+        for hunk in hunks {
+            for line in hunk["lines"]?.array ?? [] {
+                guard let text = line.string, let mark = text.first else { continue }
+                let rest = String(text.dropFirst())
+                switch mark {
+                case "-": old.append(rest)
+                case "+": new.append(rest)
+                case " ":
+                    old.append(rest)
+                    new.append(rest)
+                default: continue
+                }
+            }
+        }
+        var fields: [String: ACPWire.Value] = ["type": .string("diff"), "path": .string(path),
+                                               "newText": .string(new.joined(separator: "\n"))]
+        if details["type"]?.string != "create" { fields["oldText"] = .string(old.joined(separator: "\n")) }
+        return .object(fields)
     }
 
     /// A tool result's text: a string, or its text blocks joined.

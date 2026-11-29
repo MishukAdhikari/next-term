@@ -4,17 +4,20 @@ extension LiveChat {
     /// The live chat's items as the chat renderer's blocks (plan 041 U3):
     /// - prompts as prompts and the agent's words as Markdown;
     /// - reasoning folded;
-    /// - each tool call as a row with its result's output and its status, then the file it changed, then its plan;
+    /// - each tool call as a row with its result's output and its status, then one row per file it changed (with the
+    ///   counts of the agent's own patch when its answer has one, else of the call's input), then its plan;
     /// - compactions and errors as notes, and a turn's end as a closing line.
     ///
     /// A result is drawn in its call's row, never alone. A call with no result is running until a later turn end says
     /// the turn is over. `expanded`: the ids of the rows and reasoning the user opened.
     public static func blocks(_ items: [Item], expanded: Set<String> = []) -> [ChatBlock] {
         var results: [String: (output: String, isError: Bool)] = [:]
+        var answered: [String: Diff] = [:]
         var lastTurnEnd = -1
         for (index, item) in items.enumerated() {
             switch item.kind {
             case .result(let id?, let output, let isError): results[id] = (output, isError)
+            case .change(let id?, let diff): answered[id] = diff
             case .turnEnd: lastTurnEnd = index
             default: break
             }
@@ -42,10 +45,10 @@ extension LiveChat {
                 let tool = ChatTool(callID: callID, title: title(call), kind: toolKind(call.name), status: status,
                                     output: result?.output ?? "", expanded: expanded.contains(item.id))
                 blocks.append(ChatBlock(id: item.id, content: .tool(tool)))
-                if let diff = call.diff, !diff.lines.isEmpty {
-                    let created = diff.removed == 0 && ["write", "write_file", "create_file"].contains(call.name.lowercased())
-                    let change = ChatChange(toolID: callID, path: diff.path, added: diff.added, removed: diff.removed, created: created)
-                    blocks.append(ChatBlock(id: item.id + "#change", content: .change(change)))
+                for (number, diff) in changes(call, answered: call.id.flatMap { answered[$0] }).enumerated() {
+                    let change = ChatChange(toolID: callID, path: diff.path, added: diff.added, removed: diff.removed,
+                                            created: created(diff, tool: call.name))
+                    blocks.append(ChatBlock(id: item.id + "#change#\(number)", content: .change(change)))
                 }
                 if let plan = call.plan, !plan.isEmpty {
                     let entries: [ACPSession.PlanEntry] = plan.map { step in
@@ -59,7 +62,7 @@ extension LiveChat {
                     }
                     blocks.append(ChatBlock(id: item.id + "#plan", content: .plan(entries)))
                 }
-            case .result:
+            case .result, .change:
                 break
             case .compacted:
                 blocks.append(ChatBlock(id: item.id, content: .note(text: "The agent compacted its context here.", tone: .info)))
@@ -89,6 +92,44 @@ extension LiveChat {
             blocks.append(ChatBlock(id: "queued:note:" + (waiting.last?.id ?? ""), content: .note(text: words, tone: .info)))
         }
         return blocks
+    }
+
+    /// The files a call changed, one each: the call's own, with its answer's change standing in for a lone file's (the
+    /// agent's patch and whether it created or updated the file). A file with no lines is left out.
+    static func changes(_ call: ToolCall, answered: Diff?) -> [Diff] {
+        var diffs = call.diffs
+        if let answered {
+            if diffs.count <= 1 {
+                var diff = diffs.first ?? Diff(path: answered.path, lines: [])
+                if !answered.path.isEmpty { diff.path = answered.path }
+                if !answered.lines.isEmpty { diff.lines = answered.lines }
+                if let action = answered.action { diff.action = action }
+                diffs = [diff]
+            }
+        }
+        return diffs.filter { !$0.lines.isEmpty }
+    }
+
+    /// The file a change row's block id names ("<item>#change#<n>"), as the agent wrote its path: Open Diff's target.
+    public static func changePath(_ blockID: String, in items: [Item]) -> String? {
+        guard let mark = blockID.range(of: "#change#", options: .backwards), let number = Int(blockID[mark.upperBound...]),
+              number >= 0 else { return nil }
+        let itemID = String(blockID[..<mark.lowerBound])
+        guard let item = items.first(where: { $0.id == itemID }), case .tool(let call) = item.kind else { return nil }
+        var answered: Diff?
+        if let callID = call.id {
+            for later in items.reversed() {
+                if case .change(let id, let diff) = later.kind, id == callID { answered = diff; break }
+            }
+        }
+        let diffs = changes(call, answered: answered)
+        return number < diffs.count ? diffs[number].path : nil
+    }
+
+    /// Whether a change created its file: the agent says so, or (when it does not) a write tool added every line.
+    static func created(_ diff: Diff, tool: String) -> Bool {
+        if let action = diff.action { return action == .add }
+        return diff.removed == 0 && ["write", "write_file", "create_file"].contains(tool.lowercased())
     }
 
     /// A tool row's title as the agents' own screens write it: `Bash(npm test)`, or the name alone.

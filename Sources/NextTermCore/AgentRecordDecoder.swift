@@ -237,17 +237,15 @@ public enum AgentRecordDecoder {
         let path = (input["file_path"] ?? input["path"] ?? input["notebook_path"]) as? String
         var call = AgentRecord.ToolCall(id: id, name: name, summary: summary(input),
                                         background: input["run_in_background"] as? Bool == true)
+        // An edit's lines are a real line diff of the old text against the new, so one changed line of thirty counts
+        // +1 −1; the result's structuredPatch, when it comes, has the agent's own.
         if let old = (input["old_string"] ?? input["old_str"]) as? String, let new = (input["new_string"] ?? input["new_str"]) as? String {
-            let removed: [String] = lines(old, "-")
-            let added: [String] = lines(new, "+")
-            call.edits = [AgentRecord.Edit(path: path ?? "", lines: removed + added)]
+            call.edits = [AgentRecord.Edit(path: path ?? "", lines: UnifiedDiff.lineChanges(old: old, new: new), action: .update)]
         } else if let edits = input["edits"] as? [[String: Any]] {
             let all: [String] = edits.flatMap { (edit: [String: Any]) -> [String] in
-                let removed: [String] = lines(edit["old_string"] as? String ?? "", "-")
-                let added: [String] = lines(edit["new_string"] as? String ?? "", "+")
-                return removed + added
+                UnifiedDiff.lineChanges(old: edit["old_string"] as? String ?? "", new: edit["new_string"] as? String ?? "")
             }
-            call.edits = [AgentRecord.Edit(path: path ?? "", lines: all)]
+            call.edits = [AgentRecord.Edit(path: path ?? "", lines: all, action: .update)]
         } else if let path, let content = input["content"] as? String, ["write", "write_file", "create_file"].contains(name.lowercased()) {
             call.edits = [AgentRecord.Edit(path: path, lines: lines(content, "+"))]
         }

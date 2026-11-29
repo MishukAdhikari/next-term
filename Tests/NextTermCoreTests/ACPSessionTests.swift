@@ -79,6 +79,22 @@ import Testing
         #expect(session.lastMessage == "")
     }
 
+    /// A result that sends only its output keeps the change the call showed (plan 050 U7); one with a diff replaces it.
+    @Test func anUpdateWithoutADiffKeepsTheChange() {
+        var session = ACPSession()
+        session.prompted("edit")
+        session.apply(update: update(#"{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Edit app.py","kind":"edit","status":"in_progress","content":[{"type":"diff","path":"app.py","oldText":"a\nb","newText":"a\nc"}]}"#))
+        session.apply(update: update(#"{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}"#))
+        #expect(session.tools["t1"]?.changes == [.init(path: "app.py", added: 1, removed: 1, created: false)])
+        session.apply(update: update(#"{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"done"}}]}"#))
+        #expect(session.tools["t1"]?.changes == [.init(path: "app.py", added: 1, removed: 1, created: false)])
+        #expect(session.tools["t1"]?.output == "done")
+        session.apply(update: update(#"{"sessionUpdate":"tool_call_update","toolCallId":"t1","content":[{"type":"diff","path":"b.py","newText":"x"}]}"#))
+        #expect(session.tools["t1"]?.changes == [.init(path: "b.py", added: 1, removed: 0, created: true)])
+        #expect(ChatTranscript.changePath("change:t1:0", in: session) == "b.py")
+        #expect(ChatTranscript.changePath("change:t1:1", in: session) == nil && ChatTranscript.changePath("change:", in: session) == nil)
+    }
+
     @Test func eachStopReasonHasItsClosingLine() {
         #expect(ACPSession.StopReason.endTurn.words == "Done")
         #expect(ACPSession.StopReason.cancelled.words == "Stopped")

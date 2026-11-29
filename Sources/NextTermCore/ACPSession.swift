@@ -304,12 +304,14 @@ public struct ACPSession: Sendable {
         guard let content = update["content"]?.array else { return }
         var output: [String] = []
         var changes: [ToolCall.FileChange] = []
+        var sentDiff = false
         for block in content {
             switch block["type"]?.string {
             case "content":
                 let text = Self.text(of: block["content"])
                 if !text.isEmpty { output.append(text) }
             case "diff":
+                sentDiff = true
                 guard let path = block["path"]?.string else { continue }
                 let old = block["oldText"]?.string
                 let new = block["newText"]?.string ?? ""
@@ -319,9 +321,10 @@ public struct ACPSession: Sendable {
                 break
             }
         }
-        // Content replaces what the call showed (ACP's tool_call_update sends the whole list).
+        // Content replaces what the call showed (ACP's tool_call_update sends the whole list), but an update with no
+        // diff keeps the change shown before: an agent's result often sends its output alone.
         call.output = output.joined(separator: "\n")
-        call.changes = changes
+        if sentDiff { call.changes = changes }
     }
 
     /// Lines added and removed from `old` to `new`.

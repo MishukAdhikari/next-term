@@ -201,6 +201,16 @@ public struct ChatChange: Equatable, Sendable {
 
 /// The chat tab's transcript as blocks, the change between two of them, and the plain text MCP reads (plan 037 KTD3).
 public enum ChatTranscript {
+    /// The file a change row's block id names ("change:<call id>:<n>"): Open Diff's target.
+    public static func changePath(_ blockID: String, in session: ACPSession) -> String? {
+        guard blockID.hasPrefix("change:"), let colon = blockID.lastIndex(of: ":") else { return nil }
+        let start = blockID.index(blockID.startIndex, offsetBy: 7)
+        guard colon >= start, let number = Int(blockID[blockID.index(after: colon)...]) else { return nil }
+        let callID = String(blockID[start..<colon])
+        guard let changes = session.tools[callID]?.changes, number >= 0, number < changes.count else { return nil }
+        return changes[number].path
+    }
+
     /// How an answered request went, for its row's tint.
     public enum Outcome: String, Sendable {
         case allowed, rejected, cancelled, answered

@@ -55,7 +55,7 @@ import Testing
             Issue.record("\(kinds)")
             return
         }
-        #expect(edit.diff == LiveChat.Diff(path: "/p/a.swift", lines: ["-a", "-b", "+c"]))
+        #expect(edit.diff == LiveChat.Diff(path: "/p/a.swift", lines: ["-a", "-b", "+c"], action: .update))
         #expect(edit.diff?.added == 1 && edit.diff?.removed == 2)
         #expect(write.diff == LiveChat.Diff(path: "/p/new.md", lines: ["+one", "+two"]))
         #expect(plan.plan?.map(\.status) == [.done, .active, .pending])
@@ -84,7 +84,7 @@ import Testing
         #expect(kinds[2] == .tool(LiveChat.ToolCall(id: "c1", name: "shell", summary: "rg limit")))
         #expect(kinds[3] == .result(callID: "c1", output: "none", isError: false))
         if case .tool(let patch) = kinds[4] {
-            #expect(patch.diff == LiveChat.Diff(path: "src/a.ts", lines: ["-old", "+new"]) && patch.summary == "src/a.ts")
+            #expect(patch.diff == LiveChat.Diff(path: "src/a.ts", lines: ["-old", "+new"], action: .update) && patch.summary == "src/a.ts")
         } else {
             Issue.record("\(kinds[4])")
         }
@@ -225,7 +225,7 @@ import Testing
             .init(id: "10", kind: .unknown("new")),
         ]
         let blocks = LiveChat.blocks(items, expanded: ["2"])
-        #expect(blocks.map(\.id) == ["1", "2", "3", "5", "5#change", "6", "6#plan", "7", "8", "9"])
+        #expect(blocks.map(\.id) == ["1", "2", "3", "5", "5#change#0", "6", "6#plan", "7", "8", "9"])
         guard case .thought(let thought) = blocks[1].content, case .tool(let bash) = blocks[2].content,
               case .tool(let edit) = blocks[3].content, case .change(let change) = blocks[4].content,
               case .plan(let plan) = blocks[6].content, case .turnEnded(let words, _, _) = blocks[8].content,
@@ -389,5 +389,76 @@ import Testing
         let read = tail.read(path: url.path)
         #expect(read.reset)
         #expect(drain(&tail) == [.user("Again")])
+    }
+
+    // MARK: Change rows (plan 050 U7)
+
+    private func items(_ lines: [String], _ agent: LiveChat.Agent) -> [LiveChat.Item] {
+        var reader = LiveChat.Reader(agent: agent, masks: false)
+        return reader.feed(Data((lines.joined(separator: "\n") + "\n").utf8))
+    }
+
+    private func changes(_ blocks: [ChatBlock]) -> [(id: String, change: ChatChange)] {
+        blocks.compactMap { (block: ChatBlock) -> (id: String, change: ChatChange)? in
+            if case .change(let change) = block.content { return (block.id, change) }
+            return nil
+        }
+    }
+
+    @Test func anEditOfOneLineInThirtyCountsOneEach() {
+        let old = (1...30).map { "line \($0)" }.joined(separator: "\n")
+        let new = old.replacingOccurrences(of: "line 12", with: "line twelve")
+        let found = changes(LiveChat.blocks(items([
+            line(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "e", "name": "Edit",
+                                                                "input": ["file_path": "/p/a.txt", "old_string": old, "new_string": new]]]]]),
+        ], .claude)))
+        #expect(found.map { [$0.change.added, $0.change.removed] } == [[1, 1]])
+        #expect(found.first?.change.created == false)
+    }
+
+    @Test func aWriteReadsCreatedOrUpdatedAsItsAnswerSays() {
+        let blocks = LiveChat.blocks(items([
+            line(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "u", "name": "Write",
+                                                                "input": ["file_path": "/p/c.json", "content": "{\n  \"a\": 2\n}"]]]]]),
+            line(["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "u", "content": "ok"]]],
+                  "toolUseResult": ["type": "update", "filePath": "/p/c.json",
+                                    "structuredPatch": [["oldStart": 1, "oldLines": 3, "newStart": 1, "newLines": 3,
+                                                         "lines": [" {", "-  \"a\": 1", "+  \"a\": 2", " }"]]]]]),
+            line(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "n", "name": "Write",
+                                                                "input": ["file_path": "/p/new.md", "content": "one\ntwo\nthree"]]]]]),
+            line(["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "n", "content": "ok"]]],
+                  "toolUseResult": ["type": "create", "filePath": "/p/new.md", "structuredPatch": [] as [Any]]]),
+        ], .claude))
+        let found = changes(blocks)
+        #expect(found.map(\.change.path) == ["/p/c.json", "/p/new.md"])
+        #expect(found.map(\.change.created) == [false, true])
+        #expect(found.map { [$0.change.added, $0.change.removed] } == [[1, 1], [3, 0]])
+        // The change rows stay with their results in.
+        #expect(found.map(\.id).allSatisfy { $0.hasSuffix("#change#0") })
+    }
+
+    @Test func aPatchOfThreeFilesGivesThreeRowsAndThreeTargets() {
+        let patch = "*** Begin Patch\n*** Update File: src/a.ts\n@@\n-old\n+new\n*** Update File: src/b.ts\n@@\n keep\n+one\n+two\n"
+            + "*** Add File: src/c.ts\n+made\n*** End Patch"
+        let all = items([
+            line(["type": "response_item", "payload": ["type": "custom_tool_call", "name": "apply_patch", "call_id": "c2", "input": patch]]),
+            line(["type": "response_item", "payload": ["type": "custom_tool_call_output", "call_id": "c2", "output": "Done"]]),
+            line(["type": "event_msg", "payload": ["type": "task_complete", "duration_ms": 900]]),
+        ], .codex)
+        let blocks = LiveChat.blocks(all)
+        let found = changes(blocks)
+        #expect(found.map(\.change.path) == ["src/a.ts", "src/b.ts", "src/c.ts"])
+        #expect(found.map { [$0.change.added, $0.change.removed] } == [[1, 1], [2, 0], [1, 0]])
+        #expect(found.map(\.change.created) == [false, false, true])
+        let ids = found.map(\.id)
+        #expect(ids.map { String($0.suffix(9)) } == ["#change#0", "#change#1", "#change#2"])
+        #expect(ids.compactMap { LiveChat.changePath($0, in: all) } == ["src/a.ts", "src/b.ts", "src/c.ts"])
+        #expect(LiveChat.changePath("nothing#change#0", in: all) == nil && LiveChat.changePath(ids[0] + "9", in: all) == nil)
+        let shown = ChatPresentation.shown(blocks, folder: nil, home: nil, expanded: [])
+        let closing = shown.compactMap { (block: ChatBlock) -> String? in
+            if case .turnEnded(let words, _, _) = block.content { return words }
+            return nil
+        }
+        #expect(closing == ["Done in 1 s \u{00B7} 3 files changed +4 \u{2212}1"])
     }
 }

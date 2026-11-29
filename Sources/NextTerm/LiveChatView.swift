@@ -449,13 +449,13 @@ final class LiveChatView: NSView {
             if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
             refresh()
         case .diff(let id):
-            let toolID = id.hasSuffix("#change") ? String(id.dropLast(7)) : id
+            // The row's block id names its file: "<item>#change#<n>" live, "change:<call>:<n>" in a session.
             let found: String?
             switch source {
             case .live(let feed):
-                if let item = feed.items.first(where: { $0.id == toolID }), case .tool(let call) = item.kind { found = call.diff?.path } else { found = nil }
+                found = LiveChat.changePath(id, in: feed.items)
             case .session(let feed):
-                found = feed.session.tools[toolID]?.changes.first?.path
+                found = ChatTranscript.changePath(id, in: feed.session)
             }
             guard let path = found, !path.isEmpty else { return NSSound.beep() }
             let url = URL(fileURLWithPath: path.hasPrefix("/") ? path : (tab.directory as NSString).appendingPathComponent(path))

@@ -94,6 +94,17 @@ extension SelfTest {
         LiveChatView.showsTokenUsage = true
         chat.refresh()
 
+        // An edit whose result sends its output alone (plan 050 U7): its change row stays, with its counts.
+        chat.composer.textView.string = "patch app.py"
+        chat.composer.submit()
+        let patched = await wait(10) { says("You said: patch app.py") }
+        let changeRows: [ChatChange] = chat.shownBlocks.compactMap { block in
+            if case .change(let change) = block.content { return change } else { return nil }
+        }
+        check(patched && changeRows.map { "\($0.path) +\($0.added) \($0.removed)" } == ["app.py +1 1"],
+              "agent chat: an edit's change row stays after its result, with the change's own counts",
+              changeRows.map { "\($0.path) +\($0.added) -\($0.removed)" }.joined(separator: ", "))
+
         // A permission: the card from the session's own request; a choice answers the session's menu.
         chat.composer.textView.string = "please rm it"
         chat.composer.submit()

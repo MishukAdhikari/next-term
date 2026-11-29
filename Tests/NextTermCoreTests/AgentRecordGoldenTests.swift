@@ -32,6 +32,7 @@ import Testing
             return line
         case .result(let id, let output, _):
             return "result \(id ?? "-"): " + (output.components(separatedBy: "\n").first ?? "")
+        case .change(let id, let diff): return "change \(id ?? "-") \(diff.action?.rawValue ?? "-") " + diff.path
         case .compacted: return "compacted"
         case .turnEnd(let ms): return "turn end \(ms.map(String.init) ?? "-")"
         case .error(let text): return "error: " + text
@@ -77,8 +78,10 @@ import Testing
             "text: The redirect target changed.",
             "tool toolu_02 Edit(/work/demo/login.test.ts) diff /work/demo/login.test.ts",
             "result toolu_02: The file /work/demo/login.test.ts has been updated successfully.",
+            "change toolu_02 update /work/demo/login.test.ts",
             "tool toolu_03 Write(/work/demo/config.json) diff /work/demo/config.json",
             "result toolu_03: The file /work/demo/config.json has been updated successfully.",
+            "change toolu_03 update /work/demo/config.json",
             "tool toolu_04 Bash(npm test)",
             "result toolu_04: ok 1 - login case 1 passes",
             "tool toolu_05 Bash(rm -rf build)",
@@ -131,13 +134,9 @@ import Testing
         let edit = Self.changes(blocks, "toolu_02")
         let write = Self.changes(blocks, "toolu_03")
         #expect(edit.map(\.path) == ["/work/demo/login.test.ts"] && write.map(\.path) == ["/work/demo/config.json"])
-        withKnownIssue("Edit counts are guessed from the input: one changed line counts as +3 -3") {
-            #expect(edit.first.map { [$0.added, $0.removed] } == [1, 1])
-        }
-        withKnownIssue("A Write over an existing file shows as Created, with every line added") {
-            #expect(write.first?.created == false)
-            #expect(write.first.map { [$0.added, $0.removed] } == [1, 1])
-        }
+        #expect(edit.first.map { [$0.added, $0.removed] } == [1, 1])
+        #expect(write.first?.created == false)
+        #expect(write.first.map { [$0.added, $0.removed] } == [1, 1])
     }
 
     @Test func claudeRejectionIsNotAFailure() throws {
@@ -303,10 +302,7 @@ import Testing
     @Test func codexPatchIsOneRowPerFile() throws {
         let blocks = LiveChat.blocks(try items("codex-full.jsonl", .codex))
         let changes = Self.changes(blocks, "call_2")
-        #expect(changes.first?.path == "src/a.ts")
-        withKnownIssue("A three-file patch shows as one row under its first file") {
-            #expect(changes.map(\.path) == ["src/a.ts", "src/b.ts", "src/c.ts"])
-        }
+        #expect(changes.map(\.path) == ["src/a.ts", "src/b.ts", "src/c.ts"])
     }
 
     @Test func codexInterruptStopsTheOpenRow() throws {

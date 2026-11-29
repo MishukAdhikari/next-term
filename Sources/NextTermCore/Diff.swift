@@ -231,6 +231,38 @@ public enum UnifiedDiff {
         return out.joined(separator: "\n") + "\n"
     }
 
+    /// The lines from `old` to `new`, each marked "-" (removed), "+" (added) or " " (kept), in file order: a real line
+    /// diff, so one changed line of thirty is one "-" and one "+". An empty text has no lines.
+    public static func lineChanges(old: String, new: String) -> [String] {
+        let before: [String] = old.isEmpty ? [] : old.components(separatedBy: "\n")
+        let after: [String] = new.isEmpty ? [] : new.components(separatedBy: "\n")
+        var removed = Set<Int>()
+        var inserted = Set<Int>()
+        for change in after.difference(from: before) {
+            switch change {
+            case .remove(let offset, _, _): removed.insert(offset)
+            case .insert(let offset, _, _): inserted.insert(offset)
+            }
+        }
+        var out: [String] = []
+        out.reserveCapacity(before.count + inserted.count)
+        var i = 0, j = 0
+        while i < before.count || j < after.count {
+            if i < before.count, removed.contains(i) {
+                out.append("-" + before[i])
+                i += 1
+            } else if j < after.count, inserted.contains(j) || i >= before.count {
+                out.append("+" + after[j])
+                j += 1
+            } else {
+                out.append(" " + before[i])
+                i += 1
+                j += 1
+            }
+        }
+        return out
+    }
+
     /// A hunk's "@@" line and its lines.
     static func lines(of hunk: DiffHunk) -> [String] {
         var out = ["@@ -\(hunk.oldStart),\(hunk.oldCount) +\(hunk.newStart),\(hunk.newCount) @@" + (hunk.section.isEmpty ? "" : " " + hunk.section)]
