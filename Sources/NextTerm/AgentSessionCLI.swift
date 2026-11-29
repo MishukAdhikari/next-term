@@ -153,6 +153,8 @@ final class AgentSessionRunner {
     var agentVersion: String?
     var model: String?
     var sessionID: String?
+    /// The agent's prompts take audio, as its ACP initialize said: the app shows the composer's mic for it (plan 050 R38).
+    var acceptsAudio = false
 
     private let process = Process()
     private let toAgent = Pipe()
@@ -407,7 +409,7 @@ final class AgentSessionRunner {
             fields = (session.lastStop == nil ? "state=idle:" : "state=done:") + fields
         }
         // A new version, model or session id is reported too, though the tab's state stays the same.
-        let key = [fields, agentVersion ?? "", model ?? "", sessionID ?? ""].joined(separator: "\n")
+        let key = [fields, agentVersion ?? "", model ?? "", sessionID ?? "", acceptsAudio ? "audio" : ""].joined(separator: "\n")
         guard key != lastReport else { return }
         let stateChanged = !lastReport.hasPrefix(fields + "\n")
         lastReport = key
@@ -424,6 +426,7 @@ final class AgentSessionRunner {
         if let agentVersion { update["agent_version"] = agentVersion }
         if let model { update["model"] = model }
         if let sessionID { update["session_id"] = sessionID }
+        if acceptsAudio { update["accepts_audio"] = true }
         callApp(update, timeout: 2) { [weak self] answer in
             guard let self else { return }
             if stateChanged { self.write(osc) }
@@ -743,6 +746,7 @@ final class ACPDriver: AgentSessionDriver {
                 return self.runner.fatal("\(self.agent.name) speaks ACP version \(result["protocolVersion"]?.int.map(String.init) ?? "?"); Next Term speaks version 1.")
             }
             self.capabilities = ACPWire.PromptCapabilities(initializeResult: result)
+            self.runner.acceptsAudio = self.capabilities.audio
             self.newSession()
         }
     }

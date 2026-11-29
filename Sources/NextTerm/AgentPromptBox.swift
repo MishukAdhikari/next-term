@@ -12,10 +12,22 @@ import NextTermCore
 /// a click on the chip lists them. "/" at the start opens a menu of the agent's commands (SlashMenu): ↑ ↓ choose, Tab
 /// completes, Return sends; a command that opens a screen of the agent's own shows the terminal when sent from the chat.
 /// View › Prompt Box shows it for a tab; its key moves the keyboard between it and the terminal.
+/// For an agent with a voice input of its own (AgentVoice, plan 050 R38), a mic beside Send starts macOS dictation into
+/// the box, so the words can be changed before they go; Next Term records nothing. For a terminal Claude Code tab its
+/// menu also hands off to Claude Code's own voice mode.
 final class AgentPromptBox: NSView, NSTextViewDelegate {
     let textView = PromptTextView()
     private let scroll = NSScrollView()
     private let send = NSButton()
+    /// The mic (plan 050 R38): shown only for an agent that takes voice input.
+    let mic = NSButton()
+    private let buttons = NSStackView()
+    /// Dictation was started from the mic and has not ended: the mic shows filled.
+    private(set) var dictating = false
+    /// What the mic offers for the tab's agent now.
+    private(set) var voice = AgentPromptBox.Voice()
+    /// "Use Claude Code's Voice": the chat shows the terminal first; with none, the terminal takes the keyboard here.
+    var onVoiceHandOff: (() -> Void)?
     private var heightConstraint: NSLayoutConstraint?
     /// The chips, the note and the text, top to bottom; a hidden one takes no room.
     private let column = NSStackView()
@@ -127,14 +139,29 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         send.setAccessibilityLabel("Send")
         send.translatesAutoresizingMaskIntoConstraints = false
         send.refusesFirstResponder = true
-        addSubview(send)
+
+        mic.isBordered = false
+        mic.imagePosition = .imageOnly
+        mic.target = self
+        mic.action = #selector(micClicked)
+        mic.translatesAutoresizingMaskIntoConstraints = false
+        mic.refusesFirstResponder = true
+        mic.isHidden = true
+        buttons.orientation = .horizontal
+        buttons.spacing = 4
+        buttons.alignment = .bottom
+        buttons.detachesHiddenViews = true
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+        buttons.addArrangedSubview(mic)
+        buttons.addArrangedSubview(send)
+        addSubview(buttons)
 
         let height = scroll.heightAnchor.constraint(equalToConstant: 18)
         heightConstraint = height
         NSLayoutConstraint.activate([
             column.topAnchor.constraint(equalTo: topAnchor, constant: 9),
             column.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            column.trailingAnchor.constraint(equalTo: send.leadingAnchor, constant: -8),
+            column.trailingAnchor.constraint(equalTo: buttons.leadingAnchor, constant: -8),
             column.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
             scroll.widthAnchor.constraint(equalTo: column.widthAnchor),
             noteLabel.widthAnchor.constraint(equalTo: column.widthAnchor),
@@ -144,13 +171,17 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
             strip.topAnchor.constraint(equalTo: stripScroll.contentView.topAnchor),
             strip.heightAnchor.constraint(equalToConstant: AttachmentChip.height),
             height,
-            send.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            send.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
+            buttons.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            buttons.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
             send.widthAnchor.constraint(equalToConstant: 22),
             send.heightAnchor.constraint(equalToConstant: 22),
+            mic.widthAnchor.constraint(equalToConstant: 22),
+            mic.heightAnchor.constraint(equalToConstant: 22),
         ])
         setAccessibilityElement(false)
         NotificationCenter.default.addObserver(self, selector: #selector(reviewChanged(_:)), name: ReviewDraft.changed, object: nil)
+        // An agent's version, once looked for, may bring the mic.
+        NotificationCenter.default.addObserver(self, selector: #selector(versionsChanged), name: AgentCLIManager.changed, object: nil)
         refreshPlaceholder()
         textChanged()
     }
@@ -175,6 +206,111 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
             textView.setAccessibilityHelp(placeholder)
         }
         refreshReview() // the tab may be in another folder now
+        refreshVoice() // or run another agent
+    }
+
+    // MARK: voice
+
+    /// What the mic offers: shown for an agent that takes voice input, and with the hand-off to its own voice mode.
+    struct Voice: Equatable {
+        var shown = false
+        var handOff = false
+    }
+
+    /// The tab's agent and its version: an agent session's as it reports them, else the agent running here and the
+    /// version along PATH (as list_agent_clis has it).
+    private func currentVoice() -> Voice {
+        guard let tab else { return Voice() }
+        if tab.runsAgentSession, let report = AgentSessionSocket.reports[tab.id] {
+            return Voice(shown: AgentVoice.supports(agent: report.agentID, version: report.version, audio: report.audio), handOff: false)
+        }
+        guard let agent = tab.localAgent else { return Voice() }
+        let id: String = agent.rawValue
+        // Only an agent with voice is looked for along PATH.
+        guard AgentVoice.minimums[id] != nil else { return Voice() }
+        let version: String? = AgentCLIManager.shared.installedVersion(id)
+        let ssh: Bool = tab.programsInFront.contains { ($0 as NSString).lastPathComponent == "ssh" }
+        return Voice(shown: AgentVoice.supports(agent: id, version: version),
+                     handOff: AgentVoice.canHandOff(agent: id, version: version, remote: tab.remote != nil || ssh, session: false))
+    }
+
+    @objc private func versionsChanged() { refreshVoice() }
+
+    /// Shows or hides the mic for the tab's agent, and enables it while the box can type into the tab.
+    func refreshVoice() {
+        let now = currentVoice()
+        if now != voice {
+            voice = now
+            mic.isHidden = !now.shown
+            mic.menu = now.handOff ? voiceMenu() : nil
+            if !now.shown, dictating { endDictation() }
+        }
+        let editable: Bool = tab.map { MCPControl.canType($0) } ?? false
+        mic.isEnabled = editable
+        refreshMic(editable: editable)
+    }
+
+    private func refreshMic(editable: Bool) {
+        let symbol = dictating ? "mic.fill" : "mic"
+        let label = dictating ? "Stop dictation" : "Start dictation"
+        mic.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
+        mic.contentTintColor = !editable ? Theme.system(.tertiaryLabel) : (dictating ? Theme.system(.accent) : Theme.system(.secondaryLabel))
+        mic.setAccessibilityLabel(label)
+        if !editable {
+            mic.toolTip = "Dictation is off: the tab can\u{2019}t take typing now"
+            mic.setAccessibilityHelp(mic.toolTip)
+        } else if voice.handOff {
+            mic.toolTip = (dictating ? "Stop dictation" : "Dictate into the message") + " \u{00B7} Control-click to use Claude Code\u{2019}s own voice"
+            mic.setAccessibilityHelp("Dictated words go in the message, for you to change before sending. More options in its menu.")
+        } else {
+            mic.toolTip = dictating ? "Stop dictation" : "Dictate into the message"
+            mic.setAccessibilityHelp("Dictated words go in the message, for you to change before sending.")
+        }
+    }
+
+    private func voiceMenu() -> NSMenu {
+        let menu = NSMenu()
+        let dictate = NSMenuItem(title: "Dictate into the Message", action: #selector(micClicked), keyEquivalent: "")
+        dictate.target = self
+        menu.addItem(dictate)
+        let handOff = NSMenuItem(title: AgentVoice.handOffTitle, action: #selector(handOffClicked), keyEquivalent: "")
+        handOff.target = self
+        handOff.toolTip = AgentVoice.handOffHint
+        menu.addItem(handOff)
+        return menu
+    }
+
+    /// The mic: dictation starts in the box, or ends when it runs.
+    @objc private func micClicked() {
+        guard let tab, MCPControl.canType(tab) else { return NSSound.beep() }
+        dictating ? endDictation() : startDictation()
+    }
+
+    /// The box takes the keyboard and macOS dictation starts there; the words land in the box.
+    func startDictation() {
+        guard let window else { return }
+        if window.firstResponder !== textView { window.makeFirstResponder(textView) }
+        textView.startDictation()
+        dictating = true
+        refreshMic(editable: true)
+    }
+
+    /// Ends dictation started from the mic: a second click, Esc, or the keyboard leaving the box.
+    func endDictation(tellSystem: Bool = true) {
+        guard dictating else { return }
+        dictating = false
+        if tellSystem { textView.stopDictation() }
+        refreshMic(editable: tab.map { MCPControl.canType($0) } ?? false)
+    }
+
+    /// "Use Claude Code's Voice": the terminal takes the keyboard, with the key to hold.
+    @objc private func handOffClicked() {
+        endDictation()
+        if let onVoiceHandOff { return onVoiceHandOff() }
+        guard let tab else { return }
+        window?.makeFirstResponder(tab.view)
+        tab.view.showNote(AgentVoice.handOffHint)
     }
 
     // MARK: sending
@@ -186,6 +322,7 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     /// fails keeps the text and the chips, and says why.
     /// Review comments in the chip go first, as the diff's Send words them, and are cleared only once the message went.
     func submit() {
+        endDictation()
         let text = textView.string
         if !attachments.isEmpty { return submitWithImages(text) }
         guard let tab, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, MCPControl.canType(tab) else { return }
@@ -540,8 +677,23 @@ final class PromptTextView: NSTextView {
         return made
     }
 
+    /// The self-test's stand-in for macOS dictation: the action it would send, in place of sending it.
+    static var dictationForTest: ((Selector) -> Void)?
+
+    /// macOS dictation, into this view (it has the keyboard): the action Edit › Start Dictation sends.
+    func startDictation() { dictation(Selector(("startDictation:"))) }
+
+    func stopDictation() { dictation(Selector(("stopDictation:"))) }
+
+    private func dictation(_ action: Selector) {
+        if let test = Self.dictationForTest { return test(action) }
+        NSApp.sendAction(action, to: nil, from: self)
+    }
+
     override func resignFirstResponder() -> Bool {
         let made = super.resignFirstResponder()
+        // The system ends dictation as the keyboard leaves.
+        if made { owner?.endDictation(tellSystem: false) }
         if made { owner?.slashMenu.hide() }
         owner?.needsDisplay = true
         return made
@@ -590,6 +742,7 @@ final class PromptTextView: NSTextView {
 
     /// Esc: an empty box sends it to the terminal (an agent stops on it); else the text's selection goes, as Esc does.
     private func escapePressed() {
+        if owner?.dictating == true { return owner?.endDictation() ?? () }
         if string.isEmpty { owner?.escape() } else { setSelectedRange(NSRange(location: selectedRange().location, length: 0)) }
     }
 

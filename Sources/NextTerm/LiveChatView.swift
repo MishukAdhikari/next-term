@@ -141,6 +141,15 @@ final class LiveChatView: NSView {
             feed.lookSoon()
             if command?.opensScreen == true { self.onShowTerminal?() }
         }
+        // "Use Claude Code's Voice" (plan 050 KTD4): the agent's own screen, with the keyboard and the key to hold. Its
+        // voice mode lives in its line there, so the words land there, not in the composer.
+        composer.onVoiceHandOff = { [weak self] in
+            guard let self else { return }
+            let tab = self.tab
+            self.onShowTerminal?()
+            tab.view.window?.makeFirstResponder(tab.view)
+            tab.view.showNote(AgentVoice.handOffHint)
+        }
         setAccessibilityLabel("Chat view of the agent\u{2019}s session")
 
         // The plan row (plan 048 R4): the latest plan's progress while it has steps left; a click shows the checklist.

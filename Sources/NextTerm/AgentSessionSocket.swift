@@ -40,6 +40,8 @@ enum AgentSessionSocket {
         var folder: String? = nil
         /// The session's journal, which its chat view replays (plan 047): only a path in the app's own journal folder.
         var journal: String? = nil
+        /// The agent's prompts take audio (its ACP initialize said so): the composer shows its mic (plan 050 R38).
+        var audio = false
     }
 
     /// Each session tab's last report, by tab id. Main thread.
@@ -179,6 +181,7 @@ enum AgentSessionSocket {
         let agentID = (arguments["agent_id"] as? String).flatMap { ACPAgent.named($0)?.id }
         report.agentID = agentID
         report.version = (arguments["agent_version"] as? String).map { ACPSession.oneLine($0, limit: 64) }.flatMap { $0.isEmpty ? nil : $0 }
+        report.audio = arguments["accepts_audio"] as? Bool ?? false
         report.model = (arguments["model"] as? String).map { ACPSession.oneLine($0, limit: 120) }.flatMap { $0.isEmpty ? nil : $0 }
         report.sessionID = (arguments["session_id"] as? String).flatMap { AgentSessionVersion.isSessionID($0) ? $0 : nil }
         report.folder = (arguments["folder"] as? String).flatMap { $0.hasPrefix("/") ? $0 : nil }

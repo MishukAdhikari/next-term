@@ -53,6 +53,65 @@ extension SelfTest {
         _ = await wait(20) { agentTab.status.integrated }
         guard let agentGroup = holder.groups.first(where: { $0.contains(agentTab) }) else { return check(false, "prompt box: a second tab opens") }
         await agentChangeChecks(holder: holder, tab: agentTab, pane: agentGroup.paneView(agentTab), base: base)
+        await voiceChecks(holder: holder, tab: agentTab, pane: agentGroup.paneView(agentTab), base: base)
+    }
+
+    /// The mic (plan 050 U29, AE8): a Claude Code stand-in at 2.1.70 gets one, with the hand-off in its menu; a click gives
+    /// the box the keyboard and starts dictation (the action it sends, caught by the test's hook, not real dictation);
+    /// a second click ends it; a Codex stand-in gets none.
+    private static func voiceChecks(holder: TerminalWindowController, tab: TerminalTab, pane: PaneView, base: String) async {
+        let fm = FileManager.default
+        let claude = base + "/bin/claude"
+        try? "#!/bin/sh\nexec cat > /dev/null\n".write(toFile: claude, atomically: true, encoding: .utf8)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude)
+        AgentCLIManager.versionsForTest = ["claude": "2.1.70", "codex": "0.154.0"]
+        var actions: [String] = []
+        PromptTextView.dictationForTest = { (action: Selector) in actions.append(NSStringFromSelector(action)) }
+        defer {
+            AgentCLIManager.versionsForTest = nil
+            PromptTextView.dictationForTest = nil
+        }
+        func settled(_ kind: AgentKind?) async -> Bool { await wait(10) { holder.refreshPaneHeaders(); return tab.localAgent == kind } }
+        tab.view.send(txt: ShellQuote.quote(claude) + "\r")
+        guard await settled(.claude) else {
+            return check(false, "prompt box voice: a Claude Code stand-in runs", "agent \(String(describing: tab.localAgent))")
+        }
+        pane.setPromptBox(shown: true)
+        guard let box = pane.promptBox else { return check(false, "prompt box voice: the box shows over Claude Code") }
+        box.refreshPlaceholder()
+        check(!box.mic.isHidden && box.mic.isEnabled, "prompt box voice: Claude Code 2.1.70 shows the mic",
+              "hidden \(box.mic.isHidden), enabled \(box.mic.isEnabled)")
+        check(box.mic.menu?.items.contains { $0.title == AgentVoice.handOffTitle } == true,
+              "prompt box voice: a terminal Claude Code tab offers its own voice in the mic's menu")
+        check(box.mic.accessibilityLabel() == "Start dictation", "prompt box voice: the mic says Start dictation",
+              box.mic.accessibilityLabel() ?? "none")
+        holder.window?.makeFirstResponder(tab.view)
+        box.mic.performClick(nil)
+        check(holder.window?.firstResponder === box.textView && actions == ["startDictation:"] && box.dictating,
+              "prompt box voice: a click gives the box the keyboard and starts dictation", actions.joined(separator: ","))
+        check(box.mic.accessibilityLabel() == "Stop dictation", "prompt box voice: while dictating the mic says Stop dictation",
+              box.mic.accessibilityLabel() ?? "none")
+        box.mic.performClick(nil)
+        check(actions == ["startDictation:", "stopDictation:"] && !box.dictating, "prompt box voice: a second click ends dictation",
+              actions.joined(separator: ","))
+        box.mic.performClick(nil)
+        holder.window?.makeFirstResponder(tab.view)
+        check(!box.dictating, "prompt box voice: the keyboard leaving the box ends dictation")
+        pane.setPromptBox(shown: false)
+        let codex = base + "/bin/codex"
+        tab.view.send(txt: "\u{03}")
+        _ = await settled(nil)
+        tab.view.send(txt: ShellQuote.quote(codex) + "\r")
+        guard await settled(.codex) else {
+            return check(false, "prompt box voice: a Codex stand-in runs", "agent \(String(describing: tab.localAgent))")
+        }
+        pane.setPromptBox(shown: true)
+        let codexBox = pane.promptBox
+        codexBox?.refreshPlaceholder()
+        check(codexBox?.mic.isHidden == true, "prompt box voice: Codex shows no mic")
+        pane.setPromptBox(shown: false)
+        tab.view.send(txt: "\u{03}")
+        _ = await settled(nil)
     }
 
     /// The box belongs to the tab's agent: it closes when the agent ends, and when another agent takes its place; the
