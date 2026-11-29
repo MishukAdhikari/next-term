@@ -497,7 +497,8 @@ public enum GitOutput {
         if has("CONFLICT (") || has("Could not apply") || has("Applying autostash resulted in conflicts") || has("fix conflicts") { return .conflicts }
         if has("Host key verification failed") || has("REMOTE HOST IDENTIFICATION HAS CHANGED") { return .hostKey }
         if has("Permission denied (publickey") || has("Authentication failed") || has("could not read Username") || has("could not read Password")
-            || has("terminal prompts disabled") || has("unable to read askpass response") || has("Device not configured") {
+            || has("terminal prompts disabled") || has("unable to read askpass response") || has("Device not configured")
+            || has("tailnet policy does not permit you to SSH") {
             return .authentication
         }
         if has("gpg failed to sign") || has("Inappropriate ioctl for device") || has("cannot run gpg") { return .signing }

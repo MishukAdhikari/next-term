@@ -194,6 +194,7 @@ extension SelfTest {
             B=\(RemoteShell.quote(base.path))
             [ "$op" = exit ] && exit 0
             if [ -e "$B/deny" ]; then echo 'nt@selftest.invalid: Permission denied (publickey).' >&2; exit 255; fi
+            if [ -e "$B/tailnet" ]; then echo 'tailscale: tailnet policy does not permit you to SSH to this node' >&2; echo 'Connection closed by 100.64.0.9 port 22' >&2; exit 255; fi
             if [ -e "$B/unreachable" ]; then echo 'ssh: connect to host selftest.invalid port 22: Connection refused' >&2; exit 255; fi
             if [ -z "$tty" ] && [ -e "$B/slow" ]; then sleep 2; fi
             export HOME=\(RemoteShell.quote(home.path)) SHELL=/bin/zsh PATH=\(RemoteShell.quote(bin.path)):/usr/bin:/bin:/usr/sbin:/sbin TMUX_TMPDIR="$B/tmux"
@@ -425,6 +426,15 @@ extension SelfTest {
                   denied.screenTail(4).joined(separator: " | "))
             c.remove(denied)
             flag("deny", false)
+            // Tailscale SSH refuses with its own words, then the host closes the connection: not the network.
+            flag("tailnet", true)
+            let policy = c.addRemoteTab(RemoteTab(host: host, keep: .tmux))
+            check(await wait(10) { policy.disconnected }, "remote: a tailnet policy refusal leaves the tab disconnected")
+            await pause(3)
+            check(policy.disconnected && policy.screenTail(4).joined().contains("Tailscale") && !policy.mayReconnectByItself,
+                  "remote: and is not retried by itself, and says it is Tailscale's rule", policy.screenTail(4).joined(separator: " | "))
+            c.remove(policy)
+            flag("tailnet", false)
             flag("unreachable", true)
             let offline = c.addRemoteTab(RemoteTab(host: host, keep: .off))
             check(await wait(10) { offline.disconnected }, "remote: an unreachable host leaves a plain tab waiting for Return")

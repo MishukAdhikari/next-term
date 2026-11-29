@@ -321,6 +321,8 @@ import Testing
     @Test func outcomesFromGitsWords() {
         #expect(FetchSchedule.outcome(status: 0, output: " abc123 def456 refs/remotes/origin/main") == .fetched)
         #expect(FetchSchedule.outcome(status: 128, output: "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.") == .needsPerson)
+        // Tailscale SSH's policy refuses for good: a person has to change the tailnet's rules, not the next fetch.
+        #expect(FetchSchedule.outcome(status: 128, output: "tailscale: tailnet policy does not permit you to SSH to this node\nConnection closed by 100.64.0.9 port 22\nfatal: Could not read from remote repository.") == .needsPerson)
         let https = "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
         #expect(FetchSchedule.outcome(status: 128, output: https) == .needsPerson)
         #expect(FetchSchedule.outcome(status: 128, output: "Host key verification failed.\nfatal: Could not read from remote repository.") == .needsPerson)

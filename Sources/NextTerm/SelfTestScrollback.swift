@@ -215,7 +215,7 @@ extension SelfTest {
         check(restored.liveTail().isEmpty && AgentScreen.activity(screenLines: restored.liveTail()) == .blank,
               "scrollback: questions are read only below the divider, so it asks nothing",
               "\(restored.liveTail()) \(AgentScreen.activity(screenLines: restored.liveTail()))")
-        check(TerminalTab.loginRefusal(restored.screenTail(16)) != nil && TerminalTab.loginRefusal(restored.liveTail(16)) == nil,
+        check(SSHFailure.classify(restored.screenTail(16)) != nil && SSHFailure.classify(restored.liveTail(16)) == nil,
               "scrollback: a replayed ssh refusal is not this connection's")
         // A program that prints the divider's text after its question hides nothing: the divider is known by its row.
         restored.view.feed(text: "Do you want to proceed? (y/n)\r\n" + divider + "\r\n")

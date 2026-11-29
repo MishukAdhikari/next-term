@@ -132,6 +132,8 @@ public struct RemoteAccessTunnelWatch: Sendable {
             switch trouble {
             case .hostKey:
                 return finish(.tunnelFailed(Config.sshHostKeyProblem(server.name)))
+            case .refused:
+                return finish(.tunnelFailed(Config.sshRefusedProblem(server.name)))
             case .loginNeeded where loginOffered:
                 return finish(.tunnelFailed(Config.sshLoginProblem(server.name)))
             case .loginNeeded:
@@ -171,7 +173,7 @@ public struct RemoteAccessTunnelWatch: Sendable {
             warnings = []
             loginOffered = false
             return ready(host: host)
-        case .hostKey, .loginNeeded, .serverPortBusy:
+        case .hostKey, .loginNeeded, .serverPortBusy, .refused:
             if sshTrouble == nil { sshTrouble = line }
             return []
         }

@@ -319,6 +319,13 @@ import Testing
         #expect(watch.started(at: at(2)) == [] && watch.exited(at: at(3)) == [])
     }
 
+    @Test func aTailnetPolicyRefusalStopsInsteadOfRestartingForever() {
+        var watch = sshWatch()
+        _ = watch.ssh(.refused, at: at(1))
+        #expect(watch.exited(at: at(1)) == [.report(.tunnelFailed(Config.sshRefusedProblem("web-1")))])
+        #expect(watch.finished)
+    }
+
     @Test func aLoginThatNeedsTheUserOpensATabOnceThenStartsAgain() {
         var watch = sshWatch()
         _ = watch.ssh(.loginNeeded, at: at(1))
