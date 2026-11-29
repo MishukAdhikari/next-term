@@ -27,21 +27,39 @@ public struct ChatProgress: Equatable, Sendable {
 
     /// The row for `tool`, which has run `seconds`.
     public static func of(_ tool: ChatTool, seconds: Int?) -> ChatProgress {
-        let parts = ChatRisk.split(title: tool.title)
+        let named = parts(title: tool.title, kind: tool.kind)
+        return ChatProgress(name: named.name, subject: named.subject, seconds: seconds, tail: tail(of: tool.output))
+    }
+
+    /// A call's name and what it works on, from its title and kind.
+    static func parts(title: String, kind: String) -> (name: String, subject: String) {
+        let split = ChatRisk.split(title: title)
         let name: String
         var subject: String
-        if let named = parts.name {
+        if let named = split.name {
             name = named
-            subject = parts.input
+            subject = split.input
         } else {
-            name = kindName(tool.kind)
-            subject = ChatRisk.commandWords(tool.title, kind: tool.kind)
-            if subject.isEmpty { subject = tool.title }
+            name = kindName(kind)
+            subject = ChatRisk.commandWords(title, kind: kind)
+            if subject.isEmpty { subject = title }
         }
         if subject == name { subject = "" }
-        return ChatProgress(name: name, subject: ACPSession.oneLine(subject, limit: ACPSession.wholeLimit), seconds: seconds,
-                            tail: tail(of: tool.output))
+        return (name, ACPSession.oneLine(subject, limit: ACPSession.wholeLimit))
     }
+
+    /// What a call blocked on a decision would do, as notifications and tooltips name it (plan 050 R20): "Bash: swift
+    /// build -c release". A title that names no tool and a kind that says nothing is kept as the agent wrote it.
+    public static func action(title: String, kind: String) -> String? {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+        if ChatRisk.split(title: title).name == nil, kindName(kind) == "Tool" { return ACPSession.oneLine(title, limit: ACPSession.wholeLimit) }
+        let named = parts(title: title, kind: kind)
+        return named.subject.isEmpty ? named.name : named.name + ": " + named.subject
+    }
+
+    /// The call's action in the same words.
+    public var action: String { subject.isEmpty ? name : name + ": " + subject }
 
     /// The row's words: the name, the subject and the time, joined by middle dots.
     public var words: String {

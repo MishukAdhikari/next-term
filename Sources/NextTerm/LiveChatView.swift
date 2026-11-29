@@ -390,10 +390,12 @@ final class LiveChatView: NSView {
         }
         // One pass for both kinds of chat (plan 048): short paths, look-ups grouped, each turn's changes on its line.
         var shown = pass.shown(blocks, folder: tab.directory, home: NSHomeDirectory(), expanded: expanded)
-        // The call the open card asks about reads "Waiting for you" (plan 050 R16).
+        noteRecords(blocks)
+        // The call the open card asks about reads "Waiting for you" (plan 050 R16): the turn's needs-you state.
         let waits = currentWaits()
         shownWaits = waits
-        waitingTool = waits.flatMap { ChatDecision.waitingTool(in: shown, callID: $0.callID) }
+        let needsYou = TurnStatus.of(TurnStatus.Evidence(asks: waits != nil))?.isLoud == true
+        waitingTool = needsYou ? waits.flatMap { ChatDecision.waitingTool(in: shown, callID: $0.callID) } : nil
         if let waitingTool { shown = ChatDecision.markWaiting(shown, tool: waitingTool) }
         transcript.show(shown, sizes: Self.sizes, offersTerminal: true, keepsPlace: prepended)
         noteTurnEnd(in: shown)
@@ -577,26 +579,37 @@ final class LiveChatView: NSView {
     /// while the chat can be seen and not at all while it can't; a label is set only when its words change, so the
     /// row lays out once a second while a call runs.
     private func refreshWorking(agent: String) {
-        guard isWorking else {
-            if !workingRow.isHidden { workingRow.isHidden = true }
-            state.running = nil
-            return
-        }
-        guard let tool = runningTool() else {
-            state.running = nil
-            setProgress(nil, words: "\(agent) is working\u{2026}")
-            return
-        }
         let now = Date()
-        if state.running?.callID != tool.callID { state.running = (tool.callID, now) }
-        var reported: Double?
-        if case .session(let feed) = source { reported = feed.session.tools[tool.callID]?.elapsed }
-        let seconds = ChatProgress.seconds(started: tool.started, reported: reported, firstSeen: state.running?.since, now: now)
-        let progress = ChatProgress.of(tool, seconds: seconds)
-        setProgress(progress, words: progress.words)
+        var progress: ChatProgress?
+        if isWorking, let tool = runningTool() {
+            if state.running?.callID != tool.callID { state.running = (tool.callID, now) }
+            var reported: Double?
+            if case .session(let feed) = source { reported = feed.session.tools[tool.callID]?.elapsed }
+            let seconds = ChatProgress.seconds(started: tool.started, reported: reported, firstSeen: state.running?.since, now: now)
+            progress = ChatProgress.of(tool, seconds: seconds)
+        } else {
+            state.running = nil
+        }
+        // The row says the turn's state while it works (plan 050, Turn status); a decision is the card's to say.
+        let turn = TurnStatus.of(TurnStatus.Evidence(working: isWorking, running: progress, asks: currentWaits() != nil,
+                                                     lastRecord: lastRecord?.at, now: now))
+        guard let turn, case .working(let step, let silent) = turn else {
+            if !workingRow.isHidden { workingRow.isHidden = true }
+            return
+        }
+        let quiet = step == nil ? nil : silent.map { "no output for \(max($0, 1))\(ChatUsageLine.unitSpace)min" }
+        setProgress(step, words: turn.words(agent: agent), quiet: quiet)
     }
 
-    private func setProgress(_ progress: ChatProgress?, words: String) {
+    /// When the transcript last changed, and what it held then: silence while it works is said after a minute.
+    private var lastRecord: (count: Int, last: ChatBlock?, at: Date)?
+
+    private func noteRecords(_ blocks: [ChatBlock]) {
+        guard lastRecord?.count != blocks.count || lastRecord?.last != blocks.last else { return }
+        lastRecord = (blocks.count, blocks.last, Date())
+    }
+
+    private func setProgress(_ progress: ChatProgress?, words: String, quiet: String? = nil) {
         if workingRow.isHidden { workingRow.isHidden = false }
         guard progress != shownProgress || words != shownWorking else { return }
         shownProgress = progress
@@ -618,6 +631,10 @@ final class LiveChatView: NSView {
                 line.append(NSAttributedString(string: ChatProgress.duration(seconds), attributes: [
                     .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular), .foregroundColor: Theme.chat(.dim),
                 ]))
+            }
+            if let quiet {
+                line.append(ChatBlockRenderer.separator(dim))
+                line.append(NSAttributedString(string: quiet, attributes: dim))
             }
         } else {
             line.append(NSAttributedString(string: words, attributes: dim))
@@ -673,6 +690,7 @@ final class LiveChatView: NSView {
                 let step = index - pending.highlighted
                 tab.view.send(txt: String(repeating: step < 0 ? "\u{1b}[A" : "\u{1b}[B", count: abs(step)) + "\r")
             }
+            AppDelegate.shared?.statusAccuracy.shouldClear(tab.id.uuidString, at: TerminalTab.now)
             return
         }
         guard let id = MCPControl.questionID(tab) else { return NSSound.beep() }
@@ -680,7 +698,12 @@ final class LiveChatView: NSView {
                         caller: nil) { [weak self] result in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    if result.isError { NSSound.beep() }
+                    if result.isError {
+                        NSSound.beep()
+                    } else if let tab = self?.tab {
+                        // Answered: its needs-you should go within 2 s (plan 050 R21).
+                        AppDelegate.shared?.statusAccuracy.shouldClear(tab.id.uuidString, at: TerminalTab.now)
+                    }
                     self?.refreshState()
                 }
             }

@@ -529,6 +529,37 @@ import Testing
         #expect(claude.state == .done)
     }
 
+    /// A decision notice names what is blocked when the chat knows it (plan 050 R20): the action, then the question.
+    @Test func decisionWordsNameTheBlockedAction() {
+        var notice = TabNotice(state: .attention, command: "claude", program: "claude", kind: .agent, stillRunning: true,
+                               question: "Allow?", action: "Bash: swift build -c release")
+        #expect(notice.decisionBody == "Bash: swift build -c release \u{00B7} Allow?")
+        #expect(TabNotice.decisionTitle("claude") == "claude needs your decision" && TabNotice.decisionTitle("") == "The agent needs your decision")
+        // No action: the question alone, as before.
+        notice.action = nil
+        #expect(notice.decisionBody == "Allow?")
+        // The same words twice are said once; an empty action is none.
+        #expect(TabNotice.decisionBody(action: "Allow?", question: "Allow?") == "Allow?")
+        #expect(TabNotice.decisionBody(action: "", question: "Allow?") == "Allow?")
+        #expect(TabNotice.decisionBody(action: "Edit: notes.md", question: nil) == "Edit: notes.md")
+        // A line that names the state: the action when known, the screen's question only when it is not.
+        #expect(TabNotice.decisionState(action: "Bash: ls", question: "Do you want to proceed?") == "Needs your decision: Bash: ls")
+        #expect(TabNotice.decisionState(action: nil, question: "Do you want to proceed?") == "Needs your decision: Do you want to proceed?")
+        #expect(TabNotice.decisionState(action: nil, question: nil) == nil)
+    }
+
+    /// When the question shown was asked, read-only (StatusAccuracy ages its misses by it).
+    @Test func askedAtIsWhenTheQuestionCame() {
+        var s = TabStatus()
+        s.commandStarted("opencode", at: 0)
+        s.observe(agentScreen: .working, at: 1)
+        #expect(s.askedAt == 0)
+        s.observe(agentScreen: .asking("Permission required: $ npm test"), at: 10)
+        #expect(s.askedAt == 10)
+        s.observe(agentScreen: .asking("Permission required: $ npm test"), at: 12) // the same question: its first time
+        #expect(s.askedAt == 10)
+    }
+
     /// Every new reading of OpenCode's question is a new question with a new number, so an id held for one request never
     /// answers another, even when OpenCode swaps requests under the same prompt. OpenCode 2.x replaces a shell request's
     /// command with what "Always allow" saves while that button is selected: a new question too, with no second notice.

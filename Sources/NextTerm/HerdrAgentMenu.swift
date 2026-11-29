@@ -168,7 +168,7 @@ enum HerdrAgentMenu {
         return AgentQueue.Item(target: .tab(tab.id.uuidString), key: "tab \(tab.id.uuidString)", name: name.isEmpty ? tab.title : name,
                                group: tab.remote?.host.name ?? AgentQueue.thisMac, state: status.state, words: words,
                                needsSince: tab.needsSince, onScreen: controller?.isOnScreen(tab) ?? false, question: status.question,
-                               tooltip: tab.tooltip)
+                               action: tab.blockedAction, tooltip: tab.tooltip)
     }
 
     /// "web-1", or "web-1 — review" for a named herdr session.

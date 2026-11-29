@@ -1176,6 +1176,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
             if isOnScreen(tab) || interval > WindowTicker.Pace.watching.rawValue || (tickCount + index) % 2 == 0 { tab.pollAgentScreen() }
             tab.status.tick(at: now)
             tab.noteNeed(at: now)
+            tab.checkStatus(at: now)
             if let notice = tab.status.takeNotice() {
                 AppDelegate.shared.post(notice, tab: tab, in: self)
             }

@@ -976,6 +976,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             // Plan 050 R24: the chat's feed and what the user set in it lived as long as the tab.
             LiveChatWatch.closed(id)
             ChatViewState.forget(id)
+            AppDelegate.shared?.statusAccuracy.forget(id.uuidString)
         }
         AppDelegate.shared?.withdrawHerdrNotices(of: self)
         if localHerdr != nil { LocalHerdrWatch.shared.follow(self, false) }
@@ -1817,9 +1818,77 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         case .working: return "Working"
         case .done: return "Done"
         case .failed: return status.exitCode.map { "Failed (exit \($0))" } ?? "Failed"
-        case .attention: return status.question.map { "Needs your decision: \($0)" } ?? "Needs attention"
+        case .attention: return TabNotice.decisionState(action: blockedAction, question: status.question) ?? "Needs attention"
         }
     }
+
+    /// What the decision the agent waits on would let it do, from its chat's records (plan 050 R20): a live chat's
+    /// newest call still open, a session's request. nil while it asks nothing, or for a tab whose chat has not shown:
+    /// its screen's question then says it, as before.
+    var blockedAction: String? {
+        guard status.question != nil else { return nil }
+        let id = id
+        return MainActor.assumeIsolated {
+            if let feed = AgentChatWatch.existingFeed(id) { return BlockedAction.session(feed.session) }
+            if let feed = LiveChatWatch.existingFeed(id) { return BlockedAction.live(feed.items)?.action }
+            return nil
+        }
+    }
+
+    /// The needs-you check (plan 050 R21): when this tab's question was set, the call its chat had open and how many of
+    /// its records there were; whether a session's request was seen while it asked; and how many records were looked at
+    /// for subagents' questions.
+    private var accuracyWatch: (callID: String?, from: Int, sawRequest: Bool)?
+    private var accuracyLooked = -1
+
+    /// Tells StatusAccuracy what the tab shows and what its chat's records say, once a beat: a needs-you set or gone, and
+    /// a record that should end it (the call answered, the turn's end, a stop, a new prompt; a session's request gone).
+    @MainActor func checkStatus(at now: TimeInterval) {
+        guard let app = AppDelegate.shared else { return }
+        let key = id.uuidString
+        let live = LiveChatWatch.existingFeed(id)
+        let session = AgentChatWatch.existingFeed(id)
+        let kind: StatusAccuracy.Kind = session != nil ? .session : (live != nil ? .liveChat : .terminal)
+        if status.question != nil, status.running, !exited {
+            if !app.statusAccuracy.isSet(key) {
+                app.statusAccuracy.set(key, kind: kind, at: now)
+                accuracyWatch = (live.flatMap { BlockedAction.live($0.items)?.callID }, live?.items.count ?? 0, false)
+            }
+            if let live, let watch = accuracyWatch, BlockedAction.liveMovedOn(live.items, from: watch.from, callID: watch.callID) {
+                app.statusAccuracy.shouldClear(key, at: now)
+            }
+            if let session {
+                if session.session.pending != nil {
+                    accuracyWatch?.sawRequest = true
+                } else if accuracyWatch?.sawRequest == true {
+                    app.statusAccuracy.shouldClear(key, at: now)
+                }
+            }
+        } else if app.statusAccuracy.isSet(key) {
+            app.statusAccuracy.clear(key, at: now)
+            accuracyWatch = nil
+        }
+        // A subagent's question: only the records added since the last look are read (all of them again when the feed
+        // was read anew or loaded earlier ones).
+        if let live, live.items.count != accuracyLooked {
+            let items = live.items
+            let fresh = accuracyLooked < 0 || items.count < accuracyLooked || live.earlierLoads != accuracyEarlier
+            let added = fresh ? items[...] : items[accuracyLooked...]
+            accuracyLooked = items.count
+            accuracyEarlier = live.earlierLoads
+            let open = Set(BlockedAction.subagentQuestions(Array(added)))
+            let answered = Set(BlockedAction.answeredCalls(Array(added)))
+            let before = accuracySubagents
+            accuracySubagents = (fresh ? open : accuracySubagents.union(open)).subtracting(answered)
+            for question in accuracySubagents.subtracting(before) {
+                app.statusAccuracy.subagentAsked(key + "#" + question, owner: key, kind: kind, at: now)
+            }
+            before.subtracting(accuracySubagents).forEach { app.statusAccuracy.subagentDone(key + "#" + $0) }
+        }
+        app.statusAccuracy.tick(at: now)
+    }
+    private var accuracySubagents: Set<String> = []
+    private var accuracyEarlier = 0
 
     /// The state in words, unless it is only the connection's ("Connecting", "Disconnected"): a remote tab's
     /// mark says that, and the tooltip and VoiceOver say it once, in its words.

@@ -9,6 +9,12 @@ import NextTermCore
 extension SelfTest {
     static func agentChatChecks() async {
         guard let app = AppDelegate.shared else { return }
+        // Every needs-you it showed cleared within 2 s of what should clear it (plan 050 R21).
+        let missesBefore = app.statusAccuracy.missCount
+        defer {
+            check(app.statusAccuracy.missCount == missesBefore, "agent chat: the status check counts no miss",
+                  "\(app.statusAccuracy.missCount - missesBefore) missed: \(app.statusAccuracy.misses.suffix(3))")
+        }
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3"), let binary = Bundle.main.executablePath else {
             return note("agent chat: skipped, no /usr/bin/python3 for the stand-in agent")
         }
@@ -123,7 +129,7 @@ extension SelfTest {
         let laterWords = chat.workingWords ?? ""
         let laterTail = chat.workingTailLines
         func part(_ lines: [String]) -> Int { lines.last.flatMap { Int($0.replacingOccurrences(of: "Compiling part ", with: "")) } ?? 0 }
-        func time(_ words: String) -> Int { Int(words.components(separatedBy: " \u{00B7} ").last?.replacingOccurrences(of: " s", with: "") ?? "") ?? -1 }
+        func time(_ words: String) -> Int { Int(words.components(separatedBy: " \u{00B7} ").last?.replacingOccurrences(of: "\u{00A0}s", with: "").replacingOccurrences(of: " s", with: "") ?? "") ?? -1 }
         check(named && laterTail.count <= ChatProgress.tailLines && part(laterTail) >= part(firstTail) + 4 && time(laterWords) > time(firstWords),
               "agent chat: a long command's row names it with its time, and its latest output lines show as they stream",
               "\(firstWords) \(firstTail) then \(laterWords) \(laterTail); last block "

@@ -48,12 +48,14 @@ public struct AgentQueue: Equatable, Sendable {
         /// The question it waits on, and its choices when they were read.
         public var question: String?
         public var choices: [String]
+        /// What the decision would let it do, when the chat knows (plan 050 R20): "Bash: swift build -c release".
+        public var action: String?
         /// Its tooltip in the menu.
         public var tooltip: String
 
         public init(target: Target, key: String, name: String, group: String, state: TabState, words: String,
                     needsSince: TimeInterval? = nil, workSince: TimeInterval? = nil, onScreen: Bool = false,
-                    question: String? = nil, choices: [String] = [], tooltip: String = "") {
+                    question: String? = nil, choices: [String] = [], action: String? = nil, tooltip: String = "") {
             self.target = target
             self.key = key
             self.name = name
@@ -65,7 +67,14 @@ public struct AgentQueue: Equatable, Sendable {
             self.onScreen = onScreen
             self.question = question
             self.choices = choices
+            self.action = action
             self.tooltip = tooltip
+        }
+
+        /// What it waits on in words, where a line names it: the action when known, else the question (plan 050 R20).
+        public var decision: String? {
+            guard state == .attention else { return nil }
+            return TabNotice.decisionState(action: action, question: question)
         }
 
         /// 0: waits on a decision; 1: finished and not seen; 2: works; 3: idle.

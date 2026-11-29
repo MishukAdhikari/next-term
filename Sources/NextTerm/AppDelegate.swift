@@ -2065,6 +2065,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Posts a system notification for a tab you are not looking at, as Settings › Notifications says. The
     /// settings are read each time, so a change applies at once. `appActive` stands in for whether Next Term
     /// is in front, for the self-test.
+    /// Whether the "needs you" states are right (plan 050 R21): every tab tells it each beat (TerminalTab.checkStatus).
+    var statusAccuracy = StatusAccuracy()
+
     func post(_ notice: TabNotice, tab: TerminalTab, in controller: TerminalWindowController, appActive: Bool? = nil) {
         let settings = NotificationSettings(defaults: .standard)
         #if DEBUG
@@ -2084,10 +2087,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let shownPlace = place == title ? nil : place
         let content = UNMutableNotificationContent()
         if let question = notice.question {
-            // An agent is blocked on a decision. Clicking the notification opens the tab.
-            content.title = "\(program.isEmpty ? "The agent" : program) needs your decision"
+            // An agent is blocked on a decision: what it would do, when its chat knows, then the question (plan 050
+            // R20). Clicking the notification opens the tab.
+            content.title = TabNotice.decisionTitle(program)
             content.subtitle = [title, shownPlace].compactMap { $0 }.joined(separator: " — ")
-            content.body = question
+            content.body = TabNotice.decisionBody(action: notice.action ?? tab.blockedAction, question: question)
         } else if let message = notice.message {
             // A program's own words, under its name, as a decision's question is: an agent's that came as its turn ended
             // ride on its finish, which then reads as they would alone (the same notification is not posted twice).
@@ -2171,8 +2175,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let whereShown = host.map { title.hasPrefix($0 + ":") ? [title] : [$0, title] } ?? [title, place == title ? nil : place].compactMap { $0 }
         let content = UNMutableNotificationContent()
         if let question {
-            content.title = "\(name) needs your decision"
-            content.body = question
+            // herdr reads the question off the agent's pane; no chat names its action.
+            content.title = TabNotice.decisionTitle(name)
+            content.body = TabNotice.decisionBody(action: nil, question: question)
         } else {
             content.title = "\(name) is waiting for you"
             content.body = HerdrAgents.label(agent) + (agent.title.map { " · " + $0 } ?? "")
@@ -2251,8 +2256,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let name = Typography.shortened(agent.name, to: 60)
         let content = UNMutableNotificationContent()
         if let question {
-            content.title = "\(name) needs your decision"
-            content.body = question
+            // herdr reads the question off the agent's pane; no chat names its action.
+            content.title = TabNotice.decisionTitle(name)
+            content.body = TabNotice.decisionBody(action: nil, question: question)
         } else {
             content.title = "\(name) is waiting for you"
             content.body = HerdrAgents.label(agent) + (agent.title.map { " · " + $0 } ?? "")
@@ -2289,8 +2295,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let name = Typography.shortened(agent.name, to: 60)
         let content = UNMutableNotificationContent()
         if let question {
-            content.title = "\(name) needs your decision"
-            content.body = question
+            // herdr reads the question off the agent's pane; no chat names its action.
+            content.title = TabNotice.decisionTitle(name)
+            content.body = TabNotice.decisionBody(action: nil, question: question)
         } else {
             content.title = "\(name) is waiting for you"
             content.body = HerdrAgents.label(agent) + (agent.title.map { " · " + $0 } ?? "")

@@ -76,4 +76,20 @@ import Testing
         #expect(AgentQueue.noHerdrTab("web-2") == "web-2 (no herdr tab)")
         #expect(queue.groups.map(\.title) == [AgentQueue.notConnected])
     }
+
+    /// The item's line names the blocked action as the tab's tooltip does (plan 050 R20); the question only without one.
+    @Test func itemNamesTheBlockedActionAsTheTooltipDoes() {
+        let action = "Bash: swift build -c release"
+        let state = TabNotice.decisionState(action: action, question: "Do you want to proceed?")
+        let item = AgentQueue.Item(target: .tab("T"), key: "tab T", name: "claude", group: AgentQueue.thisMac, state: .attention,
+                                   words: state ?? "", question: "Do you want to proceed?", action: action,
+                                   tooltip: ["claude", state ?? ""].joined(separator: "\n"))
+        #expect(item.action == action && item.decision == "Needs your decision: " + action)
+        #expect(item.tooltip.contains(action) && item.words.contains(action))
+        var unknown = item
+        unknown.action = nil
+        #expect(unknown.decision == "Needs your decision: Do you want to proceed?")
+        // Not waiting: no decision words.
+        #expect(tab("idle", .idle).decision == nil)
+    }
 }

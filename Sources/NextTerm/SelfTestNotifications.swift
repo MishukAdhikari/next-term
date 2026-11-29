@@ -177,6 +177,13 @@ extension SelfTest {
         let asked = posted(decision("claude"), active: true)
         check(asked?.content.title == "claude needs your decision" && asked?.content.body == "Do you want to make this edit to notes.md?",
               "a decision notifies while Next Term is in front, with the question", asked?.content.title ?? "nothing posted")
+        // A stand-in permission whose chat knows the call: the body names the tool and the command, then the question (R20).
+        var permission = decision("claude")
+        permission.question = "Allow?"
+        permission.action = "Bash: swift build -c release"
+        let named = posted(permission, active: true)
+        check(named?.content.title == "claude needs your decision" && named?.content.body == "Bash: swift build -c release \u{00B7} Allow?",
+              "a decision whose call the chat knows names the tool and the command", named?.content.body ?? "nothing posted")
         defaults.set(false, forKey: NotificationSettings.Key.decisions)
         check(posted(decision("gemini"), active: false) == nil, "with “When an agent needs your decision” off, it does not")
         defaults.removeObject(forKey: NotificationSettings.Key.decisions)

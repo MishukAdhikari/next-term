@@ -168,6 +168,9 @@ enum AgentChatWatch {
             && AgentSessionSocket.reports[tab.id]?.journal != nil
     }
 
+    /// The tab's feed, if its chat view started one; never starts one.
+    static func existingFeed(_ tabID: UUID) -> AgentChatFeed? { feeds[tabID] }
+
     /// The feed of `tab`, started on first use.
     static func feed(for tab: TerminalTab) -> AgentChatFeed {
         if let feed = feeds[tab.id] { return feed }

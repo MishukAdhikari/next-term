@@ -19,6 +19,12 @@ import SwiftTerm
 extension SelfTest {
     static func liveChatChecks() async {
         guard let app = AppDelegate.shared else { return }
+        // Every needs-you it showed cleared within 2 s of what should clear it (plan 050 R21).
+        let missesBefore = app.statusAccuracy.missCount
+        defer {
+            check(app.statusAccuracy.missCount == missesBefore, "live chat: the status check counts no miss",
+                  "\(app.statusAccuracy.missCount - missesBefore) missed: \(app.statusAccuracy.misses.suffix(3))")
+        }
         toolRowChecks()
         let fm = FileManager.default
         let base = canonicalPath(NSTemporaryDirectory()) + "/nt-livechat-\(getpid())"
