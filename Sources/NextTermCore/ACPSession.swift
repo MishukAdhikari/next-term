@@ -64,6 +64,11 @@ public struct ACPSession: Sendable {
 
         public let content: String
         public let status: Status
+
+        public init(content: String, status: Status) {
+            self.content = content
+            self.status = status
+        }
     }
 
     /// A permission request the agent waits on.

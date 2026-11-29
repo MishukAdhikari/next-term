@@ -4,7 +4,8 @@ import NextTermCore
 /// A chat tab's transcript (plan 037 KTD4): one read-only, selectable text view holding every block as attributed
 /// paragraphs, a range per block id. An update replaces only the blocks that changed, so a streaming message touches
 /// its own range. The text sits in the reading column (ChatColumn): the pane's width less a calm margin either side, as
-/// the terminal fills it. Lines wrap, code and paths by character, so nothing is ever wider than the view and it
+/// the terminal fills it; prose alone stops at about 90 characters, and messages and prompts are drawn again only when
+/// the column crosses that measure (plan 050 KTD3). Lines wrap, code and paths by character, so nothing is ever wider than the view and it
 /// never scrolls sideways. It stays at the bottom while the user hasn't scrolled up; scrolled up, a Jump to Latest pill
 /// shows, and the block at the top stays where it is on screen when blocks above it change height. A row the user folds
 /// or unfolds stays where it is, and never raises the pill (plan 050 R24). Main thread.
@@ -118,8 +119,15 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
 
     override func layout() {
         // The column first, so the text is laid out once at its new width.
-        let side = CGFloat(ChatColumn.layout(width: Double(bounds.width)).leading)
+        let column = ChatColumn.layout(width: Double(bounds.width))
+        let side = CGFloat(column.leading)
         if textView.textContainerInset.width != side { textView.textContainerInset = NSSize(width: side, height: Self.endMargin) }
+        // Prose takes its measure, or loses it, only as the column crosses it: not on every resize.
+        let cap = proseCap(columnWidth: column.width)
+        if cap != renderer.proseCap {
+            renderer.proseCap = cap
+            redrawProse()
+        }
         super.layout()
         // Exactly the visible width, always: autoresizing only adds the clip view's changes, so a pane squeezed to
         // nothing (a column or the sidebar opening) and grown again left the text wider than the pane, running under its
@@ -158,6 +166,8 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         let restyled = sizes != renderer.sizes || offersTerminal != renderer.offersTerminal
         if restyled {
             renderer = ChatBlockRenderer(sizes: sizes, showAll: showAll, offersTerminal: offersTerminal)
+            // Another size, another measure.
+            renderer.proseCap = proseCap(columnWidth: ChatColumn.layout(width: Double(bounds.width)).width)
             clear()
         }
         let change = ChatTranscript.diff(old: blocks, new: new)
@@ -266,6 +276,41 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         let glyph = layout.glyphIndexForCharacter(at: range.location)
         let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
         return line.minY + textView.textContainerOrigin.y
+    }
+
+    /// The renderer's prose measure in a column `columnWidth` wide, at its body size: nil when the column is no wider.
+    private func proseCap(columnWidth: Double) -> CGFloat? {
+        let average = ChatBlockRenderer.averageCharacterWidth(body: CGFloat(renderer.sizes.body))
+        return ChatColumn.proseCap(columnWidth: columnWidth, averageCharacterWidth: Double(average)).map { CGFloat($0) }
+    }
+
+    /// The blocks that hold prose drawn again at the renderer's measure: messages and prompts, and a subagent's Task,
+    /// whose unfolded rows hold its messages. The block at the top of the view stays where it is.
+    private func redrawProse() {
+        guard let storage = textView.textStorage, !blocks.isEmpty else { return }
+        renderer.streamed.runs = [:]
+        let anchor = isAtBottom ? nil : topBlock()
+        var shift = 0
+        storage.beginEditing()
+        for index in blocks.indices {
+            starts[index] += shift
+            let block = blocks[index]
+            switch block.content {
+            case .prompt, .message: break
+            case .tool(let tool) where !tool.children.isEmpty: break
+            default: continue
+            }
+            let text = renderer.render(block, after: index > 0 ? blocks[index - 1] : nil)
+            storage.replaceCharacters(in: NSRange(location: starts[index], length: lengths[index]), with: text)
+            shift += text.length - lengths[index]
+            lengths[index] = text.length
+        }
+        starts[blocks.count] += shift
+        storage.endEditing()
+        if let anchor { restore(anchor, raisesJump: false) }
+        #if DEBUG
+        proseRedraws += 1
+        #endif
     }
 
     /// Draws everything again, once: the appearance changed (the symbols are drawn in its colours). A user at the end
@@ -490,6 +535,10 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
     /// For the self-test: how many updates changed what shows, and how many times everything was drawn again.
     var shows = 0
     var redraws = 0
+    /// How many times messages and prompts were drawn again for the prose measure.
+    var proseRedraws = 0
+    /// The prose measure messages are drawn at, nil for none.
+    var shownProseCap: CGFloat? { renderer.proseCap }
     #endif
 }
 
@@ -595,7 +644,9 @@ final class ChatTextView: NSTextView {
         guard box.height > 0 else { return }
         switch panel.kind {
         case .prompt:
-            let fill = box.insetBy(dx: 0, dy: -8)
+            var fill = box.insetBy(dx: 0, dy: -8)
+            // A prompt at the prose measure: the panel hugs it, 12 points past where its text stops.
+            if let tail = paragraphStyle(at: range.location)?.tailIndent, tail > 0 { fill.size.width = min(fill.width, tail + 12) }
             Theme.system(.label).withAlphaComponent(0.06).setFill()
             NSBezierPath(roundedRect: fill, xRadius: 8, yRadius: 8).fill()
         case .code, .detail:
@@ -627,6 +678,10 @@ final class ChatTextView: NSTextView {
     }
 
     private func headIndent(at location: Int) -> CGFloat {
-        (textStorage?.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle)?.headIndent ?? 0
+        paragraphStyle(at: location)?.headIndent ?? 0
+    }
+
+    private func paragraphStyle(at location: Int) -> NSParagraphStyle? {
+        textStorage?.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle
     }
 }

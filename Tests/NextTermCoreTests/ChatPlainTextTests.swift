@@ -39,7 +39,7 @@ import Testing
     @Test func aFoldedThoughtGivesItsText() {
         let thought = ChatThought(text: "Check the config\nthen run", folded: true, seconds: 12, thinking: false)
         let text = ChatTranscript.plainText([ChatBlock(id: "item:0", content: .thought(thought))], lastLines: 10)
-        #expect(text == "\u{2234} Thought for 12 s\n  Check the config\n  then run")
+        #expect(text == "\u{2234} Thought for 12\u{00A0}s\n  Check the config\n  then run")
         let open = ChatThought(text: "Check the config\nthen run", folded: false, seconds: 12, thinking: false)
         #expect(ChatTranscript.plainText([ChatBlock(id: "item:0", content: .thought(open))], lastLines: 10) == text)
     }
@@ -73,9 +73,9 @@ import Testing
     }
 
     @Test func turnWords() {
-        #expect(LiveChat.turnWords(4_000) == "Done in 4 s")
+        #expect(LiveChat.turnWords(4_000) == "Done in 4\u{00A0}s")
         #expect(LiveChat.turnWords(nil) == "Done")
-        #expect(LiveChat.turnWords(125_000) == "Done in 2 min 5 s")
+        #expect(LiveChat.turnWords(125_000) == "Done in 2\u{00A0}min 5\u{00A0}s")
         let one = [ChatChange(toolID: "t", path: "A.swift", added: 2, removed: 0, created: false)]
         #expect(ChatPresentation.changesLine(one) == "1 file changed +2 \u{2212}0")
         let three = [ChatChange(toolID: "t", path: "A.swift", added: 30, removed: 10, created: false),

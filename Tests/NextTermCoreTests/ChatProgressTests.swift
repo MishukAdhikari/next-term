@@ -11,20 +11,20 @@ import Testing
     @Test func aRunningCallIsNamedWithWhatItRunsAndItsTime() {
         let bash = ChatProgress.of(tool("Bash(swift build -c release)"), seconds: 134)
         #expect(bash.name == "Bash" && bash.subject == "swift build -c release")
-        #expect(bash.words == "Bash \u{00B7} swift build -c release \u{00B7} 2 min 14 s")
+        #expect(bash.words == "Bash \u{00B7} swift build -c release \u{00B7} 2\u{00A0}min 14\u{00A0}s")
         // An ACP agent's or Codex's title names no tool: the kind does.
         #expect(ChatProgress.of(tool("Run `make all`"), seconds: nil).words == "Command \u{00B7} make all")
-        #expect(ChatProgress.of(tool("git status && make", kind: "execute"), seconds: 8).words == "Command \u{00B7} git status && make \u{00B7} 8 s")
+        #expect(ChatProgress.of(tool("git status && make", kind: "execute"), seconds: 8).words == "Command \u{00B7} git status && make \u{00B7} 8\u{00A0}s")
         #expect(ChatProgress.of(tool("", kind: "read"), seconds: nil).words == "Read")
         #expect(ChatProgress.of(tool("Task(Find the config)", kind: "think"), seconds: 3).name == "Task")
     }
 
     @Test func durationsReadAsTheRowSaysThem() {
-        #expect(ChatProgress.duration(0) == "0 s")
-        #expect(ChatProgress.duration(59) == "59 s")
-        #expect(ChatProgress.duration(60) == "1 min 0 s")
-        #expect(ChatProgress.duration(3_779) == "1 h 2 min")
-        #expect(ChatProgress.duration(-4) == "0 s")
+        #expect(ChatProgress.duration(0) == "0\u{00A0}s")
+        #expect(ChatProgress.duration(59) == "59\u{00A0}s")
+        #expect(ChatProgress.duration(60) == "1\u{00A0}min 0\u{00A0}s")
+        #expect(ChatProgress.duration(3_779) == "1\u{00A0}h 2\u{00A0}min")
+        #expect(ChatProgress.duration(-4) == "0\u{00A0}s")
     }
 
     @Test func theTailIsTheLastLinesAsTheTerminalDrewThem() {

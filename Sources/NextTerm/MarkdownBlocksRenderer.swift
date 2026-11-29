@@ -15,6 +15,11 @@ enum MarkdownBlocksRenderer {
         var color: NSColor = Theme.system(.label)
         var indentStep: CGFloat = 18
         var lineSpacing: CGFloat = 2
+        /// Each line's height as a multiple of the font's own; 0 leaves it as the font has it.
+        var lineHeightMultiple: CGFloat = 0
+        /// Where prose stops, from the text's leading edge (a positive `tailIndent`): headings, list items, paragraphs
+        /// and quotes, never code or tables (plan 050 KTD3). Nil runs prose to the column's edge.
+        var proseTail: CGFloat?
         var paragraphAfter: CGFloat = 6
         var listAfter: CGFloat = 4
         var headingBefore: CGFloat = 12
@@ -40,17 +45,18 @@ enum MarkdownBlocksRenderer {
         case let .heading(level, text):
             let size = level + (style.nested ? 1 : 0) <= 2 ? style.largeHeading : style.smallHeading
             let paragraph = self.paragraph(style, before: out.length == 0 ? 0 : style.headingBefore, after: style.headingAfter)
+            prose(paragraph, style)
             append(out, text, font: .systemFont(ofSize: size, weight: .semibold), color: style.color, style: paragraph, markdown: true)
         case let .bullet(depth, text):
             append(out, (depth == 0 ? "\u{2022}" : "\u{25E6}") + "\t" + text, font: body, color: style.color,
-                   style: list(style, depth: depth), markdown: true)
+                   style: prose(list(style, depth: depth), style), markdown: true)
         case let .numbered(depth, number, text):
-            append(out, number + ".\t" + text, font: body, color: style.color, style: list(style, depth: depth), markdown: true)
+            append(out, number + ".\t" + text, font: body, color: style.color, style: prose(list(style, depth: depth), style), markdown: true)
         case let .paragraph(depth, text):
             let paragraph = self.paragraph(style, before: 0, after: style.paragraphAfter)
             paragraph.firstLineHeadIndent = style.leading + CGFloat(depth) * style.indentStep
             paragraph.headIndent = paragraph.firstLineHeadIndent
-            append(out, text, font: body, color: style.color, style: paragraph, markdown: true)
+            append(out, text, font: body, color: style.color, style: prose(paragraph, style), markdown: true)
         case let .code(text):
             code(text, style: style, into: out)
         }
@@ -83,6 +89,14 @@ enum MarkdownBlocksRenderer {
         paragraph.paragraphSpacingBefore = before
         paragraph.paragraphSpacing = after
         paragraph.lineSpacing = style.lineSpacing
+        if style.lineHeightMultiple > 0 { paragraph.lineHeightMultiple = style.lineHeightMultiple }
+        return paragraph
+    }
+
+    /// A prose paragraph stops at the style's measure, when it has one.
+    @discardableResult
+    private static func prose(_ paragraph: NSMutableParagraphStyle, _ style: Style) -> NSMutableParagraphStyle {
+        if let tail = style.proseTail { paragraph.tailIndent = tail }
         return paragraph
     }
 
@@ -122,9 +136,9 @@ enum MarkdownBlocksRenderer {
                     runFont = .monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular)
                     attributes[.backgroundColor] = Theme.system(.quaternaryLabel)
                 }
+                // Bold and italic never together: bold wins.
                 var traits: NSFontDescriptor.SymbolicTraits = []
-                if intent.contains(.stronglyEmphasized) { traits.insert(.bold) }
-                if intent.contains(.emphasized) { traits.insert(.italic) }
+                if intent.contains(.stronglyEmphasized) { traits.insert(.bold) } else if intent.contains(.emphasized) { traits.insert(.italic) }
                 if !traits.isEmpty {
                     let descriptor = runFont.fontDescriptor.withSymbolicTraits(runFont.fontDescriptor.symbolicTraits.union(traits))
                     runFont = NSFont(descriptor: descriptor, size: runFont.pointSize) ?? runFont
@@ -218,10 +232,11 @@ enum MarkdownBlocksRenderer {
         return out
     }
 
-    /// A Markdown table's rows in aligned monospaced columns, the header row bold and its rule drawn as a line.
+    /// A Markdown table's rows in aligned columns: the body font with tabular digits, each column at a tab stop set
+    /// from its widest cell, the header row bold and its rule drawn as a line. A table keeps the column's whole width.
     private static func table(_ rows: [String], style: Style, into out: NSMutableAttributedString) {
-        let font = NSFont.monospacedSystemFont(ofSize: style.code, weight: .regular)
-        let bold = NSFont.monospacedSystemFont(ofSize: style.code, weight: .semibold)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: style.body, weight: .regular)
+        let bold = NSFont.monospacedDigitSystemFont(ofSize: style.body, weight: .semibold)
         let cells: [[String]] = rows.map(tableCells)
         let isRule: [Bool] = cells.map { row in
             !row.isEmpty && row.allSatisfy { cell in
@@ -235,32 +250,41 @@ enum MarkdownBlocksRenderer {
             let rowFont = header && index == 0 ? bold : font
             rendered.append(row.map { inline($0, font: rowFont, color: style.color) })
         }
-        var widths: [Int] = []
+        var widths: [CGFloat] = []
         for (index, row) in rendered.enumerated() where !isRule[index] {
             for (column, cell) in row.enumerated() {
                 if column >= widths.count { widths.append(0) }
-                widths[column] = max(widths[column], cell.length)
+                widths[column] = max(widths[column], ceil(cell.size().width))
             }
         }
+        // Each column starts where the one before ends, plus a gap of about one and a half characters' room.
+        let gap = (style.body * 1.5).rounded()
+        var stops: [NSTextTab] = []
+        var x = style.leading
+        for width in widths.dropLast() {
+            x += width + gap
+            stops.append(NSTextTab(textAlignment: .left, location: x))
+        }
+        let total = widths.reduce(0, +) + gap * CGFloat(max(widths.count - 1, 0))
+        let dash = NSAttributedString(string: "\u{2500}", attributes: [.font: font]).size().width
         for (index, row) in rendered.enumerated() {
             let line = NSMutableAttributedString()
             if isRule[index] {
-                let rule = widths.map { String(repeating: "\u{2500}", count: max($0, 1)) }.joined(separator: "\u{2500}\u{2500}")
-                line.append(NSAttributedString(string: rule, attributes: [.font: font, .foregroundColor: Theme.system(.tertiaryLabel)]))
+                let count = dash > 0 ? max(Int((total / dash).rounded(.up)), 1) : 1
+                line.append(NSAttributedString(string: String(repeating: "\u{2500}", count: count),
+                                               attributes: [.font: font, .foregroundColor: Theme.system(.tertiaryLabel)]))
             } else {
                 for (column, cell) in row.enumerated() {
-                    if column > 0 { line.append(NSAttributedString(string: "  ", attributes: [.font: font])) }
+                    if column > 0 { line.append(NSAttributedString(string: "\t", attributes: [.font: font])) }
                     line.append(cell)
-                    let pad = (column < widths.count ? widths[column] : 0) - cell.length
-                    if pad > 0, column < row.count - 1 {
-                        line.append(NSAttributedString(string: String(repeating: " ", count: pad), attributes: [.font: font]))
-                    }
                 }
             }
             let paragraph = self.paragraph(style, before: index == 0 ? style.codeBefore : 0,
                                            after: index == rendered.count - 1 ? style.codeAfter : 0)
             paragraph.firstLineHeadIndent = style.leading
             paragraph.headIndent = style.leading
+            paragraph.tabStops = stops
+            paragraph.defaultTabInterval = gap
             line.append(NSAttributedString(string: "\n", attributes: [.font: font]))
             line.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: line.length))
             out.append(line)

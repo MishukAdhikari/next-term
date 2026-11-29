@@ -56,7 +56,7 @@ public struct ChatThought: Equatable, Sendable {
     /// The row's words: "Thinking…" while it streams, "Thought for 12 s" folded with a time, else "Thought".
     public var title: String {
         if thinking { return "Thinking\u{2026}" }
-        if folded, let seconds { return "Thought for \(seconds) s" }
+        if folded, let seconds { return "Thought for \(seconds)\(ChatUsageLine.unitSpace)s" }
         return "Thought"
     }
 }
@@ -655,7 +655,7 @@ public enum ChatTranscript {
     /// A thought's words whatever its fold: "Thinking…" while it streams, "Thought for 12 s" with a time, else "Thought".
     static func thoughtTitle(thinking: Bool, seconds: Int?) -> String {
         if thinking { return "Thinking\u{2026}" }
-        return seconds.map { "Thought for \($0) s" } ?? "Thought"
+        return seconds.map { "Thought for \($0)\(ChatUsageLine.unitSpace)s" } ?? "Thought"
     }
 
     /// A thought's head line, then its text set in.

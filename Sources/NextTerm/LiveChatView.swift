@@ -121,7 +121,7 @@ final class LiveChatView: NSView {
             feed.lookSoon()
             if command?.opensScreen == true { self.onShowTerminal?() }
         }
-        setAccessibilityLabel("Chat view of the agent's session")
+        setAccessibilityLabel("Chat view of the agent\u{2019}s session")
 
         // The plan row (plan 048 R4): the latest plan's progress while it has steps left; a click shows the checklist.
         planRow.font = .monospacedDigitSystemFont(ofSize: CGFloat(Self.sizes.secondary), weight: .regular)
@@ -452,7 +452,7 @@ final class LiveChatView: NSView {
         var words: [String] = []
         var tips: [String] = []
         func add(_ text: String, warn: Bool = false) {
-            if line.length > 0 { line.append(NSAttributedString(string: " \u{00B7} ", attributes: [.font: font, .foregroundColor: Theme.textDim])) }
+            if line.length > 0 { line.append(ChatBlockRenderer.separator([.font: font, .foregroundColor: Theme.textDim])) }
             line.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: warn ? Theme.system(.orange) : Theme.textDim]))
             words.append(text)
         }
@@ -467,7 +467,7 @@ final class LiveChatView: NSView {
                 let shown = TokenBudget.words(spent: spent, budget: budget.tokens)
                 add(shown.text, warn: shown.fraction >= TokenBudget.warnFraction)
                 budgetBar.show(fraction: shown.fraction)
-                tips.append("Budget: \(shown.text), the session's tokens as the agent recorded them (cache reads apart). Shown, never enforced.")
+                tips.append("Budget: \(shown.text), the session\u{2019}s tokens as the agent recorded them (cache reads apart). Shown, never enforced.")
             } else {
                 add("budget \(AgentUsage.tokens(budget.tokens))")
                 budgetBar.show(fraction: 0)
@@ -602,13 +602,13 @@ final class LiveChatView: NSView {
             // The command in mono, the digits tabular, so the time doesn't jiggle as it ticks.
             line.append(NSAttributedString(string: progress.name, attributes: dim))
             if !progress.subject.isEmpty {
-                line.append(NSAttributedString(string: "  \u{00B7}  ", attributes: dim))
+                line.append(ChatBlockRenderer.separator(dim))
                 line.append(NSAttributedString(string: progress.subject, attributes: [
                     .font: NSFont.monospacedSystemFont(ofSize: size, weight: .regular), .foregroundColor: Theme.textDim,
                 ]))
             }
             if let seconds = progress.seconds {
-                line.append(NSAttributedString(string: "  \u{00B7}  ", attributes: dim))
+                line.append(ChatBlockRenderer.separator(dim))
                 line.append(NSAttributedString(string: ChatProgress.duration(seconds), attributes: [
                     .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular), .foregroundColor: Theme.textDim,
                 ]))

@@ -231,6 +231,6 @@ import Testing
             Issue.record("\(blocks)")
             return
         }
-        #expect(thought.title == "Thought for 12 s")
+        #expect(thought.title == "Thought for 12\u{00A0}s")
     }
 }

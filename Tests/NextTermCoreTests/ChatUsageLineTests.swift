@@ -36,4 +36,28 @@ import Testing
         session.apply(update: .object(["update": .object(["sessionUpdate": .string("usage_update"), "used": .number(12_000), "size": .number(200_000)])]))
         #expect(session.contextUsage == AgentUsage(used: 12_000, window: 200_000))
     }
+
+    /// One separator, single spaces (plan 050 R36): the view kerns it for room, it never types a run of spaces.
+    @Test func theSeparatorIsOneDotBetweenSingleSpaces() {
+        #expect(ChatUsageLine.separator == " \u{00B7} ")
+        #expect(!ChatUsageLine.separator.contains("  "))
+        let lines = [
+            ChatUsageLine.text(AgentUsage(used: 190_000, window: 200_000)),
+            ChatProgress(name: "Bash", subject: "swift build", seconds: 134, tail: []).words,
+        ]
+        for line in lines { #expect(!line.contains("  ") && line.contains(ChatUsageLine.separator), "\(line)") }
+    }
+
+    /// A unit never wraps away from its number: a no-break space before "s", "min" and "h".
+    @Test func durationsHoldTheirUnitsToTheirNumbers() {
+        let nbsp = "\u{00A0}"
+        #expect(ChatProgress.duration(8) == "8" + nbsp + "s")
+        #expect(ChatProgress.duration(134) == "2" + nbsp + "min 14" + nbsp + "s")
+        #expect(ChatProgress.duration(3_779) == "1" + nbsp + "h 2" + nbsp + "min")
+        #expect(LiveChat.turnWords(4_000) == "Done in 4" + nbsp + "s")
+        #expect(LiveChat.turnWords(125_000) == "Done in 2" + nbsp + "min 5" + nbsp + "s")
+        for words in [ChatProgress.duration(134), LiveChat.turnWords(125_000)] {
+            #expect(!words.contains(" s") && !words.contains(" min"), "\(words)")
+        }
+    }
 }

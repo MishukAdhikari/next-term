@@ -114,7 +114,7 @@ import Testing
                             Self.prompt("Again")])
         #expect(tools(shown).map(\.status) == [.completed])
         #expect(quiet(shown, .stopped) == 0)
-        #expect(dones(shown) == ["Done in 3 s"])
+        #expect(dones(shown) == ["Done in 3\u{00A0}s"])
     }
 
     // MARK: Agent sessions

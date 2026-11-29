@@ -238,7 +238,7 @@ import Testing
         #expect(edit.status == .completed && edit.kind == "edit")
         #expect(change.added == 2 && change.removed == 1 && change.path == "/p/a.swift")
         #expect(plan.map(\.status) == [.inProgress])
-        #expect(words == "Done in 4 s")
+        #expect(words == "Done in 4\u{00A0}s")
         #expect(running.status == .inProgress && running.kind == "read")
     }
 
@@ -459,7 +459,7 @@ import Testing
             if case .turnEnded(let words, _, _) = block.content { return words }
             return nil
         }
-        #expect(closing == ["Done in 1 s \u{00B7} 3 files changed +4 \u{2212}1"])
+        #expect(closing == ["Done in 1\u{00A0}s \u{00B7} 3 files changed +4 \u{2212}1"])
     }
 }
 

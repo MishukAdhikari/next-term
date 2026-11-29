@@ -48,7 +48,7 @@ public struct ChatProgress: Equatable, Sendable {
         var parts = [name]
         if !subject.isEmpty { parts.append(subject) }
         if let seconds { parts.append(Self.duration(seconds)) }
-        return parts.joined(separator: " \u{00B7} ")
+        return parts.joined(separator: ChatUsageLine.separator)
     }
 
     /// A tool kind as the row names it when the title gives no name (an ACP agent's or Codex's call).
@@ -67,9 +67,10 @@ public struct ChatProgress: Equatable, Sendable {
     /// "8 s", "2 min 14 s", "1 h 3 min".
     public static func duration(_ seconds: Int) -> String {
         let seconds = max(0, seconds)
-        if seconds < 60 { return "\(seconds) s" }
-        if seconds < 3600 { return "\(seconds / 60) min \(seconds % 60) s" }
-        return "\(seconds / 3600) h \((seconds % 3600) / 60) min"
+        let unit = ChatUsageLine.unitSpace
+        if seconds < 60 { return "\(seconds)\(unit)s" }
+        if seconds < 3600 { return "\(seconds / 60)\(unit)min \(seconds % 60)\(unit)s" }
+        return "\(seconds / 3600)\(unit)h \((seconds % 3600) / 60)\(unit)min"
     }
 
     /// The last `count` lines of `output` with text, each as the terminal last drew it (a progress bar's `\r` rewrites

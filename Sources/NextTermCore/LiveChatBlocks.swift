@@ -542,11 +542,12 @@ extension LiveChat {
         durationWords(durationMs).map { "Done in " + $0 } ?? "Done"
     }
 
-    /// A length of time as the chat says it: "4 s", "2 min 5 s"; nil for none.
+    /// A length of time as the chat says it: "4 s", "2 min 5 s", each unit held to its number; nil for none.
     static func durationWords(_ durationMs: Int?) -> String? {
         guard let durationMs, durationMs > 0 else { return nil }
         let seconds = Int((Double(durationMs) / 1000).rounded())
-        if seconds < 60 { return "\(max(seconds, 1)) s" }
-        return "\(seconds / 60) min \(seconds % 60) s"
+        let unit = ChatUsageLine.unitSpace
+        if seconds < 60 { return "\(max(seconds, 1))\(unit)s" }
+        return "\(seconds / 60)\(unit)min \(seconds % 60)\(unit)s"
     }
 }

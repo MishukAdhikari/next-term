@@ -83,8 +83,51 @@ struct ChatBlockRenderer {
     var showAll: Set<String> = []
     /// The handoff exists for this chat (Claude Code or Codex): a terminal-only note links to it.
     var offersTerminal = false
+    /// Where prose stops, from the column's leading edge (plan 050 KTD3): about 90 average characters of the body font
+    /// (`proseMeasure`), or nil when the column is no wider than that. Messages and prompts take it; code, output,
+    /// paths, tables and rows keep the whole width.
+    var proseCap: CGFloat?
     /// A streaming message's paragraphs drawn already, by its block id (plan 050 KTD8).
     let streamed = StreamedRuns()
+
+    /// Each prose line's height, as a multiple of the font's own: about 134% of the size for the system font, inside
+    /// Practical Typography's 120–145%.
+    static let proseLineHeight: CGFloat = 1.12
+
+    /// The body font's average character, spaces included, measured on ordinary English prose.
+    static func averageCharacterWidth(body: CGFloat) -> CGFloat {
+        if let known = averageWidths[body] { return known }
+        let sample = "The agent read the files, ran the tests and wrote a short note on what it changed and why it did so."
+        let width = NSAttributedString(string: sample, attributes: [.font: NSFont.systemFont(ofSize: body)]).size().width
+        let average = width / CGFloat(sample.count)
+        averageWidths[body] = average
+        return average
+    }
+
+    /// By body size; read and written on the main thread only, where chats are drawn.
+    nonisolated(unsafe) private static var averageWidths: [CGFloat: CGFloat] = [:]
+
+    /// The prose measure for these sizes: 90 average characters of the body font (ChatColumn).
+    var proseMeasure: CGFloat {
+        CGFloat(ChatColumn.proseMeasure(averageCharacterWidth: Double(Self.averageCharacterWidth(body: body))))
+    }
+
+    /// The one separator between a line's parts, " · ", its spaces kerned a little wider for room (plan 050 R36).
+    static func separator(_ attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
+        let text = NSMutableAttributedString(string: ChatUsageLine.separator, attributes: attributes)
+        let size = (attributes[.font] as? NSFont)?.pointSize ?? 12
+        text.addAttribute(.kern, value: (size * 0.15).rounded(), range: NSRange(location: 0, length: 1))
+        text.addAttribute(.kern, value: (size * 0.15).rounded(), range: NSRange(location: 2, length: 1))
+        return text
+    }
+
+    /// Room between two parts of a row: one space, kerned to about two and a half (never a run of spaces).
+    static func gap(_ attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
+        let size = (attributes[.font] as? NSFont)?.pointSize ?? 12
+        var spaced = attributes
+        spaced[.kern] = (size * 0.45).rounded()
+        return NSAttributedString(string: " ", attributes: spaced)
+    }
 
 
     private var body: CGFloat { CGFloat(sizes.body) }
@@ -180,10 +223,12 @@ struct ChatBlockRenderer {
         let lines = text.components(separatedBy: "\n")
         let panel = ChatPanel(.prompt)
         for line in lines {
-            let style = paragraph(before: 0, after: 0, lineSpacing: 3)
+            let style = paragraph(before: 0, after: 0, lineSpacing: 0)
+            style.lineHeightMultiple = Self.proseLineHeight
             style.firstLineHeadIndent = 12
             style.headIndent = 12
-            style.tailIndent = -12
+            // Prose: at the measure where the column is wider (the panel hugs it), else 12 points in from its edge.
+            style.tailIndent = proseCap.map { $0 + 12 } ?? -12
             out.append(NSAttributedString(string: line + "\n", attributes: [.font: font, .foregroundColor: Theme.system(.label),
                                                                            .paragraphStyle: style, .chatPanel: panel]))
         }
@@ -195,7 +240,9 @@ struct ChatBlockRenderer {
         style.largeHeading = CGFloat(sizes.heading)
         style.smallHeading = body
         style.code = mono
-        style.lineSpacing = 3
+        style.lineSpacing = 0
+        style.lineHeightMultiple = Self.proseLineHeight
+        style.proseTail = proseCap
         style.paragraphAfter = 8
         style.listAfter = 4
         style.headingBefore = 14
@@ -274,7 +321,8 @@ struct ChatBlockRenderer {
     }
 
     private func thought(_ thought: ChatThought, id: String, into out: NSMutableAttributedString) {
-        let font = NSFontManager.shared.convert(.systemFont(ofSize: secondary), toHaveTrait: .italicFontMask)
+        // Roman, as every other row: italics read as an aside.
+        let font = NSFont.systemFont(ofSize: secondary)
         let row = NSMutableAttributedString()
         row.append(symbol(thought.folded ? "chevron.right" : "chevron.down", size: secondary - 2, color: Theme.system(.tertiaryLabel),
                           label: thought.folded ? "Folded" : "Unfolded", weight: .semibold, on: font))
@@ -302,7 +350,17 @@ struct ChatBlockRenderer {
         let row = NSMutableAttributedString()
         row.append(symbol(group.expanded ? "chevron.down" : "chevron.right", size: secondary - 2, color: Theme.system(.tertiaryLabel),
                           label: group.expanded ? "Unfolded," : "Folded,", weight: .semibold, on: font))
-        row.append(NSAttributedString(string: "\t" + group.title, attributes: [.font: font, .foregroundColor: Theme.system(.secondaryLabel)]))
+        // The words in the system font, only the file names after the dot in mono: "Read 3 files · a.swift, b.swift".
+        let words = NSFont.systemFont(ofSize: secondary)
+        let dim = Theme.system(.secondaryLabel)
+        let title = group.title
+        if let dot = title.range(of: ChatUsageLine.separator) {
+            row.append(NSAttributedString(string: "\t" + String(title[..<dot.lowerBound]), attributes: [.font: words, .foregroundColor: dim]))
+            row.append(Self.separator([.font: words, .foregroundColor: dim]))
+            row.append(NSAttributedString(string: String(title[dot.upperBound...]), attributes: [.font: font, .foregroundColor: dim]))
+        } else {
+            row.append(NSAttributedString(string: "\t" + title, attributes: [.font: words, .foregroundColor: dim]))
+        }
         let whole = NSRange(location: 0, length: row.length)
         row.addAttribute(.link, value: ChatLink.toggle(id).url, range: whole)
         let files = group.tools.map(\.shownTitle).joined(separator: "\n")
@@ -354,21 +412,24 @@ struct ChatBlockRenderer {
         if says {
             let words = tool.waiting ? "Waiting for you" : tool.statusWord.capitalized
             let wordColor = tool.waiting ? Theme.attention : (tool.status == .failed ? color : Theme.system(.secondaryLabel))
-            row.append(NSAttributedString(string: words + "  ",
-                                          attributes: [.font: NSFont.systemFont(ofSize: secondary, weight: .medium),
-                                                       .foregroundColor: wordColor]))
+            let said: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: secondary, weight: .medium), .foregroundColor: wordColor]
+            row.append(NSAttributedString(string: words, attributes: said))
+            row.append(Self.gap(said))
         }
         row.append(NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: titleColor]))
         // A subagent's tools, and its failures, show on the folded row (plan 050 R13).
         let count = tool.childTools
         if count > 0 {
-            let small = NSFont.systemFont(ofSize: secondary)
-            row.append(NSAttributedString(string: "  \u{00B7} " + (count == 1 ? "1 tool" : "\(count) tools"),
-                                          attributes: [.font: small, .foregroundColor: Theme.system(.secondaryLabel)]))
+            // Counts that change while the subagent works: tabular digits, so the row doesn't jiggle.
+            let small: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: secondary, weight: .regular),
+                                                        .foregroundColor: Theme.system(.secondaryLabel)]
+            row.append(Self.separator(small))
+            row.append(NSAttributedString(string: count == 1 ? "1 tool" : "\(count) tools", attributes: small))
             let failed = tool.failedChildren
             if failed > 0 {
-                row.append(NSAttributedString(string: "  \u{00B7} \(failed) failed",
-                                              attributes: [.font: NSFont.systemFont(ofSize: secondary, weight: .medium),
+                row.append(Self.separator(small))
+                row.append(NSAttributedString(string: "\(failed) failed",
+                                              attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: secondary, weight: .medium),
                                                            .foregroundColor: Theme.system(.red)]))
             }
         }
@@ -455,9 +516,10 @@ struct ChatBlockRenderer {
         row.append(symbol(change.created ? "doc.badge.plus" : "pencil", size: secondary, color: Theme.system(.secondaryLabel),
                           label: change.created ? "Created" : "Edited", on: font))
         row.append(NSAttributedString(string: "\t" + change.path, attributes: [.font: font, .foregroundColor: Theme.system(.label)]))
-        row.append(NSAttributedString(string: "  +\(change.added)", attributes: [.font: font, .foregroundColor: Theme.system(.green)]))
+        row.append(Self.gap([.font: font]))
+        row.append(NSAttributedString(string: "+\(change.added)", attributes: [.font: font, .foregroundColor: Theme.system(.green)]))
         row.append(NSAttributedString(string: " \u{2212}\(change.removed)", attributes: [.font: font, .foregroundColor: Theme.system(.red)]))
-        row.append(NSAttributedString(string: "   ", attributes: [.font: small]))
+        row.append(Self.gap([.font: small]))
         row.append(NSAttributedString(string: "Open Diff", attributes: [.font: small, .foregroundColor: Theme.system(.link),
                                                                        .link: ChatLink.diff(id).url,
                                                                        .toolTip: "Show this file\u{2019}s changes in the editor"]))
@@ -491,7 +553,8 @@ struct ChatBlockRenderer {
                 attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
                 attributes[.strikethroughColor] = Theme.system(.tertiaryLabel)
             }
-            row.append(NSAttributedString(string: "  ", attributes: [.font: font]))
+            // The text at the row's tab stop, as every row's: wrapped lines hang under it.
+            row.append(NSAttributedString(string: "\t", attributes: [.font: font]))
             row.append(NSAttributedString(string: entry.content, attributes: attributes))
             row.append(NSAttributedString(string: "\n", attributes: [.font: font]))
             row.addAttribute(.paragraphStyle, value: rowParagraph(after: index == entries.count - 1 ? 0 : 3),
@@ -528,7 +591,7 @@ struct ChatBlockRenderer {
         let font = NSFont.systemFont(ofSize: secondary)
         let row = NSMutableAttributedString()
         row.append(symbol(name, size: secondary, color: color, label: tone == .info ? nil : (tone == .error ? "Error:" : "Warning:")))
-        let words = NSMutableAttributedString(string: "  " + text + "\n", attributes: [.font: font, .foregroundColor: Theme.system(.secondaryLabel)])
+        let words = NSMutableAttributedString(string: "\t" + text + "\n", attributes: [.font: font, .foregroundColor: Theme.system(.secondaryLabel)])
         // A terminal-only command's note links its Open in Terminal (R4).
         let offer = (words.string as NSString).range(of: "Open in Terminal")
         if offersTerminal, offer.location != NSNotFound {
@@ -603,7 +666,7 @@ struct ChatBlockRenderer {
         case .hidden: link = offersTerminal ? .openInTerminal : nil
         }
         if let action = marker.action, let link {
-            row.append(NSAttributedString(string: "  \u{00B7}  ", attributes: dim))
+            row.append(Self.separator(dim))
             row.append(NSAttributedString(string: action, attributes: [.font: font, .foregroundColor: Theme.system(.link), .link: link.url]))
         }
         row.append(NSAttributedString(string: "\n", attributes: dim))
@@ -612,12 +675,19 @@ struct ChatBlockRenderer {
     }
 
     private func turnEnded(_ words: String, usage: String?, reason: ACPSession.StopReason, into out: NSMutableAttributedString) {
-        let font = NSFont.systemFont(ofSize: secondary)
+        // Tabular digits: the time and the change counts line up from turn to turn.
+        let font = NSFont.monospacedDigitSystemFont(ofSize: secondary, weight: .regular)
         let color: NSColor = reason == .endTurn ? Theme.system(.tertiaryLabel) : Theme.system(.secondaryLabel)
-        let text = words + (usage.map { "  \u{00B7}  " + $0 } ?? "")
-        out.append(NSAttributedString(string: text + "\n", attributes: [.font: font, .foregroundColor: color,
-                                                                       .paragraphStyle: paragraph(before: 0, after: 6),
-                                                                       .chatPanel: ChatPanel(.rule)]))
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        let line = NSMutableAttributedString(string: words, attributes: attributes)
+        if let usage {
+            line.append(Self.separator(attributes))
+            line.append(NSAttributedString(string: usage, attributes: attributes))
+        }
+        line.append(NSAttributedString(string: "\n", attributes: attributes))
+        line.addAttributes([.paragraphStyle: paragraph(before: 0, after: 6), .chatPanel: ChatPanel(.rule)],
+                           range: NSRange(location: 0, length: line.length))
+        out.append(line)
     }
 
     // MARK: pieces

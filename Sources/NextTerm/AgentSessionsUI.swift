@@ -171,13 +171,15 @@ final class SessionCell: NSTableCellView {
         if let model = session.model { parts.append(model) }
         let text = NSMutableAttributedString()
         if inTab || session.isRunning {
-            text.append(NSAttributedString(string: inTab ? "● open in a tab   " : "● open in a running agent   ", attributes: [
-                .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: Theme.done,
-            ]))
+            let open: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: Theme.done]
+            text.append(NSAttributedString(string: inTab ? "● open in a tab" : "● open in a running agent", attributes: open))
+            text.append(ChatBlockRenderer.gap(open))
         }
-        text.append(NSAttributedString(string: parts.joined(separator: "  ·  "), attributes: [
-            .font: NSFont.systemFont(ofSize: 11), .foregroundColor: Theme.textDim,
-        ]))
+        let dim: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: Theme.textDim]
+        for (index, part) in parts.enumerated() {
+            if index > 0 { text.append(ChatBlockRenderer.separator(dim)) }
+            text.append(NSAttributedString(string: part, attributes: dim))
+        }
         detail.attributedStringValue = text
         let command = SessionStore.commandPrefix + session.resumeCommand()
         toolTip = session.title + "\n" + session.cwd + "\n" + (inTab ? "Open in a tab now" : command)
@@ -254,7 +256,7 @@ final class SessionsPanelController: NSObject, NSTextFieldDelegate, NSTableViewD
             self.tabs = tabs
             self.filter()
             if !listing.problems.isEmpty {
-                self.footer.stringValue += "   Could not read: " + listing.problems.keys.map(\.name).sorted().joined(separator: ", ")
+                self.footer.stringValue += ChatUsageLine.separator + "Could not read: " + listing.problems.keys.map(\.name).sorted().joined(separator: ", ")
             }
         }
     }
@@ -291,7 +293,7 @@ final class SessionsPanelController: NSObject, NSTextFieldDelegate, NSTableViewD
         var parts = [inTab ? "↩ go to tab" : "↩ resume"]
         if session?.agent.canFork != false { parts.append("⌘↩ fork") }
         parts.append("esc close")
-        hints.stringValue = parts.joined(separator: "   ")
+        hints.stringValue = parts.joined(separator: ChatUsageLine.separator)
     }
 
     var hintText: String { hints.stringValue }
@@ -386,7 +388,8 @@ final class SessionsPanelController: NSObject, NSTextFieldDelegate, NSTableViewD
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        footer.font = .systemFont(ofSize: 11)
+        // Its counts change as the user types: tabular digits.
+        footer.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         footer.textColor = Theme.textDim
         footer.lineBreakMode = .byTruncatingTail
         hints.font = .systemFont(ofSize: 11)

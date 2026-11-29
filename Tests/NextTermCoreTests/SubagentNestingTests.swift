@@ -219,7 +219,7 @@ import Testing
             Self.turnEnd(3000),
         ])
         let running = LiveChat.blocks(started)
-        #expect(Self.turnLines(running) == ["Done in 3 s \u{00B7} 2 background tasks running"])
+        #expect(Self.turnLines(running) == ["Done in 3\u{00A0}s \u{00B7} 2 background tasks running"])
         #expect(Self.tool(running, "task_1")?.status == .inProgress)
         // Both end: one summary row lists each, and the turn line is plain again.
         let ended = Self.items([
@@ -237,11 +237,11 @@ import Testing
         let blocks = LiveChat.blocks(ended)
         let summaries = Self.quiet(blocks, .backgroundSummary)
         #expect(summaries.count == 1)
-        #expect(summaries.first?.text == "2 background tasks ended\nWatch the app build \u{00B7} 1 min 2 s \u{00B7} 4 tools\nWatch the test build \u{00B7} failed")
+        #expect(summaries.first?.text == "2 background tasks ended\nWatch the app build \u{00B7} 1\u{00A0}min 2\u{00A0}s \u{00B7} 4 tools\nWatch the test build \u{00B7} failed")
         #expect(summaries.first?.folds == true)
         // The notices are the summary's, not rows of their own.
         #expect(Self.quiet(blocks, .notification).isEmpty)
-        #expect(Self.turnLines(blocks) == ["Done in 3 s", "Done in 1 s"])
+        #expect(Self.turnLines(blocks) == ["Done in 3\u{00A0}s", "Done in 1\u{00A0}s"])
         #expect(Self.tool(blocks, "task_1")?.status == .completed)
         #expect(Self.tool(blocks, "task_2")?.status == .failed)
     }
@@ -253,13 +253,13 @@ import Testing
             Self.result("bash_1", "Command running in background with ID: b9", details: ["backgroundTaskId": "b9"]),
             Self.turnEnd(1000),
         ]
-        #expect(Self.turnLines(LiveChat.blocks(Self.items(records))) == ["Done in 1 s \u{00B7} 1 background task running"])
+        #expect(Self.turnLines(LiveChat.blocks(Self.items(records))) == ["Done in 1\u{00A0}s \u{00B7} 1 background task running"])
         let notice = Self.user("<task-notification>\n<task-id>b9</task-id>\n<tool-use-id>bash_1</tool-use-id>\n<status>killed</status>\n"
             + "<summary>Background command stopped</summary>\n</task-notification>")
         let blocks = LiveChat.blocks(Self.items(records + [notice]))
         #expect(Self.tool(blocks, "bash_1")?.status == .stopped)
         #expect(Self.quiet(blocks, .backgroundSummary).first?.text == "1 background task ended\nnpm run dev \u{00B7} stopped")
-        #expect(Self.turnLines(blocks) == ["Done in 1 s"])
+        #expect(Self.turnLines(blocks) == ["Done in 1\u{00A0}s"])
     }
 
     @Test func aNoticeOfATaskNotSeenStartingStaysAQuietRow() {

@@ -139,7 +139,7 @@ extension SelfTest {
         if let handle = FileHandle(forWritingAtPath: session) {
             handle.seekToEndOfFile()
             handle.write(Data(line(["type": "message", "message": ["role": "assistant", "content": [
-                ["type": "text", "text": "A long one: \(unbroken)\n\n```\n\(unbroken)\n```"]]]]).utf8))
+                ["type": "text", "text": "A long one: \(unbroken)\n\n\(Self.proseSample)\n\n```\n\(unbroken)\n```"]]]]).utf8))
             try? handle.close()
         }
         _ = await wait(3) { chat.shownBlocks.contains { "\($0.content)".contains(String(unbroken.prefix(40))) } }
@@ -157,6 +157,17 @@ extension SelfTest {
             check(abs(lead - CGFloat(ChatColumn.margin)) <= 1 && abs(lineWidth - room) <= 2,
                   "live chat: at \(Int(width)) pt the chat fills the pane's width less a margin either side, as the terminal does",
                   "leading \(lead), line \(lineWidth)")
+            // Prose stops at about 90 characters where the column is wider than that; code keeps the whole width (KTD3).
+            let measure = proseAndCodeLines(chat)
+            if width >= 1400 {
+                check(chat.transcript.shownProseCap != nil && (80...95).contains(measure.prose) && measure.codeReachesEdge,
+                      "live chat: at 1400 pt a paragraph of prose stops at about 90 characters, and code runs to the column\u{2019}s edge",
+                      "longest prose line \(measure.prose) characters, code \(measure.detail)")
+            } else {
+                check(chat.transcript.shownProseCap == nil && measure.codeReachesEdge,
+                      "live chat: at \(Int(width)) pt, narrower than the measure, prose has no cap and code still fills the column",
+                      "longest prose line \(measure.prose) characters, code \(measure.detail)")
+            }
             await screenshot(window, suffix: "-" + suffix)
         }
         // Squeezed to almost nothing (a column or the sidebar opening) and grown again: the text is the visible width,
@@ -669,6 +680,38 @@ extension SelfTest {
 
     /// Whether the chat's content stays inside it: the transcript's text no wider than its clip view, and no visible
     /// sideways scroller anywhere in the chat. The detail names what is wider, for a failure.
+    /// A paragraph of ordinary prose, long enough to wrap several times at any width.
+    static let proseSample = (0..<6).map { _ in
+        "The agent read the files, ran the tests and wrote a short note on what it changed and why it did so."
+    }.joined(separator: " ")
+
+    /// In the transcript: the longest line of `proseSample`, in characters, and whether the first line of the code
+    /// block after it reaches the column's edge (less the code panel's inset and one character).
+    @MainActor static func proseAndCodeLines(_ chat: LiveChatView) -> (prose: Int, codeReachesEdge: Bool, detail: String) {
+        let view = chat.transcript.textView
+        guard let layout = view.layoutManager, let container = view.textContainer, let storage = view.textStorage else {
+            return (0, false, "no layout")
+        }
+        let string = storage.string as NSString
+        let prose = string.range(of: String(proseSample.prefix(60)), options: .backwards)
+        guard prose.location != NSNotFound else { return (0, false, "no prose paragraph") }
+        let paragraph = string.paragraphRange(for: prose)
+        var longest = 0
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(forCharacterRange: paragraph, actualCharacterRange: nil)) { _, _, _, glyphs, _ in
+            let characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            let line = string.substring(with: characters).trimmingCharacters(in: .whitespacesAndNewlines)
+            longest = max(longest, line.count)
+        }
+        let code = string.range(of: "abcdefghij/abcdefghij/", options: [], range: NSRange(location: NSMaxRange(paragraph), length: string.length - NSMaxRange(paragraph)))
+        guard code.location != NSNotFound else { return (longest, false, "no code block") }
+        let glyph = layout.glyphIndexForCharacter(at: code.location)
+        let used = layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+        let mono = NSFont.monospacedSystemFont(ofSize: CGFloat(LiveChatView.sizes.monospaced), weight: .regular)
+        let char = NSAttributedString(string: "a", attributes: [.font: mono]).size().width
+        let edge = container.size.width - 12 - char - 2
+        return (longest, used.maxX >= edge, "line ends at \(Int(used.maxX)) of \(Int(container.size.width))")
+    }
+
     @MainActor static func liveChatFits(_ chat: LiveChatView) -> (ok: Bool, detail: String) {
         var problems: [String] = []
         let clip = chat.transcript.scrollView.contentView.bounds.width
@@ -729,6 +772,13 @@ extension SelfTest {
         check(laid.count == 3, "live chat: a long tool title stays on one line, cut at the edge", "\(laid.count) lines for 3 rows")
         check(laid.textX.count == 3 && Set(laid.textX.map { Int($0.rounded()) }).count == 1,
               "live chat: every row's text starts on the same edge, whatever its status symbol", "\(laid.textX)")
+        // A note's and a plan step's text hang at the same tab stop as a tool row's (plan 050 R36).
+        let others = NSMutableAttributedString()
+        others.append(renderer.render(ChatBlock(id: "n", content: .note(text: "A note that says what happened", tone: .warning)), after: nil))
+        others.append(renderer.render(ChatBlock(id: "p", content: .plan([ACPSession.PlanEntry(content: "Read the config", status: .pending)])), after: nil))
+        let hung = lines(others, width: 420)
+        check(hung.textX.count == 2 && laid.textX.first.map { first in hung.textX.allSatisfy { abs($0 - first) < 0.5 } } == true,
+              "live chat: a note's and a plan step's text start on the tool rows' edge", "\(hung.textX) vs \(laid.textX)")
         let colours = ChatTool(callID: "x", title: "Bash(npm test)", kind: "execute", status: .completed,
                                output: "[90mTests:[39m    [32;1m52 passed[39;22m\n\u{1B}[2mDuration\u{1B}[0m 7.35s", expanded: true)
         let unfolded = renderer.render(ChatBlock(id: "x", content: .tool(colours)), after: nil).string

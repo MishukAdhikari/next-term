@@ -152,10 +152,10 @@ final class ChatDecisionCard: ChatCardView {
         if decision.confirming {
             keysLine.stringValue = "Answer in the window on your Mac; this card takes no key meanwhile."
         } else {
-            var keys = "\u{2191}\u{2193} move  \u{00B7}  Return chooses"
-            if count > 1 { keys += "  \u{00B7}  1\u{2013}\(min(count, 9)) pick" }
-            if decision.rejectIndex != nil { keys += "  \u{00B7}  Esc rejects" }
-            keysLine.stringValue = keys
+            var keys = ["\u{2191}\u{2193} move", "Return chooses"]
+            if count > 1 { keys.append("1\u{2013}\(min(count, 9)) pick") }
+            if decision.rejectIndex != nil { keys.append("Esc rejects") }
+            keysLine.stringValue = keys.joined(separator: ChatUsageLine.separator)
         }
         let shown = min(max(selected, 0), max(count - 1, 0))
         buttons.show(decision.choices.map { choice in
