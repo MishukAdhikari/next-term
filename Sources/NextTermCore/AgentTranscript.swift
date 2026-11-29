@@ -14,19 +14,8 @@ public enum AgentTranscript {
     /// The turns shown.
     public static let shownTurns = 12
 
-    /// The transcript formats read.
-    public enum Kind: String, Equatable, Sendable {
-        case claude, codex
-
-        /// From herdr's or a tab's name for what runs ("claude", "codex").
-        public init?(agent: String?) {
-            switch agent?.lowercased() {
-            case "claude", "claude-code", "claude code": self = .claude
-            case "codex": self = .codex
-            default: return nil
-            }
-        }
-    }
+    /// The transcript formats read: Claude Code's and Codex's (`AgentFormat.init(agent:)` names only those).
+    public typealias Kind = AgentFormat
 
     /// Where a transcript is: an agent's session id in its store, or a path herdr gave.
     public enum Locator: Equatable, Sendable {

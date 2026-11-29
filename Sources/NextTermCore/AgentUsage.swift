@@ -122,6 +122,8 @@ public struct AgentUsage: Equatable, Sendable {
             switch kind {
             case .claude: guard line.contains("\"usage\"") else { continue }
             case .codex: guard line.contains("\"token_count\"") else { continue }
+            // Command Code's usage is not read for the line.
+            case .commandCode: return nil
             }
             guard let data = line.data(using: .utf8),
                   let record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }

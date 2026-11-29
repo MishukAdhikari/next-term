@@ -137,6 +137,9 @@ final class AgentUsageWatch {
                 }
             }
             return (nil, nil)
+        case .commandCode:
+            // Found by its folder instead (LiveChat.commandCodeFile).
+            return (nil, nil)
         }
     }
 }

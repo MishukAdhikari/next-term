@@ -50,6 +50,7 @@ public struct TokenSpend: Sendable {
         switch kind {
         case .claude: return messages.values.reduce(unnamed, +)
         case .codex: return codexTotal
+        case .commandCode: return 0
         }
     }
 
@@ -63,6 +64,8 @@ public struct TokenSpend: Sendable {
     }
 
     private mutating func take(_ line: Data) {
+        // Command Code's tokens are not counted for a budget.
+        if kind == .commandCode { return }
         // Cheap check before parsing: only the lines that can carry it.
         let marker = kind == .claude ? Data("\"usage\"".utf8) : Data("\"token_count\"".utf8)
         guard line.range(of: marker) != nil,
@@ -77,6 +80,8 @@ public struct TokenSpend: Sendable {
             guard let payload = record["payload"] as? [String: Any], payload["type"] as? String == "token_count",
                   let info = payload["info"] as? [String: Any], let total = info["total_token_usage"] as? [String: Any] else { return }
             codexTotal = max(0, Self.int(total["input_tokens"]) - Self.int(total["cached_input_tokens"])) + Self.int(total["output_tokens"])
+        case .commandCode:
+            return
         }
     }
 

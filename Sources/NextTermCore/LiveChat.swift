@@ -7,18 +7,7 @@ import Foundation
 /// through `MCPRedaction` first, so a key pasted into a session is masked in the chat as it is in read_file.
 public enum LiveChat {
     /// The agents whose sessions are read for a live chat. Others have none, and their tabs offer no chat view.
-    public enum Agent: String, Sendable, CaseIterable {
-        case claude, codex, commandCode
-
-        public init?(_ kind: AgentKind) {
-            switch kind {
-            case .claude: self = .claude
-            case .codex: self = .codex
-            case .commandCode: self = .commandCode
-            default: return nil
-            }
-        }
-    }
+    public typealias Agent = AgentFormat
 
     /// A file's change, as lines that begin with "+", "-" or " ".
     public struct Diff: Equatable, Sendable {
