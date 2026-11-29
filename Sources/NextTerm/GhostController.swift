@@ -14,7 +14,8 @@ final class GhostController {
 
     /// A key down for a terminal that Tab completion passed on (TerminalWindow.sendEvent). True: taken here.
     func handle(_ event: NSEvent, in view: NextTermView) -> Bool {
-        guard event.type == .keyDown, let key = Self.key(event), let tab = tab(of: view), tab.ghost.isShowing else { return false }
+        guard event.type == .keyDown, let tab = tab(of: view), tab.ghost.isShowing,
+              let key = Self.key(event, optionAsMeta: view.optionAsMetaKey) else { return false }
         return tab.ghost.press(key)
     }
 
@@ -34,8 +35,10 @@ final class GhostController {
     }
 
     /// The keys, matched as Tab completion matches its own: by key code (→ 124, End 119, Esc 53), and ⌃E and ⌃F by the
-    /// letter, whatever the keyboard layout. fn-→ is End.
-    static func key(_ event: NSEvent) -> GhostKeys.Key? {
+    /// letter, whatever the keyboard layout. fn-→ is End. The terminal's Move to Line End (⌘→, or the key Settings gives
+    /// it) sends ⌃E's byte, so it takes the suggestion as ⌃E does.
+    static func key(_ event: NSEvent, optionAsMeta: Bool) -> GhostKeys.Key? {
+        if KeyboardShortcuts.shared.terminalEditingCommand(for: event, optionAsMeta: optionAsMeta) == "terminal.lineEnd" { return .ctrlE }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         switch (event.keyCode, flags) {
         case (124, []): return .right

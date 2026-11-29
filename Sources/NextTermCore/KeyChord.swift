@@ -98,7 +98,7 @@ public struct KeyBindings: Equatable, Sendable {
 
     /// The parts of the window a command can be kept to: its key works only there.
     public enum Part: Int, CaseIterable, Sendable {
-        case editor, sidebar, gitLists, diff, branchPopup
+        case editor, sidebar, gitLists, diff, branchPopup, terminal
 
         /// Where Settings says it belongs, for the commands outside the menus.
         public var name: String {
@@ -108,6 +108,7 @@ public struct KeyBindings: Equatable, Sendable {
             case .gitLists: return "Git Log, Git Diff and Compare lists"
             case .diff: return "Proposed Edit"
             case .branchPopup: return "Branch Popup"
+            case .terminal: return "Terminal"
             }
         }
 
@@ -119,6 +120,7 @@ public struct KeyBindings: Equatable, Sendable {
             case .gitLists: return "while a Git Log, Git Diff or Compare list has the keyboard"
             case .diff: return "while an agent’s proposed edit is shown"
             case .branchPopup: return "while the branch popup is open"
+            case .terminal: return "while a terminal has the keyboard"
             }
         }
 
@@ -173,7 +175,7 @@ public struct KeyBindings: Equatable, Sendable {
                     chord: KeyChord(key: "\r", command: true)),
         PartCommand(id: "branchPopup.delete", title: "Delete Branch", part: .branchPopup, chord: KeyChord(key: "\u{8}", command: true)),
         PartCommand(id: "branchPopup.copyName", title: "Copy Name", part: .branchPopup, chord: KeyChord(key: "c", command: true)),
-    ]
+    ] + TerminalTextEditing.commands.map { PartCommand(id: $0.id, title: $0.title, part: .terminal, chord: $0.chord) }
 
     /// Where a command acts.
     public enum Scope: Equatable, Sendable {
@@ -216,9 +218,11 @@ public struct KeyBindings: Equatable, Sendable {
     }
 
     /// Whether `chord` can be `id`'s key: with ⌘ or ⌃ (or a function key), so typing is never swallowed; in a part
-    /// with no text to type in (`Part.takesPlainKeys`), also ↩, ⌫ or ⌦ without them.
+    /// with no text to type in (`Part.takesPlainKeys`), also ↩, ⌫ or ⌦ without them; in the terminal, also ⌥ on ⌫, ⌦ or an
+    /// arrow, which type no character (TerminalTextEditing.isUsable).
     public static func isUsable(_ chord: KeyChord, for id: String) -> Bool {
         if chord.isUsable { return true }
+        if case .part(.terminal) = scope(of: id) { return TerminalTextEditing.isUsable(chord) }
         guard case .part(let part) = scope(of: id), part.takesPlainKeys else { return false }
         return ["\r", "\u{8}", "\u{F728}"].contains(chord.key)
     }

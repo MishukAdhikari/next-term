@@ -390,6 +390,7 @@ extension MCPWriteControl {
         case "terminal_cursor": return .choice(Preferences.terminalCursorShape.rawValue)
         case "terminal_cursor_blink": return .flag(Preferences.terminalCursorBlinks)
         case "terminal_scrollback": return .number(Double(Preferences.terminalScrollback))
+        case "terminal_option_as_meta": return .flag(Preferences.optionAsMeta)
         case "new_tab_folder": return .choice(Preferences.terminalStartFolder.stored)
         case "at_launch": return .choice(LaunchSettings(defaults: .standard).opens.mcpName)
         case "sidebar_single_click": return .flag(app.sidebarSingleClickOpens)
@@ -454,6 +455,7 @@ extension MCPWriteControl {
         case ("terminal_cursor", .choice(let raw)): if let shape = CursorShape(rawValue: raw) { app.setTerminalCursor(shape: shape) }
         case ("terminal_cursor_blink", .flag(let on)): app.setTerminalCursor(blinks: on)
         case ("terminal_scrollback", .number(let lines)): app.setTerminalScrollback(Int(lines))
+        case ("terminal_option_as_meta", .flag(let on)): app.applyImported(.optionAsMeta(on))
         case ("new_tab_folder", .choice(let stored)): Preferences.terminalStartFolder = StartFolder(stored: stored)
         case ("at_launch", .choice(let name)):
             guard let opens = LaunchOpens(mcpName: name) else { return }

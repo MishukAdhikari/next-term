@@ -422,7 +422,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
                 self.ghosts.tabListTook(in: view)
                 return true
             }
-            return self.ghosts.handle(event, in: view)
+            if self.ghosts.handle(event, in: view) { return true }
+            return Self.sendTextEditing(event, in: view)
         }
         window.onFirstResponderChange = { [weak self] responder in
             self?.completions.responderChanged()

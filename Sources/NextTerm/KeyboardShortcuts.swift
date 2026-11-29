@@ -87,6 +87,9 @@ final class KeyboardShortcuts {
     /// no key while the menus are closed, and a terminal with the keyboard answers it (NextTermView.performKeyEquivalent);
     /// everywhere else the key is the other command's (KeyBindings.terminalKeyboardCommands).
     private(set) var terminalKeys: [KeyChord: NSMenuItem] = [:]
+    /// The terminal's text-editing commands (TerminalTextEditing) by the key each has now, read again on every change
+    /// (`apply`), so a key pressed in a terminal is one lookup.
+    private(set) var terminalEditingKeys: [KeyChord: String] = [:]
     /// The command for everywhere on each of those keys, which gives it up while the menus are open over a terminal.
     private var terminalSharedKeys: [KeyChord: NSMenuItem] = [:]
     private var trackingObservers: [NSObjectProtocol] = []
@@ -306,6 +309,10 @@ final class KeyboardShortcuts {
         // ⌘P stays Go to File while no command has it.
         if let alias = goToFileAliasItem, !chords.contains(where: { $0.1 == Self.goToFileKey }) {
             Self.set(Self.goToFileKey, on: alias)
+        }
+        terminalEditingKeys = [:]
+        for command in TerminalTextEditing.commands {
+            if let chord = chord(for: command.id), terminalEditingKeys[chord] == nil { terminalEditingKeys[chord] = command.id }
         }
         NotificationCenter.default.post(name: Self.changed, object: self)
     }

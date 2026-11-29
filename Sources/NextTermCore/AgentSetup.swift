@@ -121,6 +121,7 @@ public enum AgentSetup {
         case "terminal_cursor": return ["terminalCursorShape"]
         case "terminal_cursor_blink": return ["terminalCursorBlink"]
         case "terminal_scrollback": return ["terminalScrollback"]
+        case "terminal_option_as_meta": return ["optionAsMeta"]
         case "new_tab_folder": return ["terminalStartFolder"]
         case "terminal_position": return ["terminalPosition"]
         case "open_projects_in": return ["openProjectsIn"]
@@ -184,6 +185,7 @@ public enum AgentSetup {
         "appearance": "Appearance", "light_theme": "Light theme", "dark_theme": "Dark theme", "font_size": "Font size", "line_height": "Line height", "soft_wrap": "Soft wrap", "terminal_font_family": "Terminal font",
         "terminal_font_size": "Terminal font size", "terminal_colours": "Terminal colours", "terminal_cursor": "Terminal cursor",
         "terminal_cursor_blink": "Terminal cursor blinks", "terminal_scrollback": "Terminal scrollback",
+        "terminal_option_as_meta": "Option as Meta in the terminal",
         "new_tab_folder": "New tabs open in", "notify_decisions": "Notify when an agent needs a decision",
         "notify_agent_finished": "Notify when an agent finishes", "notify_program_alerts": "Notify on a program’s bell or notification",
         "notification_sound": "Sound with notifications", "notify_commands": "Notify when a command finishes",
