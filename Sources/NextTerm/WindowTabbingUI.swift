@@ -85,8 +85,12 @@ extension NSWindow {
 
     /// The window the user is in (UsersWindowRule): the tab shown in place of Next Term's key window, or of its main one
     /// while a panel or a sheet has the keyboard. A tab behind another is not, even holding the keyboard.
+    /// Asked of the windows in its group, as each window says it is key or main, never of NSApp: inside a key change's own
+    /// notifications NSApp still names the window that is losing it, and the answer would flip twice per change.
     var isUsersWindow: Bool {
-        UsersWindowRule.isUsers(self, shown: shownWindow, keyShown: NSApp.keyWindow?.shownWindow, mainShown: NSApp.mainWindow?.shownWindow)
+        let group = mergedWindows
+        return UsersWindowRule.isUsers(self, shown: shownWindow, keyShown: group.first(where: \.isKeyWindow)?.shownWindow,
+                                       mainShown: group.first(where: \.isMainWindow)?.shownWindow)
     }
 
     /// The keyboard to this window, made key, and brought to the front too with `raise`, while it is the tab in front of
