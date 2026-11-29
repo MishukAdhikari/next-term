@@ -131,8 +131,12 @@ final class LiveChatView: NSView {
         wantsLayer = true
         // The "/" menu: an agent session's own commands; a command whose screen the chat can't draw shows the terminal.
         if case .session(let feed) = source { composer.sessionCommands = { [weak feed] in feed?.session.commands ?? [] } }
-        composer.onSent = { [weak self] _, command in
-            guard let self, case .live(let feed) = self.source else { return }
+        composer.onSent = { [weak self] text, command in
+            guard let self else { return }
+            // Its receipt (plan 050 R41): the words' digest and when they went, matched to the prompt record they become.
+            self.state.receipts.sent(text, at: Date(), blocks: self.transcript.blocks)
+            self.refreshState()
+            guard case .live(let feed) = self.source else { return }
             // What was sent may move the agent to another session (/clear, a resume): its file is looked for at once.
             feed.lookSoon()
             if command?.opensScreen == true { self.onShowTerminal?() }
@@ -426,6 +430,8 @@ final class LiveChatView: NSView {
         let needsYou = TurnStatus.of(TurnStatus.Evidence(asks: waits != nil))?.isLoud == true
         waitingTool = needsYou ? waits.flatMap { ChatDecision.waitingTool(in: shown, callID: $0.callID) } : nil
         if let waitingTool { shown = ChatDecision.markWaiting(shown, tool: waitingTool) }
+        // Each message sent from here says what became of it, under its prompt (plan 050 R41).
+        shown = state.receipts.mark(shown, cardOpen: waits != nil)
         transcript.show(shown, sizes: Self.sizes, offersTerminal: true, keepsPlace: prepended)
         noteTurnEnd(in: shown)
         let plan = ChatPresentation.planLine(shown)
@@ -626,6 +632,12 @@ final class LiveChatView: NSView {
         refreshUsage()
     }
 
+    /// Whether the chat reads a transcript: a session's journal always; a live tab's once its file is found.
+    private var transcriptBound: Bool {
+        if case .live(let feed) = source { return feed.path != nil }
+        return true
+    }
+
     private var isWorking: Bool {
         if case .session(let feed) = source { return feed.session.working }
         return tab.status.state == .working
@@ -696,8 +708,13 @@ final class LiveChatView: NSView {
             state.running = nil
         }
         // The row says the turn's state while it works (plan 050, Turn status); a decision is the card's to say.
-        let turn = TurnStatus.of(TurnStatus.Evidence(working: isWorking, running: progress, asks: currentWaits() != nil,
-                                                     lastRecord: lastRecord?.at, now: now))
+        let turn = TurnStatus.of(TurnStatus.Evidence(sent: state.receipts.awaitsRecord, working: isWorking, running: progress,
+                                                     asks: currentWaits() != nil, lastRecord: lastRecord?.at, now: now))
+        // A message sent that the transcript has not shown yet: "Sent", then what its receipt says when nothing comes
+        // (plan 050 R41). Once its record comes, the receipt is under its prompt.
+        if turn == .sent {
+            return setProgress(nil, words: state.receipts.pending(bound: transcriptBound, now: now)?.words ?? turn?.words(agent: agent) ?? "")
+        }
         guard let turn, case .working(let step, let silent) = turn else {
             if !workingRow.isHidden { workingRow.isHidden = true }
             return

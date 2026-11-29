@@ -504,7 +504,8 @@ extension SelfTest {
             try? fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
         }
         defer { try? fm.removeItem(atPath: base) }
-        let standIn = "#!/bin/sh\nprintf '\\033[?1049h\\033]2;OpenCode\\007\\033[2J\\033[H  ┃  Ask anything\\r\\n'\nread answer\nprintf '\\033[?1049l'\n"
+        // It takes each line typed into it, so the composer's message goes in and it keeps running.
+        let standIn = "#!/bin/sh\nprintf '\\033[?1049h\\033]2;OpenCode\\007\\033[2J\\033[H  ┃  Ask anything\\r\\n'\nwhile read answer; do :; done\nprintf '\\033[?1049l'\n"
         try? standIn.write(toFile: bin + "/opencode", atomically: true, encoding: .utf8)
         chmod(bin + "/opencode", 0o755)
 
@@ -566,5 +567,38 @@ extension SelfTest {
             """)
         check(await wait(4) { says("Reply from the store.") }, "OpenCode chat: a reply written to OpenCode's store shows within a second or two",
               chat.shownBlocks.map { "\($0.content)" }.joined(separator: " | "))
+
+        // The composer's message says what became of it (plan 050 R41): Accepted once the store has it, then Done
+        // when the stand-in's reply ends the turn.
+        func receipt() -> ChatReceipt? {
+            chat.shownBlocks.last { if case .prompt(let text) = $0.content { return text == "Also fix the title" }; return false }?.receipt
+        }
+        chat.composer.text = "Also fix the title"
+        chat.composer.submit()
+        check(await wait(2) { chat.workingWords == "Sent" }, "OpenCode chat: the composer's message reads Sent until the store has it",
+              chat.workingWords ?? "no row")
+        let asked = now + 2000
+        run("""
+            INSERT INTO message VALUES ('msg_3', 'ses_selftest', \(asked), \(asked), \(json(["role": "user"])));
+            INSERT INTO part VALUES ('prt_3', 'msg_3', 'ses_selftest', \(asked), \(asked), \(json(["type": "text", "text": "Also fix the title"])));
+            UPDATE session SET time_updated = \(asked) WHERE id = 'ses_selftest';
+            """)
+        check(await wait(4) { receipt() == ChatReceipt(.accepted, current: true) },
+              "OpenCode chat: the stand-in's record of the message shows it Accepted, under its prompt", String(describing: receipt()))
+        let answered = now + 3000
+        run("""
+            INSERT INTO message VALUES ('msg_4', 'ses_selftest', \(answered), \(answered), \(json(["role": "assistant"])));
+            INSERT INTO part VALUES ('prt_4', 'msg_4', 'ses_selftest', \(answered), \(answered), \(json(["type": "text", "text": "Title fixed."])));
+            INSERT INTO part VALUES ('prt_5', 'msg_4', 'ses_selftest', \(answered + 1), \(answered + 1), \(json(["type": "step-finish", "reason": "stop"])));
+            UPDATE session SET time_updated = \(answered + 1) WHERE id = 'ses_selftest';
+            """)
+        check(await wait(4) { receipt() == ChatReceipt(.done, current: true) },
+              "OpenCode chat: the stand-in's reply ending the turn shows it Done", String(describing: receipt()))
+        // Drawn, not only in the model: the prompt's own text says Done, and Accepted no more.
+        let drawn = chat.shownBlocks.last { $0.receipt != nil }.flatMap { chat.transcript.range(of: $0.id) }
+            .map { (chat.transcript.textView.string as NSString).substring(with: $0) } ?? ""
+        check(drawn.hasSuffix("Done\n") && !drawn.contains("Accepted"), "OpenCode chat: the receipt drawn under the prompt changes with it",
+              drawn.debugDescription)
+        await screenshot(window, suffix: "-receipt")
     }
 }

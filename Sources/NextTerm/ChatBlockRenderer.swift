@@ -220,6 +220,7 @@ struct ChatBlockRenderer {
         case .marker(let marker): self.marker(marker, into: out)
         }
         if !block.images.isEmpty { pictures(block, into: out) }
+        if let receipt = block.receipt { self.receipt(receipt, into: out) }
         if !out.string.hasSuffix("\n") { out.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: secondary)])) }
         Self.setGap(gap(block, after: previous), on: out)
         return out
@@ -274,6 +275,22 @@ struct ChatBlockRenderer {
         line.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: line.length))
         if let panel { line.addAttribute(.chatPanel, value: panel, range: NSRange(location: 0, length: line.length)) }
         out.append(line)
+    }
+
+    /// A sent prompt's receipt (plan 050 R41): one quiet line under its panel, in from the panel's edge as its words
+    /// are, in the chat's dim ink. An older one keeps its final word and recedes a point smaller rather than paler, so
+    /// it still reads at WCAG's least (R35).
+    private func receipt(_ receipt: ChatReceipt, into out: NSMutableAttributedString) {
+        if !out.string.hasSuffix("\n"), out.length > 0 { out.append(NSAttributedString(string: "\n")) }
+        // Clear of the panel's padding below the prompt's last line.
+        let style = paragraph(before: 10, after: 0, lineSpacing: 0)
+        style.firstLineHeadIndent = 12
+        style.headIndent = 12
+        let size = receipt.current ? secondary : max(secondary - 1, 9)
+        out.append(NSAttributedString(string: receipt.words + "\n", attributes: [
+            .font: NSFont.systemFont(ofSize: size), .foregroundColor: Theme.chat(.dim), .paragraphStyle: style,
+            .toolTip: receipt.current ? "What became of this message" : "What became of this message, when a newer one was sent",
+        ]))
     }
 
     /// What holds a thumbnail's place while it decodes: its tallest, square, empty.

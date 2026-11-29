@@ -218,6 +218,7 @@ extension SelfTest {
         func read() -> String { (try? String(contentsOfFile: got, encoding: .utf8)) ?? "" }
         check(await wait(5) { read().contains("\u{1b}[200~Also fix the title\u{1b}[201~\r") },
               "live chat: the composer types into the agent as one paste and Return", read().debugDescription)
+        await liveChatReceiptCheck(chat, session: session)
         check(tab.status.running && tab.view.frame.maxY == terminalTop, "live chat: the agent keeps running under the chat, its terminal untouched")
 
         pane.chatStrip.terminalButton.performClick(nil)
@@ -293,6 +294,28 @@ extension SelfTest {
         pane.setChat(shown: true)
         guard await wait(3, { pane.showsChat }), let shownAgain = pane.liveChat else { return check(false, "live chat: the chat shows again") }
         await liveChatEarlierCheck(shownAgain, folder: (session as NSString).deletingLastPathComponent, project: project)
+    }
+
+    /// The message the composer just sent says what became of it (plan 050 R41): "Sent" in the row under the
+    /// conversation until the transcript has it, then "Accepted" under its prompt, the only receipt said plainly.
+    @MainActor static func liveChatReceiptCheck(_ chat: LiveChatView, session: String) async {
+        func receipt() -> ChatReceipt? {
+            chat.shownBlocks.last { if case .prompt(let text) = $0.content { return text == "Also fix the title" }; return false }?.receipt
+        }
+        check(await wait(2) { chat.workingWords == "Sent" } && receipt() == nil,
+              "live chat: a message sent reads Sent until the transcript has it", chat.workingWords ?? "no row")
+        if let handle = FileHandle(forWritingAtPath: session) {
+            let record = ["type": "message", "message": ["role": "user", "content": [["type": "text", "text": "Also fix the title"]]]] as [String: Any]
+            handle.seekToEndOfFile()
+            handle.write((try? JSONSerialization.data(withJSONObject: record)) ?? Data())
+            handle.write(Data("\n".utf8))
+            try? handle.close()
+        }
+        check(await wait(3) { receipt() == ChatReceipt(.accepted, current: true) } && chat.workingWords != "Sent",
+              "live chat: its prompt record shows it Accepted, under its prompt",
+              "\(String(describing: receipt())), row \(chat.workingWords ?? "hidden")")
+        let older = chat.shownBlocks.filter { $0.receipt != nil }.count
+        check(older == 1, "live chat: only the message sent from the chat has a receipt", "\(older) receipts")
     }
 
     /// A subagent's rows under its Task (plan 050 R13), in the live chat's own view: folded, the Task row says how many

@@ -42,16 +42,25 @@ public struct ChatBlock: Equatable, Sendable {
     /// The pictures on it (plan 050 KTD7, R14): a prompt's, a message's or a tool's answer's, drawn as thumbnails under
     /// it. One that could not be read is not here: the block's words say "[Image]" for it.
     public let images: [ChatPicture]
+    /// What became of a prompt the user sent from the chat (plan 050 R41, KTD17): one quiet word under it. Only the
+    /// chat view sets it, from its DeliveryLog; builders never do.
+    public let receipt: ChatReceipt?
 
-    public init(id: String, content: Content, images: [ChatPicture] = []) {
+    public init(id: String, content: Content, images: [ChatPicture] = [], receipt: ChatReceipt? = nil) {
         self.id = id
         self.content = content
         self.images = images
+        self.receipt = receipt
     }
 
-    /// The same block, its pictures kept, showing `content`.
+    /// The same block, its pictures and receipt kept, showing `content`.
     public func with(content: Content) -> ChatBlock {
-        ChatBlock(id: id, content: content, images: images)
+        ChatBlock(id: id, content: content, images: images, receipt: receipt)
+    }
+
+    /// The same block with `receipt` under it.
+    public func with(receipt: ChatReceipt?) -> ChatBlock {
+        ChatBlock(id: id, content: content, images: images, receipt: receipt)
     }
 }
 
@@ -591,11 +600,12 @@ public enum ChatTranscript {
             }
         }
         let touched = Set(inserted).union(removed)
-        var before: [String: ChatBlock.Content] = [:]
-        for block in old where !touched.contains(block.id) { before[block.id] = block.content }
+        // A block is updated when anything drawn changes: its content, its pictures or its receipt.
+        var before: [String: ChatBlock] = [:]
+        for block in old where !touched.contains(block.id) { before[block.id] = block }
         var updated: [String] = []
         for block in new where !touched.contains(block.id) {
-            if let was = before[block.id], was != block.content { updated.append(block.id) }
+            if let was = before[block.id], was != block { updated.append(block.id) }
         }
         return Change(inserted: inserted, updated: updated, removed: removed.reversed())
     }
