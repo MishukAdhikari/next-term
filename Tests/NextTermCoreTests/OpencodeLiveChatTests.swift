@@ -69,7 +69,7 @@ import Testing
     func said(_ items: [LiveChat.Item]) -> [String] {
         items.map { (item: LiveChat.Item) -> String in
             switch item.kind {
-            case .user(let text): return "user: " + text
+            case .user(let text, _): return "user: " + text
             case .text(let text): return "text: " + text
             case .tool(let call): return "tool: \(call.name)(\(call.summary))"
             case .result(let id, let output, let isError): return "result \(id ?? "-")\(isError ? " failed" : ""): " + output

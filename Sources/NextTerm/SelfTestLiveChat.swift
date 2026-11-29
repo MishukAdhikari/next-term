@@ -1,4 +1,5 @@
 import AppKit
+import Quartz
 import NextTermCore
 import SwiftTerm
 
@@ -208,6 +209,7 @@ extension SelfTest {
               "chat top \(chat.frame.maxY), content top \(pane.header.frame.minY)")
 
         await liveChatShowAllCheck(chat, session: session)
+        await liveChatPictureCheck(chat, session: session)
 
         // The composer types into the agent's own prompt: one paste, then Return.
         chat.composer.text = "Also fix the title"
@@ -281,6 +283,7 @@ extension SelfTest {
         pane.setChat(shown: true)
         if await wait(3, { pane.showsChat }), let live = pane.liveChat {
             await liveChatLivePath(live, session: session, window: window, tickFlag: base + "/tick")
+            await liveChatPictureScroll(live, window: window, folder: base)
         } else {
             check(false, "live chat: the chat shows for the live path's timing")
         }
@@ -1012,5 +1015,107 @@ extension SelfTest {
         note(String(format: "chat view state: 20 switches, memory %.1f MB → %.1f MB", startMB, endMB))
         check(freed == 20 && endMB - startMB < 40, "chat view state: 20 switches free each view built, and memory stays about flat",
               String(format: "freed %d of 20, memory %.1f MB → %.1f MB", freed, startMB, endMB))
+    }
+}
+
+extension SelfTest {
+    /// A PNG `width` by `height` pixels of one colour: a stand-in screenshot.
+    @MainActor static func picturePNG(width: Int, height: Int, hue: CGFloat) -> Data {
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return Data() }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor(calibratedHue: hue, saturation: 0.6, brightness: 0.8, alpha: 1).setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:]) ?? Data()
+    }
+
+    /// Pictures (plan 050 U26, R14) in the live chat: a prompt the stand-in agent records with a PNG shows its thumbnail
+    /// under the words, no taller than 48 points, and a click on it opens Quick Look at that picture.
+    @MainActor static func liveChatPictureCheck(_ chat: LiveChatView, session: String) async {
+        let png = picturePNG(width: 640, height: 400, hue: 0.55)
+        let record: [String: Any] = ["type": "message", "message": ["role": "user", "content": [
+            ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": png.base64EncodedString()]],
+            ["type": "text", "text": "What is wrong in this screenshot?"]]]]
+        if let handle = FileHandle(forWritingAtPath: session) {
+            handle.seekToEndOfFile()
+            handle.write((try? JSONSerialization.data(withJSONObject: record)) ?? Data())
+            handle.write(Data("\n".utf8))
+            try? handle.close()
+        }
+        func pictured() -> ChatBlock? {
+            chat.shownBlocks.last { if case .prompt(let text) = $0.content { return text.contains("screenshot") && !$0.images.isEmpty }; return false }
+        }
+        guard await wait(3, { pictured() != nil }), let block = pictured(), let picture = block.images.first else {
+            return check(false, "live chat: a prompt with a PNG shows with its picture", chat.shownBlocks.suffix(3).map { "\($0.content)" }.joined(separator: " | "))
+        }
+        check(block.images.count == 1 && PrivateFolder.isOwnFile(picture.path),
+              "live chat: a prompt with a PNG has one picture, written to a private file", picture.path)
+        _ = await wait(3) { ChatThumbnails.shared.settled(picture.key) }
+        await pause(0.2)
+        // The thumbnail in the text: an attachment in the prompt's range, with its Quick Look link.
+        let transcript = chat.transcript
+        guard let storage = transcript.textView.textStorage, let range = transcript.range(of: block.id) else {
+            return check(false, "live chat: the pictured prompt is in the text")
+        }
+        var found: (index: Int, size: NSSize)?
+        storage.enumerateAttribute(.attachment, in: range) { value, at, stop in
+            guard let attachment = value as? NSTextAttachment else { return }
+            found = (at.location, attachment.bounds.size)
+            stop.pointee = true
+        }
+        guard let found else { return check(false, "live chat: the pictured prompt draws a thumbnail", storage.attributedSubstring(from: range).string) }
+        check(found.size.height <= ChatThumbnails.height && found.size.height >= 20 && abs(found.size.width / found.size.height - 1.6) < 0.1,
+              "live chat: the thumbnail is no taller than 48 pt and keeps the picture's shape", "\(found.size)")
+        let link = storage.attribute(.link, at: found.index, effectiveRange: nil)
+        check(link.flatMap(ChatLink.init) == .image(block.id, 0), "live chat: the thumbnail is a link to its picture", String(describing: link))
+        if let link {
+            _ = transcript.textView(transcript.textView, clickedOnLink: link, at: found.index)
+        }
+        let panel = QLPreviewPanel.sharedPreviewPanelExists() ? QLPreviewPanel.shared() : nil
+        let opened = await wait(3) { panel?.isVisible == true }
+        let shownURL = (panel?.currentPreviewItem as? URL)?.path ?? (panel?.currentPreviewItem as? NSURL)?.path
+        check(opened && shownURL == picture.path, "live chat: a click on the thumbnail opens Quick Look at its picture",
+              "visible \(panel?.isVisible ?? false), item \(shownURL ?? "none")")
+        panel?.orderOut(nil)
+        chat.window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// 300 rows with a picture each scroll inside the budget (plan 050 R27, KTD18): the timing of `scrollSteps`, the
+    /// thumbnails decoded before it starts.
+    @MainActor static func liveChatPictureScroll(_ chat: LiveChatView, window: NSWindow, folder: String) async {
+        let store = ChatPictureStore(parent: URL(fileURLWithPath: folder + "/pictures"))
+        let pictures: [ChatPicture] = (0..<30).compactMap { index in
+            store.picture(picturePNG(width: 320 + index * 8, height: 200, hue: CGFloat(index) / 30))
+        }
+        guard pictures.count == 30 else { return check(false, "live chat: the picture rows' pictures are written", "\(pictures.count)") }
+        var blocks: [ChatBlock] = []
+        for index in 0..<150 {
+            blocks.append(ChatBlock(id: "pp\(index)", content: .prompt(text: "Screenshot \(index): what changed here?"),
+                                    images: [pictures[index % pictures.count]]))
+            let tool = ChatTool(callID: "pt\(index)", title: "Read(/work/shots/shot-\(index).png)", kind: "read", status: .completed,
+                                output: "", expanded: false)
+            blocks.append(ChatBlock(id: "pt\(index)", content: .tool(tool), images: [pictures[(index + 7) % pictures.count]]))
+        }
+        guard case .live(let feed) = chat.source else { return }
+        feed.onChange = nil
+        defer {
+            feed.onChange = { [weak chat] _ in chat?.feedChanged() }
+            chat.refresh()
+        }
+        let transcript = chat.transcript
+        transcript.show(blocks, sizes: LiveChatView.sizes, offersTerminal: true)
+        let settled = await wait(5) { pictures.allSatisfy { ChatThumbnails.shared.settled($0.key) } }
+        await pause(0.3)
+        window.displayIfNeeded()
+        let steps = scrollSteps(transcript, window: window)
+        let median = steps[steps.count / 2], p95 = steps[Int(Double(steps.count) * 0.95)]
+        let words = String(format: "300 rows with pictures; median %.2f ms, 95th %.2f ms, worst %.2f ms", median, p95, steps.last ?? 0)
+        note("live chat picture scrolling: " + words)
+        check(settled && median < 4 && p95 < 16,
+              "live chat: 300 rows with pictures scroll in under 4 ms a step (median), 95% inside a frame", words)
+        try? FileManager.default.removeItem(atPath: folder + "/pictures")
     }
 }

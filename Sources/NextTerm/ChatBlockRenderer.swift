@@ -34,6 +34,8 @@ enum ChatLink: Equatable {
     case openInTerminal
     /// Read the part of the transcript before where the chat started (plan 050 R10).
     case loadEarlier
+    /// Open a block's picture in Quick Look (plan 050 R14): the block's id and which of its pictures.
+    case image(String, Int)
 
     static let scheme = "nextterm-chat"
 
@@ -46,6 +48,9 @@ enum ChatLink: Equatable {
         case .showAll(let id): parts.path = "all"; parts.queryItems = [URLQueryItem(name: "id", value: id)]
         case .openInTerminal: parts.path = "terminal"
         case .loadEarlier: parts.path = "earlier"
+        case .image(let id, let index):
+            parts.path = "image"
+            parts.queryItems = [URLQueryItem(name: "id", value: id), URLQueryItem(name: "n", value: String(index))]
         }
         return parts.url ?? URL(fileURLWithPath: "/")
     }
@@ -60,6 +65,9 @@ enum ChatLink: Equatable {
         case ("all", let id?): self = .showAll(id)
         case ("terminal", _): self = .openInTerminal
         case ("earlier", _): self = .loadEarlier
+        case ("image", let id?):
+            guard let index = parts.queryItems?.first(where: { $0.name == "n" })?.value.flatMap({ Int($0) }) else { return nil }
+            self = .image(id, index)
         default: return nil
         }
     }
@@ -211,12 +219,72 @@ struct ChatBlockRenderer {
         case .quiet(let quiet): self.quiet(quiet, id: block.id, into: out)
         case .marker(let marker): self.marker(marker, into: out)
         }
+        if !block.images.isEmpty { pictures(block, into: out) }
         if !out.string.hasSuffix("\n") { out.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: secondary)])) }
         Self.setGap(gap(block, after: previous), on: out)
         return out
     }
 
     // MARK: blocks
+
+    /// A block's pictures (plan 050 R14, KTD18): one line of thumbnails under it, no taller than 48 points, each a click
+    /// away from Quick Look. One not decoded yet holds its place; one that can't be is the words "[Image]". In the
+    /// prompt's panel for a prompt; set in under a tool's row.
+    private func pictures(_ block: ChatBlock, into out: NSMutableAttributedString) {
+        if !out.string.hasSuffix("\n"), out.length > 0 { out.append(NSAttributedString(string: "\n")) }
+        let font = NSFont.systemFont(ofSize: secondary)
+        let style = paragraph(before: 6, after: 6, lineSpacing: 4)
+        var panel: ChatPanel?
+        switch block.content {
+        case .prompt:
+            style.paragraphSpacingBefore = 4
+            style.paragraphSpacing = 0
+            style.firstLineHeadIndent = 12
+            style.headIndent = 12
+            style.tailIndent = -12
+            // The prompt's own panel, so the pictures sit inside its tint.
+            panel = out.length > 0 ? out.attribute(.chatPanel, at: out.length - 1, effectiveRange: nil) as? ChatPanel : nil
+        case .tool, .group:
+            style.firstLineHeadIndent = rowIndent
+            style.headIndent = rowIndent
+        default:
+            break
+        }
+        let line = NSMutableAttributedString()
+        for (index, picture) in block.images.enumerated() {
+            if index > 0 { line.append(NSAttributedString(string: "  ", attributes: [.font: font])) }
+            var attributes: [NSAttributedString.Key: Any] = [.font: font, .link: ChatLink.image(block.id, index).url,
+                                                             .toolTip: "Click to open in Quick Look"]
+            let thumbnail = ChatThumbnails.shared.thumbnail(picture)
+            if thumbnail.failed {
+                attributes[.foregroundColor] = Theme.chat(.dim)
+                line.append(NSAttributedString(string: ACPSession.imageMarker, attributes: attributes))
+                continue
+            }
+            let attachment = NSTextAttachment()
+            let image = thumbnail.image ?? Self.placeholder
+            image.accessibilityDescription = "Image"
+            attachment.image = image
+            attachment.bounds = NSRect(x: 0, y: font.descender, width: image.size.width, height: image.size.height)
+            let run = NSMutableAttributedString(attachment: attachment)
+            run.addAttributes(attributes, range: NSRange(location: 0, length: run.length))
+            line.append(run)
+        }
+        line.append(NSAttributedString(string: "\n", attributes: [.font: font]))
+        line.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: line.length))
+        if let panel { line.addAttribute(.chatPanel, value: panel, range: NSRange(location: 0, length: line.length)) }
+        out.append(line)
+    }
+
+    /// What holds a thumbnail's place while it decodes: its tallest, square, empty.
+    static let placeholder: NSImage = {
+        let side = ChatThumbnails.height
+        return NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            NSColor.quaternaryLabelColor.setFill()
+            NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4).fill()
+            return true
+        }
+    }()
 
     private func prompt(_ text: String, into out: NSMutableAttributedString) {
         let font = NSFont.systemFont(ofSize: body)

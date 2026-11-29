@@ -55,6 +55,8 @@ public struct ACPSession: Sendable {
         /// How long it has run, in seconds, as the agent last said while it ran (Claude Code's tool_progress, plan 050
         /// R25): the working row's time. Nil when the agent never says.
         public var elapsed: Double? = nil
+        /// The pictures its content holds (plan 050 R14), drawn on its row.
+        public var images: [ChatPicture] = []
     }
 
     public struct PlanEntry: Equatable, Sendable {
@@ -148,6 +150,8 @@ public struct ACPSession: Sendable {
     }
 
     public private(set) var items: [Item] = []
+    /// The pictures of the prompts and messages, by their place in `items` (plan 050 R14).
+    public private(set) var images: [Int: [ChatPicture]] = [:]
     public private(set) var tools: [String: ToolCall] = [:]
     /// The calls each Task's subagent made, by the Task's id, in order: they are its rows, not the conversation's.
     public private(set) var children: [String: [String]] = [:]
@@ -223,12 +227,12 @@ public struct ACPSession: Sendable {
         guard let update = params["update"], let kind = update["sessionUpdate"]?.string else { return }
         switch kind {
         case "agent_message_chunk":
-            append(text: Self.text(of: update["content"]), as: .message(""))
+            append(content: update["content"], as: .message(""))
         case "agent_thought_chunk":
             append(text: Self.text(of: update["content"]), as: .thought(""))
         case "user_message_chunk":
             // A replay (session/load) sends the user's words back; a live turn already shows them.
-            if !working { append(text: Self.text(of: update["content"]), as: .prompt("")) }
+            if !working { append(content: update["content"], as: .prompt("")) }
         case "tool_call":
             guard let id = update["toolCallId"]?.string else { return }
             var call = ToolCall(id: id, title: "", kind: "other", status: .pending, output: "", changes: [])
@@ -389,6 +393,37 @@ public struct ACPSession: Sendable {
         }
     }
 
+    /// A content block of a prompt or a message: a picture goes on the item (joined to the last when it is the same
+    /// kind, else on a new one); anything else is its text.
+    private mutating func append(content: ACPWire.Value?, as kind: Item) {
+        guard let picture = Self.picture(of: content) else { return append(text: Self.text(of: content), as: kind) }
+        var joins = false
+        if let last = items.last, items.count > turnStart {
+            switch (last, kind) {
+            case (.message, .message): joins = true
+            case (.prompt, .prompt): joins = !working
+            default: break
+            }
+        }
+        if !joins {
+            switch kind {
+            case .message: items.append(.message(""))
+            case .prompt:
+                turnStart = items.count
+                items.append(.prompt(""))
+            default: return
+            }
+        }
+        images[items.count - 1, default: []].append(picture)
+    }
+
+    /// The picture an image content block is, when it can be shown: its base64 `data`, or the file its `uri` names.
+    static func picture(of block: ACPWire.Value?) -> ChatPicture? {
+        guard let block, block["type"]?.string == "image" else { return nil }
+        let image = AgentRecord.Image(mediaType: block["mimeType"]?.string, base64: block["data"]?.string, url: block["uri"]?.string)
+        return ChatPicture.of(image)
+    }
+
     /// A chunk joins the last item when it is the same kind, else starts one.
     private mutating func append(text: String, as kind: Item) {
         guard !text.isEmpty else { return }
@@ -424,11 +459,16 @@ public struct ACPSession: Sendable {
         if let settled = settled[call.id] { call.status = settled }
         guard let content = update["content"]?.array else { return }
         var output: [String] = []
+        var pictures: [ChatPicture] = []
         var changes: [ToolCall.FileChange] = []
         var sentDiff = false
         for block in content {
             switch block["type"]?.string {
             case "content":
+                if let picture = Self.picture(of: block["content"]) {
+                    pictures.append(picture)
+                    continue
+                }
                 let text = Self.text(of: block["content"])
                 if !text.isEmpty { output.append(text) }
             case "terminal":
@@ -450,6 +490,7 @@ public struct ACPSession: Sendable {
         // Content replaces what the call showed (ACP's tool_call_update sends the whole list), but an update with no
         // diff keeps the change shown before: an agent's result often sends its output alone.
         call.output = output.joined(separator: "\n")
+        call.images = pictures
         if sentDiff { call.changes = changes }
     }
 
@@ -467,8 +508,8 @@ public struct ACPSession: Sendable {
         return (added, removed)
     }
 
-    /// A content block's text: a text block's, a resource link's name, "[Image]" for an image (its thumbnail comes
-    /// later); nothing for audio.
+    /// A content block's text: a text block's, a resource link's name, "[Image]" for an image that can't be shown
+    /// (one that can is a picture, `picture(of:)`); nothing for audio.
     static func text(of block: ACPWire.Value?) -> String {
         guard let block else { return "" }
         switch block["type"]?.string {

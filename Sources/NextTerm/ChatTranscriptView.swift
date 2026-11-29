@@ -112,6 +112,7 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate, NSAccessibilityCusto
         ])
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification,
                                                object: scrollView.contentView)
+        NotificationCenter.default.addObserver(self, selector: #selector(thumbnailReady(_:)), name: ChatThumbnails.ready, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(liveScrollStarted), name: NSScrollView.willStartLiveScrollNotification,
                                                object: scrollView)
         NotificationCenter.default.addObserver(self, selector: #selector(liveScrollEnded), name: NSScrollView.didEndLiveScrollNotification,
@@ -487,8 +488,58 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate, NSAccessibilityCusto
             if let url, ["https", "http"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) }
             return true
         }
+        if case .image(let id, let index) = chat {
+            // The block's pictures, in Quick Look, at the one clicked.
+            guard let block = Self.block(id, in: blocks), !block.images.isEmpty else { NSSound.beep(); return true }
+            ChatThumbnails.shared.showPreview(block.images, at: index)
+            return true
+        }
         onLink?(chat)
         return true
+    }
+
+    /// Block `id` among `blocks`, a group's member or a tool's child among them.
+    static func block(_ id: String, in blocks: [ChatBlock]) -> ChatBlock? {
+        for block in blocks {
+            if block.id == id { return block }
+            switch block.content {
+            case .group(let group): if let found = self.block(id, in: group.members) { return found }
+            case .tool(let tool): if let found = self.block(id, in: tool.children) { return found }
+            default: break
+            }
+        }
+        return nil
+    }
+
+    /// Whether `block`, or a block it holds, shows the picture `key`.
+    static func shows(_ block: ChatBlock, picture key: String) -> Bool {
+        if block.images.contains(where: { $0.key == key }) { return true }
+        switch block.content {
+        case .group(let group): return group.members.contains { shows($0, picture: key) }
+        case .tool(let tool): return tool.children.contains { shows($0, picture: key) }
+        default: return false
+        }
+    }
+
+    /// A thumbnail is ready: the blocks showing it are drawn again, the block at the top of the view kept in place.
+    @objc private func thumbnailReady(_ note: Notification) {
+        guard let key = note.userInfo?["key"] as? String, let storage = textView.textStorage else { return }
+        let dirty = blocks.indices.filter { Self.shows(blocks[$0], picture: key) }
+        guard !dirty.isEmpty else { return }
+        let anchor = isAtBottom ? nil : topBlock()
+        var shift = 0
+        storage.beginEditing()
+        for index in blocks.indices {
+            starts[index] += shift
+            guard dirty.contains(index) else { continue }
+            let text = renderer.render(blocks[index], after: index > 0 ? blocks[index - 1] : nil)
+            storage.replaceCharacters(in: NSRange(location: starts[index], length: lengths[index]), with: text)
+            shift += text.length - lengths[index]
+            lengths[index] = text.length
+        }
+        starts[blocks.count] += shift
+        storage.endEditing()
+        if let anchor { restore(anchor, raisesJump: false) } else { scrollToEnd() }
     }
 
     /// Show all: the tool's whole output is drawn. The row may be a group's member or a subagent's: the block that holds

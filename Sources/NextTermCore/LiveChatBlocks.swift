@@ -78,6 +78,8 @@ extension LiveChat {
         var output: String?
         var answered: Diff?
         var children: [ChatBlock] = []
+        /// The pictures its call's answers hold.
+        var images: [ChatPicture] = []
         /// A summary row's or a closing line's words.
         var text: String?
         var count: Int?
@@ -136,12 +138,14 @@ extension LiveChat {
             let hidden = hiddenCounts(items)
             var results: [String: (output: String, isError: Bool)] = [:]
             var answered: [String: Diff] = [:]
+            var pictures: [String: [ChatPicture]] = [:]
             var calls: [String: (call: ToolCall, index: Int)] = [:]
             var lastTurnEnd = -1
             for (index, item) in items.enumerated() {
                 switch item.kind {
                 case .result(let id?, let output, let isError): results[id] = (output, isError)
                 case .change(let id?, let diff): answered[id] = diff
+                case .images(let id?, let images): pictures[id, default: []] += images
                 case .tool(let call): if let id = call.id { calls[id] = (call, index) }
                 case .turnEnd: lastTurnEnd = index
                 default: break
@@ -158,11 +162,11 @@ extension LiveChat {
             for (index, item) in items.enumerated() {
                 var inputs = Inputs(item)
                 switch item.kind {
-                case .user(let text):
+                case .user(let text, let images):
                     inputs.mark = outcome.stopLines.contains(index)
                     blocks += builder.cached(inputs) {
                         (inputs.mark ? [ChatBlock(id: "stopped:" + item.id, content: .quiet(.stopped))] : [])
-                            + [ChatBlock(id: item.id, content: .prompt(text: text))]
+                            + [ChatBlock(id: item.id, content: .prompt(text: text), images: images)]
                     }
                 case .text(let text):
                     blocks += builder.cached(inputs) { [ChatBlock(id: item.id, content: .message(markdown: text, streaming: false))] }
@@ -203,8 +207,9 @@ extension LiveChat {
                     inputs.output = result?.output
                     inputs.answered = call.id.flatMap { answered[$0] }
                     inputs.children = children
+                    inputs.images = call.id.flatMap { pictures[$0] } ?? []
                     blocks += builder.cached(inputs) { LiveChat.toolBlocks(item, call, inputs) }
-                case .result, .change, .ended, .launched:
+                case .result, .change, .ended, .launched, .images:
                     break
                 case .taskEnded(let end):
                     if let ended = summaries[index] {
@@ -276,7 +281,7 @@ extension LiveChat {
         var tool = ChatTool(callID: callID, title: title(call), kind: toolKind(call.name), status: status,
                             output: inputs.output ?? "", expanded: inputs.expanded, children: inputs.children)
         tool.started = call.started
-        var blocks: [ChatBlock] = [ChatBlock(id: item.id, content: .tool(tool))]
+        var blocks: [ChatBlock] = [ChatBlock(id: item.id, content: .tool(tool), images: inputs.images)]
         if status == .rejected {
             blocks.append(ChatBlock(id: item.id + "#rejected", content: .quiet(.rejected)))
             return blocks

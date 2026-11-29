@@ -227,13 +227,19 @@ public enum AgentRecordDecoder {
         }
     }
 
-    /// An image block: Anthropic's (`source` with base64 data or a URL) or Codex's (`image_url`).
+    /// An image block: Anthropic's (`source` with base64 data or a URL, or a path), ACP's (`data` and `mimeType`, or a
+    /// `uri`), Codex's (`image_url`) or a local image's (`path`). Its picture is `AgentRecord.Image.source`.
     static func image(_ block: [String: Any]) -> AgentRecord.Image? {
         switch block["type"] as? String {
         case "image":
-            let source = block["source"] as? [String: Any] ?? [:]
+            guard let source = block["source"] as? [String: Any] else {
+                return AgentRecord.Image(mediaType: block["mimeType"] as? String, base64: block["data"] as? String,
+                                         url: (block["uri"] ?? block["path"]) as? String)
+            }
             return AgentRecord.Image(mediaType: source["media_type"] as? String, base64: source["data"] as? String,
-                                     url: source["url"] as? String)
+                                     url: (source["url"] ?? source["path"]) as? String)
+        case "localImage", "local_image":
+            return AgentRecord.Image(mediaType: nil, url: block["path"] as? String)
         case "input_image":
             let url = block["image_url"] as? String ?? ""
             if url.hasPrefix("data:"), let comma = url.firstIndex(of: ",") {

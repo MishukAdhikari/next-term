@@ -106,4 +106,106 @@ import Testing
         let text = ChatTranscript.plainText([ChatBlock(id: "q", content: .quiet(ChatQuiet(.commandOutput, "a\nb")))], lastLines: 10)
         #expect(text == "\u{00B7} a\n  b")
     }
+
+    // MARK: Pictures (plan 050 U26, R14)
+
+    /// A 1 by 1 PNG, whole.
+    static let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+    func claudeBlocks(_ records: [[String: Any]]) -> [ChatBlock] {
+        let items = records.enumerated().flatMap { (index: Int, record: [String: Any]) -> [LiveChat.Item] in
+            let data = (try? JSONSerialization.data(withJSONObject: record)) ?? Data()
+            return LiveChat.items(AgentRecordDecoder.records(line: data, format: .claude), at: index * 100, format: .claude, masks: false)
+        }
+        return LiveChat.blocks(items)
+    }
+
+    func image(_ base64: String) -> [String: Any] {
+        ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": base64]]
+    }
+
+    @Test func aClaudePromptWithAnImageHasItsPictureNotTheWordImage() throws {
+        let blocks = claudeBlocks([
+            ["type": "user", "message": ["role": "user", "content": [image(Self.png), ["type": "text", "text": "What is this?"]]]],
+            ["type": "user", "message": ["role": "user", "content": [image(Self.png)]]],
+        ])
+        let prompts = blocks.filter { if case .prompt = $0.content { return true } else { return false } }
+        #expect(prompts.map(\.content) == [.prompt(text: "What is this?"), .prompt(text: "")])
+        #expect(prompts.allSatisfy { $0.images.count == 1 })
+        // Written once, by its bytes, to a private file: the same picture is the same file.
+        let picture = try #require(prompts.first?.images.first)
+        #expect(prompts.last?.images.first == picture)
+        #expect(PrivateFolder.isOwnFile(picture.path) && picture.path.hasSuffix(".png"))
+        let mode = try #require((try FileManager.default.attributesOfItem(atPath: picture.path))[.posixPermissions] as? Int)
+        #expect(mode == 0o600)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: picture.path)) == Data(base64Encoded: Self.png))
+        #expect(ChatTranscript.plainText(Array(prompts.prefix(1)), lastLines: 10) == "\u{203A} What is this?\n[Image]")
+    }
+
+    @Test func aToolResultWithAnImageGivesItsToolOnePicture() {
+        let blocks = claudeBlocks([
+            ["type": "assistant", "message": ["role": "assistant", "content": [
+                ["type": "tool_use", "id": "r1", "name": "Read", "input": ["file_path": "/work/shot.png"]]]]],
+            ["type": "user", "message": ["role": "user", "content": [
+                ["type": "tool_result", "tool_use_id": "r1", "content": [image(Self.png)]]]]],
+        ])
+        let tool = blocks.first { if case .tool = $0.content { return true } else { return false } }
+        #expect(tool?.images.count == 1)
+        // A row with a picture shows it: it does not fold into a group of reads.
+        let read = ChatBlock(id: "b", content: .tool(ChatTool(callID: "b", title: "Read(a.swift)", kind: "read", status: .completed,
+                                                             output: "", expanded: false)))
+        let pictured = ChatBlock(id: "a", content: .tool(ChatTool(callID: "a", title: "Read(shot.png)", kind: "read", status: .completed,
+                                                                 output: "", expanded: false)), images: tool?.images ?? [])
+        let shown = ChatPresentation.shown([pictured, read, read.with(content: read.content)], folder: nil, home: nil, expanded: [])
+        #expect(shown.first == pictured)
+    }
+
+    @Test func aCorruptImageIsTheWordImage() {
+        let blocks = claudeBlocks([
+            ["type": "user", "message": ["role": "user", "content": [image("not base64!")]]],
+            ["type": "user", "message": ["role": "user", "content": [image("AAAA"), ["type": "text", "text": "and this?"]]]],
+            ["type": "assistant", "message": ["role": "assistant", "content": [
+                ["type": "tool_use", "id": "r1", "name": "Read", "input": ["file_path": "/work/shot.png"]]]]],
+            ["type": "user", "message": ["role": "user", "content": [
+                ["type": "tool_result", "tool_use_id": "r1", "content": [image("@@@@")]]]]],
+        ])
+        let prompts = blocks.filter { if case .prompt = $0.content { return true } else { return false } }
+        #expect(prompts.map(\.content) == [.prompt(text: "[Image]"), .prompt(text: "and this?\n[Image]")])
+        #expect(prompts.allSatisfy { $0.images.isEmpty })
+        let tool = blocks.compactMap { (block: ChatBlock) -> ChatTool? in
+            if case .tool(let tool) = block.content { return tool }
+            return nil
+        }.first
+        #expect(tool?.output == "[Image]")
+    }
+
+    @Test func imageSourcesAreBytesOrAFile() {
+        #expect(AgentRecord.Image(mediaType: "image/png", base64: "AAAA").source == .bytes(Data([0, 0, 0])))
+        #expect(AgentRecord.Image(mediaType: nil, url: "data:image/png;base64,AAAA").source == .bytes(Data([0, 0, 0])))
+        #expect(AgentRecord.Image(mediaType: nil, url: "file:///tmp/a%20b.png").source == .file("/tmp/a b.png"))
+        #expect(AgentRecord.Image(mediaType: nil, url: "/tmp/shot.png").source == .file("/tmp/shot.png"))
+        #expect(AgentRecord.Image(mediaType: nil, url: "https://example.com/a.png").source == nil)
+        #expect(AgentRecord.Image(mediaType: nil, base64: "abc").source == nil)
+        #expect(AgentRecordDecoder.image(["type": "localImage", "path": "/tmp/shot.png"])?.source == .file("/tmp/shot.png"))
+        #expect(ChatPictureStore.fileExtension(Data(base64Encoded: Self.png) ?? Data()) == "png")
+        #expect(ChatPictureStore.fileExtension(Data([0xFF, 0xD8, 0xFF, 0xE0])) == "jpg")
+        #expect(ChatPictureStore.fileExtension(Data("GIF89a".utf8)) == "gif")
+        #expect(ChatPictureStore.fileExtension(Data("<svg>".utf8)) == nil)
+    }
+
+    @Test func acpImagesArePicturesOnTheirRows() {
+        func update(_ json: String) -> ACPWire.Value {
+            .object(["update": (try? JSONDecoder().decode(ACPWire.Value.self, from: Data(json.utf8))) ?? .null])
+        }
+        var session = ACPSession()
+        session.prompted("look")
+        session.apply(update: update(#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Here:"}}"#))
+        session.apply(update: update(#"{"sessionUpdate":"agent_message_chunk","content":{"type":"image","mimeType":"image/png","data":"\#(Self.png)"}}"#))
+        session.apply(update: update(#"{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Screenshot","kind":"read","status":"completed","content":[{"type":"content","content":{"type":"image","mimeType":"image/png","data":"\#(Self.png)"}},{"type":"content","content":{"type":"text","text":"taken"}}]}"#))
+        #expect(session.items[1] == .message("Here:") && session.images[1]?.count == 1)
+        #expect(session.tools["t1"]?.images.count == 1 && session.tools["t1"]?.output == "taken")
+        let blocks = ChatTranscript.blocks(from: session, expanded: [], thoughtTimes: [:])
+        #expect(blocks.first { $0.id == "item:1" }?.images.count == 1)
+        #expect(blocks.first { $0.id == "tool:t1" }?.images.count == 1)
+    }
 }

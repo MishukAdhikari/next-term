@@ -119,8 +119,9 @@ public enum ChatPresentation {
                     shownTool = shownTool.with(children: shown(tool.children, folder: folder, home: home, expanded: expanded))
                     turnChanges += changes(in: shownTool.children)
                 }
-                let shownBlock = ChatBlock(id: block.id, content: .tool(shownTool))
-                if lookUps.contains(tool.kind), tool.status == .completed, tool.children.isEmpty {
+                let shownBlock = block.with(content: .tool(shownTool))
+                // A row with pictures shows them: it never folds into a group.
+                if lookUps.contains(tool.kind), tool.status == .completed, tool.children.isEmpty, block.images.isEmpty {
                     run.append(shownBlock)
                 } else {
                     flush()
@@ -129,7 +130,7 @@ public enum ChatPresentation {
             case .change(let change):
                 flush()
                 turnChanges.append(change)
-                out.append(ChatBlock(id: block.id, content: .change(relative(change, folder: folder, home: home))))
+                out.append(block.with(content: .change(relative(change, folder: folder, home: home))))
             case .prompt:
                 flush()
                 turnChanges = []
@@ -139,7 +140,7 @@ public enum ChatPresentation {
                 flush()
                 let summary = changesLine(turnChanges)
                 turnChanges = []
-                out.append(ChatBlock(id: block.id, content: .turnEnded(words: words + (summary.map { " \u{00B7} " + $0 } ?? ""),
+                out.append(block.with(content: .turnEnded(words: words + (summary.map { " \u{00B7} " + $0 } ?? ""),
                                                                        usage: usage, reason: reason)))
             default:
                 flush()

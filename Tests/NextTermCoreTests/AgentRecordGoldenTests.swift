@@ -22,7 +22,8 @@ import Testing
     /// counts and whole outputs are checked on their own.
     static func render(_ kind: LiveChat.Kind) -> String {
         switch kind {
-        case .user(let text): return "user: " + text
+        case .user(let text, let images): return "user: " + text + (images.isEmpty ? "" : " (\(images.count) image)")
+        case .images(let id, let images): return "images \(id ?? "-") \(images.count)"
         case .text(let text): return "text: " + text
         case .thinking(let text, _): return "thinking: " + text
         case .tool(let call):
@@ -114,8 +115,8 @@ import Testing
             "quiet hookError: Hook error: make lint exited with code 1",
             "quiet rateLimit: API Error: Rate limit reached. Resets at 3pm.",
             "compacted",
-            "user: What is wrong in this screenshot?",
-            "user: [Image]",
+            "user: What is wrong in this screenshot? (1 image)",
+            "user:  (1 image)",
             "text: The screenshot shows a 404 page.",
             "turn end 5000",
             "hidden",
@@ -204,10 +205,13 @@ import Testing
 
     @Test func claudeImagesAreKeptNotWords() throws {
         let kinds = try items("claude-full.jsonl", .claude).map(\.kind)
-        #expect(kinds.contains(.user("What is wrong in this screenshot?")))
-        withKnownIssue("An image-only prompt is the words [Image], the image itself dropped") {
-            #expect(!kinds.contains(.user("[Image]")))
+        // Plan 050 U26: the pictures go with the prompt; an image alone is no words, never "[Image]".
+        let prompts = kinds.compactMap { (kind: LiveChat.Kind) -> (String, Int)? in
+            if case .user(let text, let images) = kind, !images.isEmpty { return (text, images.count) }
+            return nil
         }
+        #expect(prompts.map(\.0) == ["What is wrong in this screenshot?", ""] && prompts.allSatisfy { $0.1 == 1 })
+        #expect(!kinds.contains(.user("[Image]")))
     }
 
     @Test func claudePeekTurns() throws {

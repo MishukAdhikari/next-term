@@ -766,6 +766,9 @@ final class LiveChatView: NSView {
             showTerminal()
         case .loadEarlier:
             if case .live(let feed) = source { feed.loadEarlier() }
+        case .image:
+            // The transcript opens its pictures itself.
+            break
         }
     }
 

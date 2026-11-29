@@ -87,8 +87,8 @@ public enum LiveChat {
     public typealias TaskEnd = AgentRecord.TaskNotice
 
     public enum Kind: Equatable, Sendable {
-        /// What the user typed.
-        case user(String)
+        /// What the user typed, and the pictures sent with it (plan 050 R14).
+        case user(String, images: [ChatPicture] = [])
         /// The agent's words.
         case text(String)
         /// Its reasoning, shown folded, and how long the agent thought, when its file says (the whole seconds from the
@@ -98,6 +98,8 @@ public enum LiveChat {
         /// A tool's answer, for the call with this id. `isError` when the agent marked it so or its command exited
         /// with a code that is not 0.
         case result(callID: String?, output: String, isError: Bool)
+        /// The pictures the answer of the call with this id holds (a Read of a screenshot), drawn on its row.
+        case images(callID: String?, [ChatPicture])
         /// How the call with this id ended, told apart from its answer.
         case ended(callID: String?, CallEnd)
         /// The call with this id started a subagent or a background task (`taskID`: the agent's id, or the command's
@@ -348,11 +350,15 @@ public enum LiveChat {
     /// keeps them (whole, up to the decoder's memory guard), how each call ended and where the user stopped a turn.
     /// What the terminal shows outside the conversation is a quiet row (plan 050 R12), a rate limit's error among them.
     /// Usage and lines that are not records are not shown; nor is a Claude Code system record of a kind not known, or an
-    /// image sent alone to Codex or Command Code (Claude Code's and OpenCode's show as "[Image]").
+    /// image sent alone to Codex or Command Code. A prompt's or an answer's pictures go with it (plan 050 R14); one that
+    /// can't be read is the words "[Image]".
     public static func kinds(_ records: [AgentRecord], format: AgentFormat) -> [Kind] {
         records.flatMap { (record: AgentRecord) -> [Kind] in
             if case .toolResult(let result) = record.kind {
-                var out: [Kind] = [.result(callID: result.callID, output: result.output, isError: failed(result))]
+                let shown = ChatPicture.of(result.images)
+                var out: [Kind] = [.result(callID: result.callID, output: ChatPicture.words(result.output, missing: shown.missing),
+                                           isError: failed(result))]
+                if !shown.pictures.isEmpty { out.append(.images(callID: result.callID, shown.pictures)) }
                 // A call the user said no to changed nothing.
                 if result.rejected { return out + [.ended(callID: result.callID, .rejected)] }
                 if result.interrupted { out.append(.ended(callID: result.callID, .stopped)) }
@@ -370,8 +376,9 @@ public enum LiveChat {
     static func kind(_ record: AgentRecord, format: AgentFormat) -> Kind? {
         switch record.kind {
         case .prompt(let prompt):
-            if !prompt.text.isEmpty { return .user(prompt.text) }
-            return (format == .claude || format == .opencode) && !prompt.images.isEmpty ? .user("[Image]") : nil
+            guard !prompt.text.isEmpty || (!prompt.images.isEmpty && (format == .claude || format == .opencode)) else { return nil }
+            let shown = ChatPicture.of(prompt.images)
+            return .user(ChatPicture.words(prompt.text, missing: shown.missing), images: shown.pictures)
         case .text(let text): return .text(text)
         case .thought(let text): return .thinking(text)
         case .toolCall(let call):
@@ -479,7 +486,7 @@ public enum LiveChat {
     static func masked(_ kind: Kind) -> Kind {
         func m(_ text: String) -> String { MCPRedaction.redactSparingPaths(text) }
         switch kind {
-        case .user(let text): return .user(m(text))
+        case .user(let text, let images): return .user(m(text), images: images)
         case .text(let text): return .text(m(text))
         case .thinking(let text, let seconds): return .thinking(m(text), seconds: seconds)
         case .error(let text): return .error(m(text))
@@ -496,7 +503,7 @@ public enum LiveChat {
             return .taskEnded(task)
         case .queued(let text, let shown): return .queued(m(text), shown: shown)
         case .unqueued(let text): return .unqueued(text.map(m))
-        case .compacted, .turnEnd, .hidden, .unqueuedAll, .ended, .interrupted, .launched: return kind
+        case .compacted, .turnEnd, .hidden, .unqueuedAll, .ended, .interrupted, .launched, .images: return kind
         }
     }
 }

@@ -140,5 +140,7 @@ public enum ImagePaste: Equatable, Sendable {
         for folder in PrivateFolder.leftovers(in: parent, prefix: prefix, madeBefore: now.addingTimeInterval(-kept)) { folder.remove() }
         // The composer's images for an agent session (SessionAttachments) go after a day too.
         for folder in PrivateFolder.leftovers(in: parent, prefix: SessionAttachments.prefix, madeBefore: now.addingTimeInterval(-kept)) { folder.remove() }
+        // So do the chat's pictures (ChatPictureStore): a run that outlives a day writes them again in a new folder.
+        for folder in PrivateFolder.leftovers(in: parent, prefix: ChatPictureStore.prefix, madeBefore: now.addingTimeInterval(-kept)) { folder.remove() }
     }
 }

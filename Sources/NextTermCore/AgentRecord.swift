@@ -99,6 +99,26 @@ public struct AgentRecord: Equatable, Sendable {
             self.base64 = base64
             self.url = url
         }
+
+        /// Where its picture comes from (plan 050 U26): its bytes, decoded from base64 (a data URL's among them), or a
+        /// file on this Mac (a path, or a file URL). Nil for a web address, or base64 that is not base64.
+        public enum Source: Equatable, Sendable {
+            case bytes(Data)
+            case file(String)
+        }
+
+        public var source: Source? {
+            if let base64, !base64.isEmpty {
+                return Data(base64Encoded: base64, options: .ignoreUnknownCharacters).flatMap { $0.isEmpty ? nil : .bytes($0) }
+            }
+            guard let url, !url.isEmpty else { return nil }
+            if url.hasPrefix("data:"), let comma = url.firstIndex(of: ",") {
+                return Data(base64Encoded: String(url[url.index(after: comma)...]), options: .ignoreUnknownCharacters)
+                    .flatMap { $0.isEmpty ? nil : .bytes($0) }
+            }
+            if url.hasPrefix("file://") { return URL(string: url).map { .file($0.path) } }
+            return url.hasPrefix("/") ? .file(url) : nil
+        }
     }
 
     /// A file a tool call changes, as lines that begin with "+", "-" or " ".

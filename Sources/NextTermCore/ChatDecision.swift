@@ -127,12 +127,12 @@ public struct ChatDecision: Equatable, Sendable {
             if row.callID == tool.callID, row.status.isOpen {
                 var marked = row
                 marked.waiting = true
-                return ChatBlock(id: block.id, content: .tool(marked))
+                return block.with(content: .tool(marked))
             }
             guard !row.children.isEmpty else { return block }
             var marked = row.with(children: markWaiting(row.children, tool: tool))
             marked.waiting = row.waiting
-            return ChatBlock(id: block.id, content: .tool(marked))
+            return block.with(content: .tool(marked))
         }
     }
 

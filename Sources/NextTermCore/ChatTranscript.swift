@@ -1,3 +1,5 @@
+import CryptoKit
+import Darwin
 import Foundation
 
 /// One block of a chat tab's transcript (plan 037 KTD3): what the native view draws as a tinted block or a row, in
@@ -37,10 +39,19 @@ public struct ChatBlock: Equatable, Sendable {
 
     public let id: String
     public let content: Content
+    /// The pictures on it (plan 050 KTD7, R14): a prompt's, a message's or a tool's answer's, drawn as thumbnails under
+    /// it. One that could not be read is not here: the block's words say "[Image]" for it.
+    public let images: [ChatPicture]
 
-    public init(id: String, content: Content) {
+    public init(id: String, content: Content, images: [ChatPicture] = []) {
         self.id = id
         self.content = content
+        self.images = images
+    }
+
+    /// The same block, its pictures kept, showing `content`.
+    public func with(content: Content) -> ChatBlock {
+        ChatBlock(id: id, content: content, images: images)
     }
 }
 
@@ -408,6 +419,7 @@ public enum ChatTranscript {
             var tools: [ACPSession.ToolCall] = []
             var plan: [ACPSession.PlanEntry] = []
             var usage: String?
+            var images: [ChatPicture] = []
         }
 
         public init() {}
@@ -423,6 +435,7 @@ public enum ChatTranscript {
                 let id = "item:\(index)"
                 let isLast = index == items.count - 1
                 var key = Key(item: item)
+                key.images = session.images[index] ?? []
                 switch item {
                 case .message:
                     key.flags = [isLast && session.working]
@@ -467,9 +480,9 @@ public enum ChatTranscript {
                            expanded: Set<String>) -> [ChatBlock] {
         switch item {
         case .prompt(let text):
-            return [ChatBlock(id: id, content: .prompt(text: text))]
+            return [ChatBlock(id: id, content: .prompt(text: text), images: key.images)]
         case .message(let text):
-            return [ChatBlock(id: id, content: .message(markdown: text, streaming: key.flags.first ?? false))]
+            return [ChatBlock(id: id, content: .message(markdown: text, streaming: key.flags.first ?? false), images: key.images)]
         case .thought(let text):
             let thought = ChatThought(text: text, folded: key.flags.first ?? true, seconds: key.seconds,
                                       thinking: key.flags.count > 1 && key.flags[1])
@@ -502,7 +515,7 @@ public enum ChatTranscript {
         }
         let tool = ChatTool(callID: callID, title: call.title, kind: call.kind, status: call.status, output: call.output,
                             expanded: expanded.contains(toolID), children: children)
-        var blocks: [ChatBlock] = [ChatBlock(id: toolID, content: .tool(tool))]
+        var blocks: [ChatBlock] = [ChatBlock(id: toolID, content: .tool(tool), images: call.images)]
         for (number, change) in call.changes.enumerated() {
             let row = ChatChange(toolID: callID, path: change.path, added: change.added, removed: change.removed,
                                  created: change.created)
@@ -596,7 +609,11 @@ public enum ChatTranscript {
     public static func plainText(_ blocks: [ChatBlock], lastLines: Int) -> String {
         guard lastLines > 0 else { return "" }
         var lines: [String] = []
-        for block in blocks { lines += plainLines(block) }
+        for block in blocks {
+            lines += plainLines(block)
+            // Its pictures, as the words that stand for them.
+            lines += Array(repeating: ACPSession.imageMarker, count: block.images.count)
+        }
         return lines.suffix(lastLines).joined(separator: "\n")
     }
 
@@ -703,5 +720,122 @@ public enum ChatTranscript {
     /// A turn's closing line: "Done · 12k tokens".
     static func turnLine(words: String, usage: String?) -> String {
         words + (usage.map { " \u{00B7} " + $0 } ?? "")
+    }
+}
+
+/// A picture on a chat row (plan 050 U26, KTD18): what the agent was sent or saw, as a file Quick Look can open. Bytes
+/// the agent's file held are written once to a 0600 file in Next Term's temporary folder (`ChatPictureStore`) and not
+/// kept in memory; a file the agent named is shown where it is.
+public struct ChatPicture: Equatable, Hashable, Sendable {
+    /// The thumbnail cache's key: the bytes' hash, or the file's path.
+    public let key: String
+    /// The file it is.
+    public let path: String
+
+    public init(key: String, path: String) {
+        self.key = key
+        self.path = path
+    }
+
+    /// The picture of `image`, or nil when there is none to show: a web address, base64 that is not, bytes that are not
+    /// a picture, a file that is not there.
+    public static func of(_ image: AgentRecord.Image, store: ChatPictureStore = .shared) -> ChatPicture? {
+        switch image.source {
+        case .bytes(let data)?: return store.picture(data)
+        case .file(let path)?:
+            var isFolder: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), !isFolder.boolValue else { return nil }
+            return ChatPicture(key: "file:" + path, path: path)
+        case nil: return nil
+        }
+    }
+
+    /// The pictures of `images`, and the words standing in for the ones that can't be shown: "[Image]" each, or nil.
+    public static func of(_ images: [AgentRecord.Image], store: ChatPictureStore = .shared) -> (pictures: [ChatPicture], missing: String?) {
+        let pictures: [ChatPicture] = images.compactMap { of($0, store: store) }
+        let missing = images.count - pictures.count
+        return (pictures, missing > 0 ? Array(repeating: ACPSession.imageMarker, count: missing).joined(separator: " ") : nil)
+    }
+
+    /// `text` with `missing` after it on a line of its own, or `missing` alone.
+    public static func words(_ text: String, missing: String?) -> String {
+        guard let missing else { return text }
+        return text.isEmpty ? missing : text + "\n" + missing
+    }
+}
+
+/// Where the chat's pictures are written (KTD18): one private folder a run, named `prefix` and more, in the folder pasted
+/// images go to, so the same rule removes it after a day (`ImagePaste.removeOld`). Each picture is written once, by the
+/// hash of its bytes, 0600, never over a file or through a link at its name. Any thread.
+public final class ChatPictureStore: @unchecked Sendable {
+    public static let shared = ChatPictureStore(parent: ImagePaste.parent)
+    public static let prefix = "chat-image-"
+
+    let parent: URL
+    private let lock = NSLock()
+    private var folder: PrivateFolder?
+    private var written: [String: String] = [:]
+
+    public init(parent: URL) {
+        self.parent = parent
+    }
+
+    /// The picture `data` is, written to its file when it is not there yet; nil for bytes that are not a picture or a
+    /// write that fails.
+    public func picture(_ data: Data) -> ChatPicture? {
+        guard let fileExtension = Self.fileExtension(data) else { return nil }
+        let key = SHA256.hash(data: data).prefix(16).map { String(format: "%02x", $0) }.joined()
+        lock.lock()
+        defer { lock.unlock() }
+        if let path = written[key], PrivateFolder.isOwnFile(path) { return ChatPicture(key: key, path: path) }
+        // Twice: the folder may have gone (a day old, removed under a long run).
+        for _ in 0..<2 {
+            if folder == nil || !PrivateFolder.isPrivate(folder?.url.path ?? "") {
+                folder = try? PrivateFolder.make(in: parent, prefix: Self.prefix)
+            }
+            guard let folder else { return nil }
+            let path = folder.url.appendingPathComponent(key + "." + fileExtension).path
+            if Self.write(data, to: path) || PrivateFolder.isOwnFile(path) {
+                written[key] = path
+                return ChatPicture(key: key, path: path)
+            }
+            self.folder = nil
+        }
+        return nil
+    }
+
+    /// `data` in a new file at `path`, 0600: false when anything is at the name already or the write fails, and then
+    /// nothing is left behind.
+    static func write(_ data: Data, to path: String) -> Bool {
+        let descriptor: Int32 = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { return false }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.close()
+            return true
+        } catch {
+            unlink(path)
+            return false
+        }
+    }
+
+    /// The file extension of the picture `data` is, by its first bytes: PNG, JPEG, GIF, WebP, TIFF, BMP or HEIC. Nil
+    /// for anything else.
+    public static func fileExtension(_ data: Data) -> String? {
+        let head: [UInt8] = Array(data.prefix(12))
+        func starts(_ bytes: [UInt8], at offset: Int = 0) -> Bool {
+            head.count >= offset + bytes.count && Array(head[offset..<(offset + bytes.count)]) == bytes
+        }
+        if starts([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return "png" }
+        if starts([0xFF, 0xD8, 0xFF]) { return "jpg" }
+        if starts([0x47, 0x49, 0x46, 0x38]) { return "gif" }
+        if starts([0x52, 0x49, 0x46, 0x46]), starts([0x57, 0x45, 0x42, 0x50], at: 8) { return "webp" }
+        if starts([0x49, 0x49, 0x2A, 0x00]) || starts([0x4D, 0x4D, 0x00, 0x2A]) { return "tiff" }
+        if starts([0x42, 0x4D]) { return "bmp" }
+        if starts([0x66, 0x74, 0x79, 0x70], at: 4), starts([0x68, 0x65, 0x69], at: 8) || starts([0x6D, 0x69, 0x66, 0x31], at: 8) {
+            return "heic"
+        }
+        return nil
     }
 }
