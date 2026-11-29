@@ -1044,6 +1044,8 @@ public enum RemoteAccessTunnelConfig {
         /// The login needs the user: a password, a passphrase that isn't in the agent, a security key, or no key
         /// the server takes.
         case loginNeeded
+        /// The server refuses this login whatever the user does here: Tailscale SSH's policy.
+        case refused
     }
 
     /// One line of ssh's output, as OpenSSH prints it. The forward's lines are ssh's debug lines and name the
@@ -1063,6 +1065,7 @@ public enum RemoteAccessTunnelConfig {
         if text.contains(" host key is known for ") && text.contains("strict checking") { return .hostKey }
         let login = ["Permission denied (", "Too many authentication failures"]
         if login.contains(where: text.contains) { return .loginNeeded }
+        if text.contains(SSHFailure.tailnetPolicyRefusal) { return .refused }
         return nil
     }
 
@@ -1133,6 +1136,12 @@ public enum RemoteAccessTunnelConfig {
     public static func sshHostKeyProblem(_ server: String) -> String {
         "Next Term doesn’t know \(server)'s host key yet, or the key changed. Connect to \(server) once in a "
             + "remote tab and check its key there, then turn Remote access on again."
+    }
+
+    /// Tailscale SSH's policy refuses the login: retrying would only be refused again.
+    public static func sshRefusedProblem(_ server: String) -> String {
+        "Tailscale\u{2019}s SSH rules don\u{2019}t let this Mac log in to \(server). Allow it in your tailnet\u{2019}s access "
+            + "controls, then turn Remote access on again."
     }
 
     /// The login still needs the user after they logged in in the tab: a password, or a key that isn't in the agent.

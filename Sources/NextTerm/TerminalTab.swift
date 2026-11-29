@@ -700,6 +700,8 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
     private(set) var everConnected = false
     /// The last connection ended at the login (a refused password or key, a host key that did not verify).
     private var loginRefused = false
+    /// What ssh's last words said about the last attempt that never got through; nil once it got through.
+    private var lastFailure: SSHFailure?
     /// ssh is asking for something in this tab right now (a password, a passphrase, a host key).
     private(set) var loginPrompt = false
     /// Which of the host's master connections this tab uses (see RemoteConnection.tabsPerMaster).
@@ -1998,26 +2000,14 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
 
     // MARK: remote
 
-    /// Whether ssh's last words say the login itself was refused: retrying by itself would only ask again
-    /// (or count against the host's ban list). nil: the network, most likely. Rows are joined without
-    /// spaces, so a phrase that wrapped at the edge of the tab is still found.
-    static func loginRefusal(_ lines: [String]) -> String? {
-        let text = lines.joined().replacingOccurrences(of: " ", with: "")
-        func has(_ phrase: String) -> Bool { text.contains(phrase.replacingOccurrences(of: " ", with: "")) }
-        if has("REMOTE HOST IDENTIFICATION HAS CHANGED") || has("Host key verification failed") {
-            return "The host key could not be verified."
-        }
-        if has("Permission denied") || has("Too many authentication failures") || has("No more authentication methods")
-            || has("Authentication failed") {
-            return "ssh could not log in. If your key is in an agent your shell sets up, Next Term uses the SSH_AUTH_SOCK your login shell exports; otherwise set IdentityAgent in ~/.ssh/config."
-        }
-        return nil
-    }
-
     /// A kept tab that dropped for a network reason comes back by itself: up to 30 attempts in a row
     /// that never get through once it had connected (about half an hour), 5 when it never did (the host
-    /// may be booting, or the Wi-Fi not up yet). Then Return.
-    var mayReconnectByItself: Bool { isKept && !loginRefused && reconnectAttempts < (everConnected ? 30 : 5) }
+    /// may be booting, or the Wi-Fi not up yet), and only while ssh says it was the network: a refusal, or
+    /// a failure ssh doesn't explain, would only be asked again. Then Return.
+    var mayReconnectByItself: Bool {
+        guard isKept, !loginRefused else { return false }
+        return everConnected ? reconnectAttempts < 30 : lastFailure == .network && reconnectAttempts < 5
+    }
 
     /// The connection dropped or could not be made. The tab stays, says why, and Return reconnects.
     private func connectionLost(_ remote: RemoteTab) {
@@ -2026,7 +2016,8 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         let provedLogin = remoteConnected
         if provedLogin { reconnectAttempts = 0 }
         // Read below a restore's divider: a "Permission denied" replayed above it is from before.
-        let refusal = provedLogin ? nil : Self.loginRefusal(liveTail(16))
+        lastFailure = provedLogin ? nil : SSHFailure.classify(liveTail(16))
+        let refusal = lastFailure?.message(host: remote.host.name)
         loginRefused = refusal != nil
         let stopped = !isKept && status.running ? status.program : nil
         disconnected = true

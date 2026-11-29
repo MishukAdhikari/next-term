@@ -1065,6 +1065,7 @@ import Testing
         #expect(line("deploy@203.0.113.5: Permission denied (publickey,password).") == .loginNeeded)
         #expect(line("Received disconnect from 203.0.113.5 port 2222:2: Too many authentication failures")
                 == .loginNeeded)
+        #expect(line("tailscale: tailnet policy does not permit you to SSH to this node") == .refused)
         // Debug lines say these words about other things: only ssh's own messages count.
         #expect(line("debug1: Permission denied (publickey) for a file") == nil)
         #expect(line("debug1: Host key verification failed.") == nil)
