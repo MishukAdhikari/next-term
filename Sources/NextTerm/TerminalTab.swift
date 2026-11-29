@@ -977,6 +977,8 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             LiveChatWatch.closed(id)
             ChatViewState.forget(id)
             AppDelegate.shared?.statusAccuracy.forget(id.uuidString)
+            let key = id.uuidString
+            AttentionMetrics.shared.record { $0.forget(key, at: Date()) }
         }
         AppDelegate.shared?.withdrawHerdrNotices(of: self)
         if localHerdr != nil { LocalHerdrWatch.shared.follow(self, false) }
@@ -1886,8 +1888,62 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             before.subtracting(accuracySubagents).forEach { app.statusAccuracy.subagentDone(key + "#" + $0) }
         }
         app.statusAccuracy.tick(at: now)
+        noteAttention(at: now)
     }
     private var accuracySubagents: Set<String> = []
+
+    /// The attention metrics' taps (plan 050 R23): this tab's question shown and answered, the user's glances at it
+    /// and what they did there, its turns' ends, and its time blocked or working. Kinds and times only.
+    private var attention = (asked: false, seen: false, input: -TimeInterval.infinity, state: TabState.idle,
+                             beat: TimeInterval(0), blocked: TimeInterval(0), working: TimeInterval(0))
+
+    @MainActor private func noteAttention(at now: TimeInterval) {
+        let metrics = AttentionMetrics.shared
+        guard metrics.enabled, !followsHerdr else { return }
+        let key = id.uuidString
+        let date = Date()
+        let agent = status.kind == .agent && status.running && !exited
+        let asked = agent && status.question != nil
+        let state = status.state
+        let seen = status.visible
+        let typed = lastUserInputAt > attention.input
+        attention.input = lastUserInputAt
+        var changes: [(inout AttentionLog) -> Void] = []
+        if asked, !attention.asked {
+            changes.append { $0.cardShown(key, front: seen, at: date) }
+        } else if !asked, attention.asked {
+            // Gone while the agent runs is an answer (in the chat, the terminal, a notice); with it, no answer came.
+            let answered = status.running && !exited
+            changes.append { answered ? $0.cardAnswered(key, at: date) : $0.cardGone(key, at: date) }
+        }
+        attention.asked = asked
+        if seen, !attention.seen {
+            let working = agent && state == .working
+            changes.append { $0.focused(key, working: working, at: date) }
+        }
+        if typed, seen { changes.append { $0.acted(key, at: date) } }
+        if !seen, attention.seen { changes.append { $0.left(key, at: date) } }
+        attention.seen = seen
+        if status.kind == .agent, attention.state == .working, state == .done || state == .failed {
+            changes.append { $0.turnEnded(key, at: date) }
+        }
+        attention.state = state
+        // Time blocked or working, a beat at a time (a beat after a sleep counts no more than 5 s), told every 30 s.
+        let beat = attention.beat > 0 ? min(5, max(0, now - attention.beat)) : 0
+        attention.beat = now
+        if asked { attention.blocked += beat } else if agent, state == .working { attention.working += beat }
+        if attention.blocked + attention.working >= 30 || (!agent && attention.blocked + attention.working > 0) {
+            let blocked = attention.blocked, working = attention.working
+            attention.blocked = 0
+            attention.working = 0
+            changes.append { log in
+                log.spent(blocked, blocked: true, at: date)
+                log.spent(working, blocked: false, at: date)
+            }
+        }
+        guard !changes.isEmpty else { return }
+        metrics.record { log in for change in changes { change(&log) } }
+    }
     private var accuracyEarlier = 0
 
     /// The state in words, unless it is only the connection's ("Connecting", "Disconnected"): a remote tab's

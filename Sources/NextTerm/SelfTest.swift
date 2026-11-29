@@ -751,7 +751,8 @@ enum SelfTest {
         case "agentsSettings": return await agentsSettingsChecks() // Settings › Agents with made-up agents: rows, a scheduled update, empty
         case "notifications":
             notificationsMenuChecks()
-            return agentSpinnerChecks()
+            agentSpinnerChecks()
+            return await attentionPartChecks(c) // Settings › Notifications › Attention (plan 050 R23)
         case "services": return await serviceChecks(c)
         case "runGroup": return await runGroupChecks(c) // the Run group: tasks, an offer line, ▶ runs one in a tab, ⌘P's Run lines
         case "localModels": return await localModelsChecks(c) // Ollama in Services: row, offer, menu, pull in a tab, the up dot

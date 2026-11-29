@@ -619,6 +619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // load check, off the main thread.
         MainActor.assumeIsolated { SecretsStore.shared.loadMarks() }
         MainActor.assumeIsolated { SecretReminders.start() } // key rotation reminders: first checked once the load is done
+        if !SelfTest.isRequested { MainActor.assumeIsolated { AttentionMetrics.shared.start() } } // plan 050 R23: the minute's look
         syncBuiltInSkills()
         Task { @MainActor in await SecretsStore.shared.load() }
         // Every key in Next Term, in any of its windows: the typing an agent's window waits out (AgentArrival).
@@ -1210,6 +1211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         MCPRestoredTabs.drainAtQuit(update: restart)
         ClaudeIDEServer.shared.stop() // removes the lock file
+        MainActor.assumeIsolated { AttentionMetrics.shared.save() } // the attention metrics' last counts (plan 050 R23)
         GeminiIDEServer.shared.stop()
         CopilotIDEServer.shared.stop()
         // The quit's last save (KTD18): the update's, under its consent, or what Settings › General says now, with the quit's
@@ -2033,6 +2035,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// The tabs that need you, and each of herdr's agents that does (blocked, done and not seen, or kept unread) while
     /// its tab follows them: once per host, herdr session and pane, however many tabs show that session.
     func updateBadge() {
+        let agents = herdrNeedingYou()
+        let count = controllers.reduce(0) { $0 + $1.unseenTabCount } + agents.count
+        guard count != lastBadge else { return }
+        lastBadge = count
+        NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
+    }
+
+    /// herdr's agents that need you and are not on screen, once each (the Dock badge's, and the attention metrics'
+    /// unread stack).
+    func herdrNeedingYou() -> Set<String> {
         var agents = Set<String>()
         // An agent that one tab of its session shows on screen counts in none.
         var shown = Set<String>()
@@ -2056,10 +2068,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 for pane in machine.tracker.needsYou { agents.insert("\(tab.herdrPlace) @\(machine.id)\u{0}" + pane) }
             }
         }
-        let count = controllers.reduce(0) { $0 + $1.unseenTabCount } + agents.count
-        guard count != lastBadge else { return }
-        lastBadge = count
-        NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
+        return agents
     }
 
     /// Posts a system notification for a tab you are not looking at, as Settings › Notifications says. The
@@ -2076,7 +2085,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let active = appActive ?? NSApp.isActive
         #endif
         let visible = controller.isOnScreen(tab)
-        guard settings.shouldNotify(notice, appActive: active, tabVisible: visible, drivenByAgent: MCPControl.isDriven(tab)) else { return }
+        let driven = MCPControl.isDriven(tab)
+        guard settings.shouldNotify(notice, appActive: active, tabVisible: visible, drivenByAgent: driven) else {
+            // Held only because the window was in front (M6): from another app it would have gone out.
+            if settings.shouldNotify(notice, appActive: false, tabVisible: false, drivenByAgent: driven) {
+                MainActor.assumeIsolated { AttentionMetrics.shared.record { $0.alertHeld(at: Date()) } }
+            }
+            return
+        }
         // A program's notice straight after Next Term's own for the tab says less: the decision, or the finish, stays.
         let uptime = ProcessInfo.processInfo.systemUptime
         if notice.fromProgram, ProgramNotice.isRepeat(lastOwnNoticeAt: ownNoticeAt[tab.id], now: uptime) { return }
@@ -2120,6 +2136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if let last = lastNotified[tab.id], Date().timeIntervalSince(last.at) < 10, last.key == key { return }
         lastNotified[tab.id] = (Date(), key)
         if !notice.fromProgram { ownNoticeAt[tab.id] = uptime }
+        MainActor.assumeIsolated { AttentionMetrics.shared.record { $0.alertPosted(tab.id.uuidString, helper: driven, at: Date()) } }
         let audible = settings.sound && Date().timeIntervalSince(lastSoundAt) >= 3
         content.sound = audible ? .default : nil
         if audible { lastSoundAt = Date() }
@@ -2166,7 +2183,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // An agent an MCP agent drives (through any tab of its session) is quiet while Next Term is in front; its herdr
         // neighbours are not.
         let driven = ids.contains(where: HerdrMCP.isDriven)
-        guard settings.shouldNotify(notice, appActive: active, tabVisible: onScreen, drivenByAgent: driven) else { return }
+        guard settings.shouldNotify(notice, appActive: active, tabVisible: onScreen, drivenByAgent: driven) else {
+            if settings.shouldNotify(notice, appActive: false, tabVisible: false, drivenByAgent: driven) {
+                MainActor.assumeIsolated { AttentionMetrics.shared.record { $0.alertHeld(at: Date()) } }
+            }
+            return
+        }
         let name = Typography.shortened(agent.name, to: 60)
         let title = Typography.shortened(tab.title, to: 80)
         let place = Typography.shortened(controller.placeName(of: tab), to: 60)
@@ -2186,6 +2208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let key = content.title + "\u{0}" + content.body
         if let last = lastHerdrNotified[id], Date().timeIntervalSince(last.at) < 10, last.key == key { return }
         lastHerdrNotified[id] = (Date(), key)
+        MainActor.assumeIsolated { AttentionMetrics.shared.record { $0.alertPosted(id, helper: HerdrMCP.isDriven(id), at: Date()) } }
         let audible = settings.sound && Date().timeIntervalSince(lastSoundAt) >= 3
         content.sound = audible ? .default : nil
         if audible { lastSoundAt = Date() }
@@ -2267,6 +2290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let key = content.title + "\u{0}" + content.body
         if let last = lastHerdrNotified[id], Date().timeIntervalSince(last.at) < 10, last.key == key { return }
         lastHerdrNotified[id] = (Date(), key)
+        MainActor.assumeIsolated { AttentionMetrics.shared.record { $0.alertPosted(id, helper: HerdrMCP.isDriven(id), at: Date()) } }
         let audible = settings.sound && Date().timeIntervalSince(lastSoundAt) >= 3
         content.sound = audible ? .default : nil
         if audible { lastSoundAt = Date() }
@@ -2307,6 +2331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let key = content.title + "\u{0}" + content.body
         if let last = lastHerdrNotified[id], Date().timeIntervalSince(last.at) < 10, last.key == key { return }
         lastHerdrNotified[id] = (Date(), key)
+        MainActor.assumeIsolated { AttentionMetrics.shared.record { $0.alertPosted(id, helper: HerdrMCP.isDriven(id), at: Date()) } }
         let audible = settings.sound && Date().timeIntervalSince(lastSoundAt) >= 3
         content.sound = audible ? .default : nil
         if audible { lastSoundAt = Date() }
@@ -2438,6 +2463,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let signIn = response.notification.request.content.userInfo[MCPHubSignIns.noticeKey] as? String
         DispatchQueue.main.async { [self] in
             NSApp.activate(ignoringOtherApps: true)
+            // A click on an agent's notice: an action on it (M4).
+            if let tabID {
+                let key = pane.map { HerdrTarget(tabID: tabID, pane: $0).id } ?? tabID
+                MainActor.assumeIsolated { AttentionMetrics.shared.record { $0.acted(key, at: Date()) } }
+            }
             if let signIn { // a sign-in lapsed: Reconnect… in Settings
                 showMCPServer(url: signIn)
                 return completionHandler()
@@ -2880,6 +2910,9 @@ extension AppDelegate {
     /// that changed types nothing.
     func respond(to notice: String, title: String, info: [String: String], action: String, text: String?) {
         guard let tabID = info["tab"], let tab = HerdrAgentMenu.tab(tabID) else { return }
+        // Answered from the notification: an action on its tab or agent (M4).
+        let attentionKey = info["herdr_pane"].map { HerdrTarget(tabID: tabID, pane: $0).id } ?? tabID
+        MainActor.assumeIsolated { AttentionMetrics.shared.record { $0.acted(attentionKey, at: Date()) } }
         let name = title.components(separatedBy: " needs your decision").first?.components(separatedBy: " is waiting").first ?? title
         func replace(_ said: String) {
             let content = UNMutableNotificationContent()

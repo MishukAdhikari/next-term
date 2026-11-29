@@ -16,6 +16,13 @@ final class NotificationSettingsView: NSView {
     let permission = NSTextField(wrappingLabelWithString: "")
     let openSystemSettings = NSButton(title: "Open Notification Settings…", target: nil, action: nil)
     let sendTest = NSButton(title: "Send Test Notification", target: nil, action: nil)
+    /// Attention (plan 050 R23): the local metrics, their last 7 days, Off and Reset.
+    let attention = NSButton(checkboxWithTitle: "Keep local attention metrics", target: nil, action: nil)
+    let resetAttention = NSButton(title: "Reset", target: nil, action: nil)
+    /// One label per metric, its name and its measured value; no targets (KD4).
+    let attentionValues = NSTextField(wrappingLabelWithString: "")
+    /// Alerts each of the last 7 days.
+    let attentionTrend = NSTextField(labelWithString: "")
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -61,6 +68,17 @@ final class NotificationSettingsView: NSView {
         sendTest.bezelStyle = .rounded
         sendTest.target = self
         sendTest.action = #selector(sendTestNotification)
+        attention.target = self
+        attention.action = #selector(attentionChanged)
+        attention.toolTip = "How long questions wait, how many alerts you act on, how often a look at a working agent ends with nothing done. On this Mac only."
+        resetAttention.bezelStyle = .rounded
+        resetAttention.target = self
+        resetAttention.action = #selector(resetAttentionMetrics)
+        attentionValues.font = .systemFont(ofSize: 11)
+        attentionValues.preferredMaxLayoutWidth = 420
+        attentionValues.isSelectable = true
+        attentionTrend.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        attentionTrend.textColor = .secondaryLabelColor
 
         func row(_ title: String, _ views: [NSView]) -> NSStackView {
             let label = NSTextField(labelWithString: title)
@@ -74,6 +92,14 @@ final class NotificationSettingsView: NSView {
         note.textColor = .secondaryLabelColor
         note.font = .systemFont(ofSize: 11)
         note.preferredMaxLayoutWidth = 420
+        let attentionNote = NSTextField(wrappingLabelWithString: "The last 7 days, as measured. Kept on this Mac for 30 days, as counts and times only: no text, names or paths. Off deletes them.")
+        attentionNote.textColor = .secondaryLabelColor
+        attentionNote.font = .systemFont(ofSize: 11)
+        attentionNote.preferredMaxLayoutWidth = 420
+        let attentionColumn = NSStackView(views: [attentionValues, attentionTrend, attentionNote])
+        attentionColumn.orientation = .vertical
+        attentionColumn.alignment = .leading
+        attentionColumn.spacing = 6
         let stack = NSStackView(views: [
             row("Agents:", [decisions]),
             row("", [agentFinished]),
@@ -85,6 +111,8 @@ final class NotificationSettingsView: NSView {
             row("macOS:", [permission]),
             row("", [sendTest, openSystemSettings]),
             note,
+            row("Attention:", [attention, resetAttention]),
+            row("", [attentionColumn]),
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -102,6 +130,7 @@ final class NotificationSettingsView: NSView {
         // A choice made in the Notifications menu, or by an agent over MCP (settings_set).
         NotificationCenter.default.addObserver(self, selector: #selector(choicesChanged), name: NotificationsMenu.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(choicesChanged), name: AgentSpinner.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(attentionCounted), name: AttentionMetrics.changed, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -118,6 +147,34 @@ final class NotificationSettingsView: NSView {
     func refresh() {
         refreshChoices()
         refreshPermission()
+        refreshAttention()
+    }
+
+    @objc private func attentionCounted() { refreshAttention() }
+
+    /// The Attention section: the switch, and the last 7 days' values while it is on.
+    func refreshAttention() {
+        let metrics = AttentionMetrics.shared
+        attention.state = metrics.enabled ? .on : .off
+        resetAttention.isEnabled = metrics.enabled
+        attentionValues.isHidden = !metrics.enabled
+        attentionTrend.isHidden = !metrics.enabled
+        guard metrics.enabled else { return }
+        let lines = metrics.lines()
+        attentionValues.stringValue = lines.map { "\($0.name): \($0.value)" }.joined(separator: "\n")
+        let trend = metrics.trend()
+        attentionTrend.stringValue = "Alerts, last 7 days: " + trend.bars
+        attentionTrend.setAccessibilityLabel("Alerts, last 7 days, oldest first: " + trend.counts.map(String.init).joined(separator: ", "))
+    }
+
+    @objc private func attentionChanged() {
+        AttentionMetrics.shared.setEnabled(attention.state == .on)
+        refreshAttention()
+    }
+
+    @objc private func resetAttentionMetrics() {
+        AttentionMetrics.shared.reset()
+        refreshAttention()
     }
 
     private func refreshChoices() {
