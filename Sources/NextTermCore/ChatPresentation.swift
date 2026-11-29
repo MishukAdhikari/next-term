@@ -50,7 +50,49 @@ public enum ChatPresentation {
     /// The blocks as the view shows them. `folder`: the tab's folder; `home`: the user's home folder; `expanded`: the
     /// ids the user unfolded (a group's id is `group:` and its first member's id).
     public static func shown(_ blocks: [ChatBlock], folder: String?, home: String?, expanded: Set<String>) -> [ChatBlock] {
-        var out: [ChatBlock] = []
+        Pass().shown(blocks, folder: folder, home: home, expanded: expanded)
+    }
+
+    /// The same pass kept between updates (plan 050 KTD8): it runs again only from the turn the first changed block is
+    /// in. A prompt starts a turn afresh (no look-ups gathering, no changes counted), so everything before the last
+    /// unchanged prompt is the pass before's. Another folder, home or set of unfolded ids runs it all again.
+    public final class Pass {
+        private var input: [ChatBlock] = []
+        private var output: [ChatBlock] = []
+        /// Each prompt's place in `input`, and how many blocks `output` had once it was shown.
+        private var turns: [(input: Int, output: Int)] = []
+        private var context: (folder: String?, home: String?, expanded: Set<String>)?
+        /// The blocks of the last pass the pass before had already: its first block that may differ.
+        public private(set) var kept = 0
+
+        public init() {}
+
+        public func shown(_ blocks: [ChatBlock], folder: String?, home: String?, expanded: Set<String>) -> [ChatBlock] {
+            var resume: (input: Int, output: Int)?
+            if let context, context.folder == folder, context.home == home, context.expanded == expanded {
+                var same = 0
+                let shorter = min(input.count, blocks.count)
+                while same < shorter, input[same] == blocks[same] { same += 1 }
+                turns.removeAll { $0.input >= same }
+                resume = turns.last
+            } else {
+                turns = []
+            }
+            var out: [ChatBlock] = Array(output.prefix(resume?.output ?? 0))
+            kept = out.count
+            ChatPresentation.run(blocks, from: resume.map { $0.input + 1 } ?? 0, into: &out, turns: &turns,
+                                 folder: folder, home: home, expanded: expanded)
+            input = blocks
+            output = out
+            context = (folder, home, expanded)
+            return out
+        }
+    }
+
+    /// The pass over `blocks` from `start`, a turn's first block after its prompt (or 0), onto `out`; each prompt's
+    /// place is noted in `turns`.
+    static func run(_ blocks: [ChatBlock], from start: Int, into out: inout [ChatBlock], turns: inout [(input: Int, output: Int)],
+                    folder: String?, home: String?, expanded: Set<String>) {
         out.reserveCapacity(blocks.count)
         var run: [ChatBlock] = []
         var turnChanges: [ChatChange] = []
@@ -65,7 +107,8 @@ public enum ChatPresentation {
             run = []
         }
 
-        for block in blocks {
+        for index in start..<max(start, blocks.count) {
+            let block = blocks[index]
             switch block.content {
             // Only finished look-ups gather: anything else between them, the agent's words above all (plan 048's
             // addendum, plan 050 R15), shows and splits the run.
@@ -91,6 +134,7 @@ public enum ChatPresentation {
                 flush()
                 turnChanges = []
                 out.append(block)
+                turns.append((index, out.count))
             case .turnEnded(let words, let usage, let reason):
                 flush()
                 let summary = changesLine(turnChanges)
@@ -103,7 +147,6 @@ public enum ChatPresentation {
             }
         }
         flush()
-        return out
     }
 
     /// The change rows in `blocks`, a tool's children's among them.

@@ -19,6 +19,10 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
     /// The blocks shown, in order, and each one's length in the text.
     private(set) var blocks: [ChatBlock] = []
     private var lengths: [Int] = []
+    /// Where each block starts in the text, and the text's length last: a place's block is a binary search away.
+    private var starts: [Int] = [0]
+    /// Each block's place in `blocks`, by id.
+    private var places: [String: Int] = [:]
     private var renderer: ChatBlockRenderer
     /// Tools whose whole output is drawn.
     private var showAll: Set<String> = []
@@ -134,23 +138,39 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         let restyled = sizes != renderer.sizes || offersTerminal != renderer.offersTerminal
         if restyled {
             renderer = ChatBlockRenderer(sizes: sizes, showAll: showAll, offersTerminal: offersTerminal)
-            blocks = []
-            lengths = []
-            textView.textStorage?.setAttributedString(NSAttributedString())
+            clear()
         }
         let change = ChatTranscript.diff(old: blocks, new: new)
         guard !change.isEmpty else { return }
         apply(change, new: new)
-        if let anchor, let top = top(of: anchor.id) {
-            let clip = scrollView.contentView
-            clip.scroll(to: NSPoint(x: 0, y: top - anchor.offset))
-            scrollView.reflectScrolledClipView(clip)
-            jump.isHidden = isAtBottom
+        if let anchor {
+            restore(anchor)
         } else if pinned {
             scrollToEnd()
         } else {
             jump.isHidden = false
         }
+        #if DEBUG
+        shows += 1
+        #endif
+    }
+
+    /// No blocks, no text.
+    private func clear() {
+        blocks = []
+        lengths = []
+        starts = [0]
+        places = [:]
+        textView.textStorage?.setAttributedString(NSAttributedString())
+    }
+
+    /// Block `anchor.id` back where it was on screen.
+    private func restore(_ anchor: (id: String, offset: CGFloat)) {
+        guard let top = top(of: anchor.id) else { return }
+        let clip = scrollView.contentView
+        clip.scroll(to: NSPoint(x: 0, y: top - anchor.offset))
+        scrollView.reflectScrolledClipView(clip)
+        jump.isHidden = isAtBottom
     }
 
     /// The block at the top of the visible part (past the earlier-messages marker, which stays first whatever comes in
@@ -161,8 +181,7 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         let clip = scrollView.contentView.bounds
         let y = max(0, clip.minY + scrollView.contentInsets.top - textView.textContainerOrigin.y)
         let glyph = layout.glyphIndex(for: NSPoint(x: 0, y: y), in: container)
-        let atTop = block(at: layout.characterIndexForGlyph(at: glyph))?.id
-        guard var index = blocks.firstIndex(where: { $0.id == atTop }) else { return nil }
+        guard let atTop = block(at: layout.characterIndexForGlyph(at: glyph))?.id, var index = places[atTop] else { return nil }
         if case .marker(let marker) = blocks[index].content, case .earlier = marker.kind, index + 1 < blocks.count { index += 1 }
         let id = blocks[index].id
         guard let top = top(of: id) else { return nil }
@@ -179,42 +198,58 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         return line.minY + textView.textContainerOrigin.y
     }
 
-    /// Draws everything again: the appearance changed (the symbols are drawn in its colours).
+    /// Draws everything again, once: the appearance changed (the symbols are drawn in its colours). A user at the end
+    /// stays at it; one who scrolled up keeps the block at the top of the view where it was (plan 050 R26).
     func redrawAll() {
+        let anchor = isAtBottom ? nil : topBlock()
         let all = blocks
-        blocks = []
-        lengths = []
-        textView.textStorage?.setAttributedString(NSAttributedString())
-        show(all, sizes: renderer.sizes, offersTerminal: renderer.offersTerminal)
+        clear()
+        apply(ChatTranscript.diff(old: [], new: all), new: all)
+        if let anchor { restore(anchor) } else { scrollToEnd() }
+        #if DEBUG
+        redraws += 1
+        #endif
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        redrawAll()
     }
 
     private func apply(_ change: ChatTranscript.Change, new: [ChatBlock]) {
         guard let storage = textView.textStorage else { return }
+        // The blocks both lists start with are left as they are, unwalked: an update at the end costs the end.
+        let shorter = min(blocks.count, new.count)
+        var head = 0
+        while head < shorter, blocks[head] == new[head] { head += 1 }
         let removed = Set(change.removed)
         let inserted = Set(change.inserted)
         var dirty = Set(change.updated)
+        var old: [ChatBlock] = Array(blocks[head...])
+        var oldLengths: [Int] = Array(lengths[head...])
+        let base = starts[head]
         storage.beginEditing()
         // Gone blocks first, from the end, so the earlier ranges stay put.
         if !removed.isEmpty {
-            var location = lengths.reduce(0, +)
-            for index in blocks.indices.reversed() {
-                location -= lengths[index]
-                guard removed.contains(blocks[index].id) else { continue }
-                storage.deleteCharacters(in: NSRange(location: location, length: lengths[index]))
+            var location = starts[blocks.count]
+            for index in old.indices.reversed() {
+                location -= oldLengths[index]
+                guard removed.contains(old[index].id) else { continue }
+                storage.deleteCharacters(in: NSRange(location: location, length: oldLengths[index]))
                 // The block after it now follows another: its gap may change.
-                if index + 1 < blocks.count { dirty.insert(blocks[index + 1].id) }
-                blocks.remove(at: index)
-                lengths.remove(at: index)
+                if index + 1 < old.count { dirty.insert(old[index + 1].id) }
+                old.remove(at: index)
+                oldLengths.remove(at: index)
             }
         }
         var kept: [String: Int] = [:]
-        for (index, block) in blocks.enumerated() { kept[block.id] = lengths[index] }
-        var location = 0
+        for (index, block) in old.enumerated() { kept[block.id] = oldLengths[index] }
+        var location = base
         var nextLengths: [Int] = []
-        nextLengths.reserveCapacity(new.count)
-        var previous: ChatBlock?
+        nextLengths.reserveCapacity(new.count - head)
+        var previous: ChatBlock? = head > 0 ? new[head - 1] : nil
         var previousInserted = false
-        for block in new {
+        for block in new[head...] {
             if inserted.contains(block.id) || kept[block.id] == nil {
                 let text = renderer.render(block, after: previous)
                 storage.insert(text, at: location)
@@ -236,20 +271,28 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
             previous = block
         }
         storage.endEditing()
+        for block in blocks[head...] { places[block.id] = nil }
+        for (offset, block) in new[head...].enumerated() { places[block.id] = head + offset }
         blocks = new
-        lengths = nextLengths
+        lengths.removeSubrange(head...)
+        lengths += nextLengths
+        starts.removeSubrange((head + 1)...)
+        for length in nextLengths { starts.append((starts.last ?? 0) + length) }
     }
 
     // MARK: blocks by place
 
     /// The block holding character `location`, or the last one past the end.
     func block(at location: Int) -> ChatBlock? {
-        var start = 0
-        for (index, length) in lengths.enumerated() {
-            if location < start + length { return blocks[index] }
-            start += length
+        guard !blocks.isEmpty else { return nil }
+        guard location < starts[blocks.count] else { return blocks.last }
+        // The last block starting at or before it.
+        var low = 0, high = blocks.count - 1
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if starts[middle] <= location { low = middle } else { high = middle - 1 }
         }
-        return blocks.last
+        return blocks[low]
     }
 
     /// Whether `block` is the block `id` names or holds it: a group's member, a tool's child, at any depth.
@@ -264,17 +307,14 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
 
     /// Where block `id` sits in the text.
     func range(of id: String) -> NSRange? {
-        var start = 0
-        for (index, block) in blocks.enumerated() {
-            if block.id == id { return NSRange(location: start, length: lengths[index]) }
-            start += lengths[index]
-        }
-        return nil
+        guard let index = places[id] else { return nil }
+        return NSRange(location: starts[index], length: lengths[index])
     }
 
     /// Space or Return on a row: a tool or thought unfolds or folds; a file change opens its diff.
     private func activate(_ id: String) {
-        guard let block = blocks.first(where: { $0.id == id }) else { return }
+        guard let index = places[id] else { return }
+        let block = blocks[index]
         switch block.content {
         case .tool(let tool) where !tool.output.isEmpty || !tool.children.isEmpty: onLink?(.toggle(id))
         case .thought, .group: onLink?(.toggle(id))
@@ -299,20 +339,22 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
             if let url, ["https", "http"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) }
             return true
         }
-        if case .showAll(let id) = chat {
-            showAll.insert(id)
-            renderer.showAll = showAll
-            // The row may be a group's member or a subagent's: the block that holds it is drawn again.
-            if let index = blocks.firstIndex(where: { Self.holds($0, id) }), let range = range(of: blocks[index].id),
-               let storage = textView.textStorage {
-                let text = renderer.render(blocks[index], after: index > 0 ? blocks[index - 1] : nil)
-                storage.replaceCharacters(in: range, with: text)
-                lengths[index] = text.length
-            }
-            return true
-        }
         onLink?(chat)
         return true
+    }
+
+    /// Show all: the tool's whole output is drawn. The row may be a group's member or a subagent's: the block that holds
+    /// it is drawn again.
+    func showWhole(_ id: String) {
+        showAll.insert(id)
+        renderer.showAll = showAll
+        guard let index = places[id] ?? blocks.firstIndex(where: { Self.holds($0, id) }), let storage = textView.textStorage else { return }
+        let range = NSRange(location: starts[index], length: lengths[index])
+        let text = renderer.render(blocks[index], after: index > 0 ? blocks[index - 1] : nil)
+        storage.replaceCharacters(in: range, with: text)
+        let grew = text.length - lengths[index]
+        lengths[index] = text.length
+        for later in (index + 1)..<starts.count { starts[later] += grew }
     }
 
     // MARK: scrolling
@@ -370,6 +412,9 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
     #if DEBUG
     /// For the self-test and the snapshot: the text as shown.
     var shownText: String { textView.string }
+    /// For the self-test: how many updates changed what shows, and how many times everything was drawn again.
+    var shows = 0
+    var redraws = 0
     #endif
 }
 
@@ -421,8 +466,16 @@ final class ChatTextView: NSTextView {
         scrollRangeToVisible(nextRange)
     }
 
+    #if DEBUG
+    /// For the self-test: how many times the text drew.
+    var draws = 0
+    #endif
+
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
+        #if DEBUG
+        draws += 1
+        #endif
         guard let storage = textStorage, let layout = layoutManager, let container = textContainer, storage.length > 0 else { return }
         let visibleGlyphs = layout.glyphRange(forBoundingRect: rect.insetBy(dx: 0, dy: -40), in: container)
         let visible = layout.characterRange(forGlyphRange: visibleGlyphs, actualGlyphRange: nil)
@@ -500,10 +553,5 @@ final class ChatTextView: NSTextView {
 
     private func headIndent(at location: Int) -> CGFloat {
         (textStorage?.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle)?.headIndent ?? 0
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        (enclosingScrollView?.superview as? ChatTranscriptView)?.redrawAll()
     }
 }

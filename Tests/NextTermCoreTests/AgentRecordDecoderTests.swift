@@ -28,9 +28,11 @@ import Testing
         try decode(name, format).flatMap { $0.records.map(\.kind) }
     }
 
-    /// The chat items the records give, line by line, with ids as LiveChat makes them (its projection, plan 050 U5).
+    /// The chat items the records give, line by line, with ids as LiveChat makes them (its projection, plan 050 U5),
+    /// each line's time carried to the next as the projection does (a thought is timed from the record before it).
     static func chatItems(_ lines: [(offset: Int, records: [AgentRecord])], _ format: AgentFormat) -> [LiveChat.Item] {
-        lines.flatMap { LiveChat.items($0.records, at: $0.offset, format: format, masks: false) }
+        var time: String?
+        return lines.flatMap { LiveChat.items($0.records, at: $0.offset, format: format, masks: false, subagent: nil, time: &time) }
     }
 
     // MARK: Same content as today

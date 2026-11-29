@@ -195,8 +195,9 @@ enum MarkdownBlocksRenderer {
 
     /// An agent's message: Markdown, with block quotes behind a bar (`quoteAttributes`) and tables in aligned
     /// columns. A fence still open (a message still streaming) is drawn as code already, so the text doesn't jump
-    /// when it closes.
-    static func message(_ markdown: String, style: Style, quoteAttributes: [NSAttributedString.Key: Any]) -> NSMutableAttributedString {
+    /// when it closes. `keepingBreak`: its last paragraph keeps its line break, as when more paragraphs follow.
+    static func message(_ markdown: String, style: Style, quoteAttributes: [NSAttributedString.Key: Any],
+                        keepingBreak: Bool = false) -> NSMutableAttributedString {
         let out = NSMutableAttributedString()
         for part in parts(markdown) {
             switch part {
@@ -213,7 +214,7 @@ enum MarkdownBlocksRenderer {
                 table(rows, style: style, into: out)
             }
         }
-        while out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
+        while out.string.hasSuffix(keepingBreak ? "\n\n" : "\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
         return out
     }
 

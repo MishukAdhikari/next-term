@@ -16,11 +16,16 @@ public enum AgentRecordDecoder {
 
     /// The records of one parsed line.
     public static func records(_ record: [String: Any], format: AgentFormat) -> [AgentRecord] {
+        var records: [AgentRecord]
         switch format {
-        case .claude: return claude(record)
-        case .codex: return codex(record).map { AgentRecord($0) }
-        case .commandCode: return commandCode(record).map { AgentRecord($0) }
+        case .claude: records = claude(record)
+        case .codex: records = codex(record).map { AgentRecord($0) }
+        case .commandCode: records = commandCode(record).map { AgentRecord($0) }
         }
+        if let time = record["timestamp"] as? String {
+            for index in records.indices { records[index].time = time }
+        }
+        return records
     }
 
     // MARK: Claude Code

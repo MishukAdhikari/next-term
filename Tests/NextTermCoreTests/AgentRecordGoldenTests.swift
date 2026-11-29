@@ -24,7 +24,7 @@ import Testing
         switch kind {
         case .user(let text): return "user: " + text
         case .text(let text): return "text: " + text
-        case .thinking(let text): return "thinking: " + text
+        case .thinking(let text, _): return "thinking: " + text
         case .tool(let call):
             var line = "tool \(call.id ?? "-") \(call.name)(\(call.summary))"
             if let diff = call.diff { line += " diff " + diff.path }

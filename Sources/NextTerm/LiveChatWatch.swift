@@ -5,7 +5,7 @@ import NextTermCore
 /// The live chat of one agent tab (plan 041 U2): the session file its agent writes, found as the context gauge finds it
 /// (AgentUsageWatch.transcriptPath) or, for Command Code, in its projects folder (LiveChat.commandCodeFile); watched
 /// for what is appended (a file event, and a look every second until it is found, then every five for a file that
-/// moved), read off the main thread from where the last read ended, and handed on as items. A new session in the tab
+/// moved, and at once after the chat's composer sends, as /clear or a resume moves it), read off the main thread from where the last read ended, and handed on as items. A new session in the tab
 /// (/clear, a resume) is a new file: the items start again. Nothing is read until a chat view asks for the feed, and
 /// nothing after it lets the feed go. The file's one tail (AgentFileTail) also folds the usage line and, once the
 /// budget has caught up to it, the budget's total, so each line the agent appends is decoded once (plan 050 R29). A
@@ -19,8 +19,8 @@ final class LiveChatFeed {
     private(set) var path: String?
     /// Every item read from it, in order.
     private(set) var items: [LiveChat.Item] = []
-    /// Called on the main thread with the items just read, or with `reset` when the items started again (a new file).
-    var onChange: ((_ added: [LiveChat.Item], _ reset: Bool) -> Void)?
+    /// Called on the main thread when items were read, or with `reset` when the items started again (a new file).
+    var onChange: ((_ reset: Bool) -> Void)?
     /// Where `items` start in the file once Load earlier read the part before the tail's (plan 050 R10); nil while they
     /// start where the tail does.
     private var earlierStart: Int?
@@ -60,9 +60,10 @@ final class LiveChatFeed {
 
     /// How often the file is looked for until it is found.
     private static let finding: TimeInterval = 1
-    /// How often it is looked for once found: the file event drives the reads, and this notices the agent moving to
-    /// another session (/clear, a resume) within a second, as the chat always has.
-    private static let following: TimeInterval = 1
+    /// How often it is looked for once found: the file event drives the reads, the chat's composer asks for a look as
+    /// it sends (`lookSoon`), and this notices the agent moving to another session from its own screen (/clear typed in
+    /// the terminal, a resume) within a few seconds.
+    private static let following: TimeInterval = 5
 
     /// The look's clock, at `interval`, replacing the one before.
     private func schedule(every interval: TimeInterval) {
@@ -80,6 +81,14 @@ final class LiveChatFeed {
         timer = nil
         source?.cancel()
         source = nil
+    }
+
+    /// A look now, not at the next tick: the composer sent something that may start another session (/clear, a resume).
+    /// A moment later, so the agent has written it.
+    func lookSoon() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            MainActor.assumeIsolated { self?.look() }
+        }
     }
 
     /// Finds the file (it may have changed), then reads what was appended.
@@ -127,7 +136,7 @@ final class LiveChatFeed {
             startAgain()
             let had = !items.isEmpty
             items = []
-            if had { onChange?([], true) }
+            if had { onChange?(true) }
             watch(found)
         }
         read()
@@ -160,7 +169,7 @@ final class LiveChatFeed {
     func loadEarlier() {
         guard let path, let tail, !loadingEarlier, let before = itemsStart, before > 0 else { return }
         loadingEarlier = true
-        onChange?([], false)
+        onChange?(false)
         let agent = self.agent, identity = tail.identity, generation = self.generation
         Self.queue.async { [weak self] in
             let earlier = LiveChat.earlier(path: path, before: before, agent: agent, identity: identity)
@@ -178,7 +187,7 @@ final class LiveChatFeed {
             earlierStart = earlier.start
             earlierLoads += 1
         }
-        onChange?(earlier?.items ?? [], false)
+        onChange?(false)
     }
 
     /// The items start again (another file, or this one rewritten): an earlier read under way is dropped.
@@ -223,7 +232,7 @@ final class LiveChatFeed {
         if !restarted.isEmpty { items.removeAll { (item: LiveChat.Item) -> Bool in restarted.contains { item.id.hasPrefix($0) } } }
         guard !added.isEmpty || !restarted.isEmpty else { return }
         items += added
-        onChange?(added, false)
+        onChange?(false)
     }
 
     /// The tokens the budget counted so far, once it rides on this feed's tail.
@@ -301,10 +310,10 @@ final class LiveChatFeed {
         if reset {
             startAgain()
             items = added
-            onChange?(added, true)
+            onChange?(true)
         } else if !added.isEmpty {
             items += added
-            onChange?(added, false)
+            onChange?(false)
         }
         if again {
             again = false

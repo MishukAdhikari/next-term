@@ -37,12 +37,15 @@ public struct AgentRecord: Equatable, Sendable {
     public var agentID: String?
     /// The tool call (a Task) whose subagent wrote it, when the record names it (stream-json's parent_tool_use_id).
     public var ownerToolID: String?
+    /// When its line was written, as the line says it (`timestamp`): the chat times a thought by it.
+    public var time: String?
 
-    public init(_ kind: Kind, isSidechain: Bool = false, agentID: String? = nil, ownerToolID: String? = nil) {
+    public init(_ kind: Kind, isSidechain: Bool = false, agentID: String? = nil, ownerToolID: String? = nil, time: String? = nil) {
         self.kind = kind
         self.isSidechain = isSidechain
         self.agentID = agentID
         self.ownerToolID = ownerToolID
+        self.time = time
     }
 
     public enum Kind: Equatable, Sendable {

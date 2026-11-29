@@ -382,42 +382,105 @@ public enum ChatTranscript {
     /// `expanded`, as a tool's detail opens only when its id is. `thoughtTimes` holds each thought's length in seconds,
     /// by item index, as the host timed it.
     public static func blocks(from session: ACPSession, expanded: Set<String>, thoughtTimes: [Int: TimeInterval]) -> [ChatBlock] {
-        let items = session.items
-        let lastPlan = items.lastIndex(of: .plan)
-        let lastTurnEnd = items.lastIndex { if case .turnEnded = $0 { return true } else { return false } }
-        var blocks: [ChatBlock] = []
-        blocks.reserveCapacity(items.count)
-        for (index, item) in items.enumerated() {
-            let id = "item:\(index)"
-            let isLast = index == items.count - 1
-            switch item {
-            case .prompt(let text):
-                blocks.append(ChatBlock(id: id, content: .prompt(text: text)))
-            case .message(let text):
-                blocks.append(ChatBlock(id: id, content: .message(markdown: text, streaming: isLast && session.working)))
-            case .thought(let text):
-                let thought = ChatThought(text: text, folded: !expanded.contains(id), seconds: seconds(thoughtTimes[index]),
-                                          thinking: isLast && session.working)
-                blocks.append(ChatBlock(id: id, content: .thought(thought)))
-            case .tool(let callID):
-                var built: Set<String> = []
-                blocks += toolBlocks(callID, in: session, expanded: expanded, built: &built)
-            case .plan:
-                guard index == lastPlan else { continue }
-                blocks.append(ChatBlock(id: "plan", content: .plan(session.plan)))
-            case .permission(let action, let answer):
-                guard let answer else { continue }
-                blocks.append(ChatBlock(id: id, content: .answered(action: action, answer: answer, outcome: outcome(of: answer))))
-            case .turnEnded(let reason):
-                let usage = index == lastTurnEnd ? session.usage : nil
-                blocks.append(ChatBlock(id: id, content: .turnEnded(words: reason.words, usage: usage, reason: reason)))
-            case .note(let text):
-                blocks.append(ChatBlock(id: id, content: .note(text: text, tone: tone(of: text))))
-            case .quiet(let quiet):
-                blocks.append(ChatBlock(id: id, content: .quiet(quiet.expanded(expanded.contains(id)))))
-            }
+        SessionBuilder().blocks(from: session, expanded: expanded, thoughtTimes: thoughtTimes)
+    }
+
+    /// `blocks(from:)` kept between updates of a session that streams (plan 050 KTD8): each item's blocks are kept with
+    /// what they were built from (the item, its tool calls as they stand, whether it streams or is unfolded) and built
+    /// again only when that changed, so a reply streaming at the end builds its own block alone.
+    public final class SessionBuilder {
+        /// How many items' blocks were built, from the first build on: what the tests count.
+        public private(set) var builds = 0
+        private var cache: [Int: (key: Key, blocks: [ChatBlock])] = [:]
+
+        struct Key: Equatable {
+            var item: ACPSession.Item
+            var flags: [Bool] = []
+            var seconds: Int?
+            var tools: [ACPSession.ToolCall] = []
+            var plan: [ACPSession.PlanEntry] = []
+            var usage: String?
         }
-        return blocks
+
+        public init() {}
+
+        public func blocks(from session: ACPSession, expanded: Set<String>, thoughtTimes: [Int: TimeInterval]) -> [ChatBlock] {
+            let items = session.items
+            let lastPlan = items.lastIndex(of: .plan)
+            let lastTurnEnd = items.lastIndex { if case .turnEnded = $0 { return true } else { return false } }
+            var blocks: [ChatBlock] = []
+            blocks.reserveCapacity(items.count)
+            if cache.count > items.count { cache = cache.filter { $0.key < items.count } }
+            for (index, item) in items.enumerated() {
+                let id = "item:\(index)"
+                let isLast = index == items.count - 1
+                var key = Key(item: item)
+                switch item {
+                case .message:
+                    key.flags = [isLast && session.working]
+                case .thought:
+                    key.flags = [!expanded.contains(id), isLast && session.working]
+                    key.seconds = ChatTranscript.seconds(thoughtTimes[index])
+                case .tool(let callID):
+                    var seen: Set<String> = []
+                    func walk(_ callID: String) {
+                        guard let call = session.tools[callID], !seen.contains(callID) else { return }
+                        seen.insert(callID)
+                        key.tools.append(call)
+                        key.flags.append(expanded.contains("tool:" + callID))
+                        for child in session.children[callID] ?? [] { walk(child) }
+                    }
+                    walk(callID)
+                case .plan:
+                    guard index == lastPlan else { continue }
+                    key.plan = session.plan
+                case .turnEnded:
+                    key.usage = index == lastTurnEnd ? session.usage : nil
+                case .quiet:
+                    key.flags = [expanded.contains(id)]
+                case .prompt, .permission, .note:
+                    break
+                }
+                if let kept = cache[index], kept.key == key {
+                    blocks += kept.blocks
+                    continue
+                }
+                builds += 1
+                let made = ChatTranscript.itemBlocks(item, id: id, key: key, session: session, expanded: expanded)
+                cache[index] = (key, made)
+                blocks += made
+            }
+            return blocks
+        }
+    }
+
+    /// The blocks of one of the session's items, from what its key says about it.
+    static func itemBlocks(_ item: ACPSession.Item, id: String, key: SessionBuilder.Key, session: ACPSession,
+                           expanded: Set<String>) -> [ChatBlock] {
+        switch item {
+        case .prompt(let text):
+            return [ChatBlock(id: id, content: .prompt(text: text))]
+        case .message(let text):
+            return [ChatBlock(id: id, content: .message(markdown: text, streaming: key.flags.first ?? false))]
+        case .thought(let text):
+            let thought = ChatThought(text: text, folded: key.flags.first ?? true, seconds: key.seconds,
+                                      thinking: key.flags.count > 1 && key.flags[1])
+            return [ChatBlock(id: id, content: .thought(thought))]
+        case .tool(let callID):
+            var built: Set<String> = []
+            return toolBlocks(callID, in: session, expanded: expanded, built: &built)
+        case .plan:
+            return [ChatBlock(id: "plan", content: .plan(key.plan))]
+        case .permission(let action, let answer):
+            guard let answer else { return [] }
+            return [ChatBlock(id: id, content: .answered(action: action, answer: answer, outcome: outcome(of: answer)))]
+        case .turnEnded(let reason):
+            return [ChatBlock(id: id, content: .turnEnded(words: reason.words, usage: key.usage, reason: reason))]
+        case .note(let text):
+            return [ChatBlock(id: id, content: .note(text: text, tone: tone(of: text)))]
+        case .quiet(let quiet):
+            return [ChatBlock(id: id, content: .quiet(quiet.expanded(key.flags.first ?? false)))]
+        }
     }
 
     /// A tool's row and its change rows, its subagent's calls (plan 050 R13) as its children, each once.
@@ -485,9 +548,19 @@ public enum ChatTranscript {
         public var isEmpty: Bool { inserted.isEmpty && updated.isEmpty && removed.isEmpty }
     }
 
+    ///
+    /// The blocks both start and end with, the same by id and value, are left out first: an update that appends or
+    /// changes the last few blocks costs a walk to them, not a diff of the whole transcript (plan 050 KTD8).
     public static func diff(old: [ChatBlock], new: [ChatBlock]) -> Change {
-        let oldIDs = old.map(\.id)
-        let newIDs = new.map(\.id)
+        let shorter = min(old.count, new.count)
+        var head = 0
+        while head < shorter, old[head] == new[head] { head += 1 }
+        var tail = 0
+        while tail < shorter - head, old[old.count - 1 - tail] == new[new.count - 1 - tail] { tail += 1 }
+        let old = old[head..<(old.count - tail)]
+        let new = new[head..<(new.count - tail)]
+        let oldIDs: [String] = old.map(\.id)
+        let newIDs: [String] = new.map(\.id)
         var inserted: [String] = []
         var removed: [String] = []
         for step in newIDs.difference(from: oldIDs) {

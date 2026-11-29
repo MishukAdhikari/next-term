@@ -256,6 +256,12 @@ extension SelfTest {
             check(refused.isError, "live chat: switch_view refuses a tab with no chat view", refused.text)
         }
         await liveChatQuietAndSmooth(pane: pane, tab: tab, window: window, tickFlag: base + "/tick")
+        pane.setChat(shown: true)
+        if await wait(3, { pane.showsChat }), let live = pane.liveChat {
+            await liveChatLivePath(live, session: session, window: window, tickFlag: base + "/tick")
+        } else {
+            check(false, "live chat: the chat shows for the live path's timing")
+        }
         // Last, so its 3 MB stays out of the timing above.
         pane.setChat(shown: true)
         guard await wait(3, { pane.showsChat }), let shownAgain = pane.liveChat else { return check(false, "live chat: the chat shows again") }
@@ -453,7 +459,7 @@ extension SelfTest {
         guard case .live(let feed) = chat.source else { return }
         feed.onChange = nil
         defer {
-            feed.onChange = { [weak chat] _, _ in chat?.refresh() }
+            feed.onChange = { [weak chat] _ in chat?.feedChanged() }
             chat.refresh()
         }
         let transcript = chat.transcript
@@ -529,6 +535,135 @@ extension SelfTest {
 }
 
 extension SelfTest {
+    /// The live update path (plan 050 R26, R27): lines the agent appends, through the feed, the frame's update and its
+    /// drawing.
+    /// - With about 300 blocks, a line appended every 50 ms: each frame's main-thread time, median under 4 ms and the
+    ///   95th percentile inside a 60 Hz frame, idle and with the agent printing behind the chat.
+    /// - Hidden, the chat builds and draws nothing while lines come in; shown again, it builds once.
+    /// - An appearance switch draws the transcript again once and keeps the block at the top where it was.
+    /// - A streaming message drawn from its kept paragraphs is the same text as drawn whole.
+    @MainActor static func liveChatLivePath(_ chat: LiveChatView, session: String, window: NSWindow, tickFlag: String) async {
+        let fm = FileManager.default
+        func line(_ object: [String: Any]) -> String {
+            String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self) + "\n"
+        }
+        func append(_ text: String) {
+            guard let handle = FileHandle(forWritingAtPath: session) else { return }
+            handle.seekToEndOfFile()
+            handle.write(Data(text.utf8))
+            try? handle.close()
+        }
+        func message(_ role: String, _ text: String) -> String {
+            line(["type": "message", "message": ["role": role, "content": [["type": "text", "text": text]]]])
+        }
+        // About 300 blocks: prompts and replies with a little Markdown each.
+        var bulk = ""
+        for index in 0..<150 {
+            bulk += message("user", "Question \(index): why is the second build slow?")
+            bulk += message("assistant", "The module map is rebuilt, **so** every header is checked again (\(index)).\n\n- Keep flags in one place.\n- Run it twice.")
+        }
+        append(bulk)
+        check(await wait(5) { chat.shownBlocks.count >= 300 }, "live chat: the live path's timing has 300 blocks", "\(chat.shownBlocks.count) blocks")
+        chat.transcript.scrollToEnd()
+        window.displayIfNeeded()
+
+        func timed(_ count: Int) async -> [Double] {
+            var frames: [Double] = []
+            chat.onFrame = { frames.append($0) }
+            let shownBefore = chat.shownBlocks.count
+            for index in 0..<count {
+                append(message("assistant", "Appended \(index) while the agent works: `swift build` passed."))
+                await pause(0.05)
+            }
+            _ = await wait(3) { chat.shownBlocks.count >= shownBefore + count }
+            chat.onFrame = nil
+            return frames.sorted()
+        }
+        func summary(_ frames: [Double]) -> (median: Double, p95: Double, words: String) {
+            guard !frames.isEmpty else { return (.infinity, .infinity, "no frames") }
+            let median = frames[frames.count / 2], p95 = frames[min(frames.count - 1, Int(Double(frames.count) * 0.95))]
+            return (median, p95, String(format: "%d frames, median %.2f ms, 95th %.2f ms, worst %.2f ms", frames.count, median, p95,
+                                        frames.last ?? 0))
+        }
+        let idle = summary(await timed(40))
+        fm.createFile(atPath: tickFlag, contents: nil)
+        let busy = summary(await timed(40))
+        try? fm.removeItem(atPath: tickFlag)
+        let numbers = "idle: " + idle.words + "; agent printing every 50 ms: " + busy.words
+        note("live chat live path: " + numbers)
+        check(idle.median < 4 && idle.p95 < 16,
+              "live chat: an appended line reaches the screen in under 4 ms of the main thread a frame (median), 95% inside a frame, idle", numbers)
+        check(busy.median < 4 && busy.p95 < 16,
+              "live chat: an appended line reaches the screen in under 4 ms of the main thread a frame (median), 95% inside a frame, with the agent printing",
+              numbers)
+
+        // Hidden: nothing is built or drawn; shown, one build.
+        let transcript = chat.transcript
+        chat.isHidden = true
+        await pause(0.1)
+        let builds = chat.builds, shows = transcript.shows, draws = transcript.textView.draws
+        let count = chat.shownBlocks.count
+        for index in 0..<10 {
+            append(message("assistant", "Hidden \(index)."))
+            await pause(0.05)
+        }
+        await pause(1.5)
+        check(chat.builds == builds && transcript.shows == shows && transcript.textView.draws == draws,
+              "live chat: hidden, the chat builds and draws nothing while the agent writes",
+              "builds \(chat.builds - builds), updates \(transcript.shows - shows), draws \(transcript.textView.draws - draws)")
+        chat.isHidden = false
+        await pause(0.3)
+        check(chat.builds == builds + 1 && chat.shownBlocks.count >= count + 10,
+              "live chat: shown again, it builds once for everything that came", "builds \(chat.builds - builds)")
+
+        // An appearance switch: one redraw, the top block kept.
+        let clip = transcript.scrollView.contentView
+        clip.scroll(to: NSPoint(x: 0, y: max(0, transcript.textView.frame.height / 2)))
+        transcript.scrollView.reflectScrolledClipView(clip)
+        window.displayIfNeeded()
+        let top = transcript.topBlock()
+        let redraws = transcript.redraws
+        let saved = window.appearance
+        let dark = window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        window.appearance = NSAppearance(named: dark ? .aqua : .darkAqua)
+        await pause(0.3)
+        let after = transcript.topBlock()
+        check(transcript.redraws == redraws + 1 && top != nil && after?.id == top?.id && abs((after?.offset ?? 0) - (top?.offset ?? 0)) < 2,
+              "live chat: an appearance switch draws the chat again once and keeps the top block where it was",
+              "redraws \(transcript.redraws - redraws), top \(String(describing: top)) → \(String(describing: after))")
+        window.appearance = saved
+        await pause(0.2)
+
+        // A streaming message drawn from its kept paragraphs reads as the whole draw does.
+        let renderer = ChatBlockRenderer(sizes: LiveChatView.sizes)
+        let markdown = "First paragraph, **bold**.\n\n```swift\nlet a = 1\n\nlet b = 2\n```\n\nA list:\n\n- one\n- two\n\nThe last one, still"
+        func drawn(_ streaming: Bool) -> NSAttributedString {
+            renderer.render(ChatBlock(id: "stream", content: .message(markdown: markdown, streaming: streaming)), after: nil)
+        }
+        // The same text with the same attributes at every character: a panel (one object a draw) by its kind, a colour
+        // (a dynamic one made each draw) by what it resolves to now. Nil when they are the same, else where they differ.
+        func difference(_ a: NSAttributedString, _ b: NSAttributedString) -> String? {
+            guard a.string == b.string else { return "the text" }
+            func plain(_ value: Any?) -> NSObject? {
+                if let panel = value as? ChatPanel { return "\(panel.kind)" as NSString }
+                if let color = value as? NSColor { return (color.usingColorSpace(.sRGB).map { "\($0)" } ?? "\(color)") as NSString }
+                return value as? NSObject
+            }
+            for index in 0..<a.length {
+                let x = a.attributes(at: index, effectiveRange: nil), y = b.attributes(at: index, effectiveRange: nil)
+                for key in Set(x.keys).union(y.keys) where plain(x[key]) != plain(y[key]) {
+                    return "at \(index) \(key.rawValue): \(String(describing: x[key])) vs \(String(describing: y[key]))"
+                }
+            }
+            return nil
+        }
+        let first = drawn(true), again = drawn(true), whole = drawn(false)
+        let differs = difference(first, whole) ?? difference(again, whole)
+        check(differs == nil && renderer.streamed.runs["stream"] != nil,
+              "live chat: a streaming message drawn from its kept paragraphs is the same as drawn whole",
+              differs ?? "kept paragraphs not used")
+    }
+
     /// Whether the chat's content stays inside it: the transcript's text no wider than its clip view, and no visible
     /// sideways scroller anywhere in the chat. The detail names what is wider, for a failure.
     @MainActor static func liveChatFits(_ chat: LiveChatView) -> (ok: Bool, detail: String) {

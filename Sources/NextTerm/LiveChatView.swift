@@ -11,6 +11,11 @@ import NextTermCore
 ///
 /// Claude Code writes whole messages, so a reply appears when its message ends; tool calls show as they are made.
 ///
+/// Updates cost what changed (plan 050 R26): the feed's reads are gathered and applied once a frame
+/// (ChatFrameCoalescer), the blocks are built again only for the items that changed (LiveChat.BlockBuilder,
+/// ChatTranscript.SessionBuilder), the presentation pass runs from the changed turn (ChatPresentation.Pass), and the
+/// transcript redraws the changed blocks. A chat nobody can see builds nothing: it builds once when it shows again.
+///
 /// An agent session Next Term runs itself (`nxtrm agent`, plan 047) is drawn from its journal instead (AgentChatFeed):
 /// its replies stream, its permission is the card from the session's own request, and a choice is the digit (or the
 /// arrows and Return) its menu takes in the tab. Its terminal is Next Term's text view of the same session.
@@ -51,6 +56,14 @@ final class LiveChatView: NSView {
     private var expanded: Set<String> = []
     /// The feed's Load earlier count the transcript last showed.
     private var shownEarlierLoads = 0
+    /// The builders and the pass kept between updates, so each builds only what changed.
+    private let liveBuilder = LiveChat.BlockBuilder()
+    private let sessionBuilder = ChatTranscript.SessionBuilder()
+    private let pass = ChatPresentation.Pass()
+    /// The feed's changes, applied once a frame.
+    private lazy var coalescer = ChatFrameCoalescer(view: self) { [weak self] in self?.applyFeed() }
+    /// The feed changed while nobody could see the chat: it builds once when it shows.
+    private var stale = false
     private var timer: Timer?
     /// The window and app notifications that change whether the chat can be seen.
     private var visibilityObservers: [NSObjectProtocol] = []
@@ -68,8 +81,10 @@ final class LiveChatView: NSView {
         // The "/" menu: an agent session's own commands; a command whose screen the chat can't draw shows the terminal.
         if case .session(let feed) = source { composer.sessionCommands = { [weak feed] in feed?.session.commands ?? [] } }
         composer.onSent = { [weak self] _, command in
-            guard let self, command?.opensScreen == true, case .live = self.source else { return }
-            self.onShowTerminal?()
+            guard let self, case .live(let feed) = self.source else { return }
+            // What was sent may move the agent to another session (/clear, a resume): its file is looked for at once.
+            feed.lookSoon()
+            if command?.opensScreen == true { self.onShowTerminal?() }
         }
         setAccessibilityLabel("Chat view of the agent's session")
 
@@ -149,8 +164,8 @@ final class LiveChatView: NSView {
         transcript.onLink = { [weak self] link in self?.follow(link) }
         card.onChoose = { [weak self] index in self?.answer(index) }
         switch source {
-        case .live(let feed): feed.onChange = { [weak self] _, _ in self?.refresh() }
-        case .session(let feed): feed.onChange = { [weak self] _ in self?.refresh() }
+        case .live(let feed): feed.onChange = { [weak self] _ in self?.feedChanged() }
+        case .session(let feed): feed.onChange = { [weak self] _ in self?.feedChanged() }
         }
         refresh()
     }
@@ -174,6 +189,10 @@ final class LiveChatView: NSView {
         super.viewWillMove(toWindow: newWindow)
         visibilityObservers.forEach(NotificationCenter.default.removeObserver)
         visibilityObservers = []
+        if newWindow == nil {
+            if coalescer.pending { stale = true }
+            coalescer.stop()
+        }
     }
 
     override func viewDidMoveToWindow() {
@@ -220,8 +239,14 @@ final class LiveChatView: NSView {
         guard canBeSeen else {
             timer?.invalidate()
             timer = nil
+            if coalescer.pending {
+                coalescer.stop()
+                stale = true
+            }
             return
         }
+        // Shown again after changes nobody saw: one build for all of them.
+        if stale { refresh() }
         guard timer == nil else { return }
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshState() }
@@ -234,8 +259,8 @@ final class LiveChatView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        // The transcript draws itself again, once, in the new colours (ChatTranscriptView).
         themedBackground(Theme.background)
-        transcript.redrawAll()
     }
 
     override var wantsUpdateLayer: Bool { true }
@@ -244,22 +269,57 @@ final class LiveChatView: NSView {
         themedBackground(Theme.background)
     }
 
+    /// The feed read something: applied on the next frame while the chat can be seen, else once it shows.
+    func feedChanged() {
+        guard canBeSeen else {
+            stale = true
+            return
+        }
+        coalescer.mark()
+    }
+
+    /// A frame's worth of feed changes, applied.
+    private func applyFeed() {
+        #if DEBUG
+        let started = CACurrentMediaTime()
+        refresh()
+        if let onFrame {
+            window?.displayIfNeeded()
+            onFrame((CACurrentMediaTime() - started) * 1000)
+        }
+        #else
+        refresh()
+        #endif
+    }
+
+    #if DEBUG
+    /// For the self-test: the main thread's milliseconds for each frame's update, the drawing included. Builds counts
+    /// every refresh.
+    var onFrame: ((Double) -> Void)?
+    private(set) var builds = 0
+    #endif
+
     /// The transcript from the feed's items, then the state rows.
     func refresh() {
+        stale = false
+        #if DEBUG
+        builds += 1
+        #endif
         let blocks: [ChatBlock]
         var prepended = false
         switch source {
         case .live(let feed):
             // The agent gone: what still ran was stopped with it.
-            blocks = LiveChat.blocks(feed.items, expanded: expanded, earlier: feed.earlierMarker,
-                                     exited: tab.localAgent.flatMap(LiveChat.Agent.init) != feed.agent)
+            blocks = liveBuilder.blocks(feed.items, expanded: expanded, earlier: feed.earlierMarker,
+                                        exited: tab.localAgent.flatMap(LiveChat.Agent.init) != feed.agent)
             // Load earlier put items first: the block the user reads stays where it is on screen.
             prepended = feed.earlierLoads != shownEarlierLoads
             shownEarlierLoads = feed.earlierLoads
-        case .session(let feed): blocks = ChatTranscript.blocks(from: feed.session, expanded: expanded, thoughtTimes: [:])
+        case .session(let feed):
+            blocks = sessionBuilder.blocks(from: feed.session, expanded: expanded, thoughtTimes: feed.thoughtTimes)
         }
         // One pass for both kinds of chat (plan 048): short paths, look-ups grouped, each turn's changes on its line.
-        let shown = ChatPresentation.shown(blocks, folder: tab.directory, home: NSHomeDirectory(), expanded: expanded)
+        let shown = pass.shown(blocks, folder: tab.directory, home: NSHomeDirectory(), expanded: expanded)
         transcript.show(shown, sizes: Self.sizes, offersTerminal: true, keepsPlace: prepended)
         let plan = ChatPresentation.planLine(shown)
         if planRow.stringValue != (plan ?? "") { planRow.stringValue = plan ?? "" }
@@ -469,8 +529,8 @@ final class LiveChatView: NSView {
             guard let path = found, !path.isEmpty else { return NSSound.beep() }
             let url = URL(fileURLWithPath: path.hasPrefix("/") ? path : (tab.directory as NSString).appendingPathComponent(path))
             (window?.windowController as? TerminalWindowController)?.showChanges(of: url)
-        case .showAll:
-            break
+        case .showAll(let id):
+            transcript.showWhole(id)
         case .openInTerminal:
             showTerminal()
         case .loadEarlier:

@@ -65,6 +65,12 @@ enum ChatLink: Equatable {
     }
 }
 
+/// A streaming message's stable paragraphs as drawn, by block id: the renderer's, so a new renderer (another text
+/// size) starts without them.
+final class StreamedRuns {
+    var runs: [String: (markdown: String, text: NSAttributedString)] = [:]
+}
+
 /// A chat transcript's blocks as attributed text (plan 037 KTD15): the user's prompts on a quiet tinted panel, the
 /// agent's Markdown full width, thinking folded to one row, tools as compact rows with a status symbol, file changes
 /// with their counts and Open Diff, the plan as a checklist, answers, notes and closing lines in secondary text. Each
@@ -77,6 +83,8 @@ struct ChatBlockRenderer {
     var showAll: Set<String> = []
     /// The handoff exists for this chat (Claude Code or Codex): a terminal-only note links to it.
     var offersTerminal = false
+    /// A streaming message's paragraphs drawn already, by its block id (plan 050 KTD8).
+    let streamed = StreamedRuns()
 
 
     private var body: CGFloat { CGFloat(sizes.body) }
@@ -147,7 +155,8 @@ struct ChatBlockRenderer {
         let out = NSMutableAttributedString()
         switch block.content {
         case .prompt(let text): prompt(text, into: out)
-        case .message(let markdown, _): message(markdown, into: out)
+        case .message(let markdown, let streaming):
+            if streaming { streamingMessage(markdown, id: block.id, into: out) } else { message(markdown, into: out) }
         case .thought(let thought): self.thought(thought, id: block.id, into: out)
         case .tool(let tool): self.tool(tool, id: block.id, into: out)
         case .group(let group): self.group(group, id: block.id, into: out)
@@ -180,7 +189,7 @@ struct ChatBlockRenderer {
         }
     }
 
-    private func message(_ markdown: String, into out: NSMutableAttributedString) {
+    private func message(_ markdown: String, keepingBreak: Bool = false, into out: NSMutableAttributedString) {
         var style = MarkdownBlocksRenderer.Style()
         style.body = body
         style.largeHeading = CGFloat(sizes.heading)
@@ -195,7 +204,8 @@ struct ChatBlockRenderer {
         style.codeAfter = 14
         style.codeInset = 12
         style.codeAttributes = [.chatPanel: ChatPanel(.code)]
-        let text = MarkdownBlocksRenderer.message(markdown, style: style, quoteAttributes: [.chatPanel: ChatPanel(.quote)])
+        let text = MarkdownBlocksRenderer.message(markdown, style: style, quoteAttributes: [.chatPanel: ChatPanel(.quote)],
+                                                  keepingBreak: keepingBreak)
         // Code wraps by character: a long command or path breaks at the column's edge, never past it.
         text.enumerateAttribute(.chatPanel, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             guard (value as? ChatPanel)?.kind == .code else { return }
@@ -208,6 +218,59 @@ struct ChatBlockRenderer {
         }
         out.append(text)
         if out.length == 0 { out.append(NSAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: body)])) }
+    }
+
+    /// A message still streaming: the paragraphs before its last stable break are drawn once and kept, so each chunk
+    /// draws only the paragraph it adds to; once it ends, the whole message is drawn as any other.
+    private func streamingMessage(_ markdown: String, id: String, into out: NSMutableAttributedString) {
+        guard let split = Self.stableBreak(markdown) else {
+            streamed.runs[id] = nil
+            return message(markdown, into: out)
+        }
+        let stable = String(markdown[..<split])
+        let head: NSAttributedString
+        if let kept = streamed.runs[id], kept.markdown == stable {
+            head = kept.text
+        } else {
+            // With its last line break, as a whole draw has it before the paragraph that follows.
+            let drawn = NSMutableAttributedString()
+            message(stable, keepingBreak: true, into: drawn)
+            head = drawn
+            streamed.runs[id] = (stable, drawn)
+        }
+        out.append(head)
+        let rest = NSMutableAttributedString()
+        message(String(markdown[split...]), into: rest)
+        out.append(rest)
+    }
+
+    /// Where a streaming message's last stable paragraph break ends: after a blank line outside a code fence, before a
+    /// line that starts a block of its own (not a list item, a quote, a table row or an indented line, which carry on
+    /// what is above them). Nil when there is none.
+    static func stableBreak(_ markdown: String) -> String.Index? {
+        var fenced = false
+        var found: String.Index?
+        var previousBlank = false
+        var index = markdown.startIndex
+        while index < markdown.endIndex {
+            let end = markdown[index...].firstIndex(of: "\n") ?? markdown.endIndex
+            let line = markdown[index..<end]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if !fenced, previousBlank, !trimmed.isEmpty, Self.startsAfresh(line) { found = index }
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { fenced.toggle() }
+            previousBlank = !fenced && trimmed.isEmpty
+            index = end < markdown.endIndex ? markdown.index(after: end) : end
+        }
+        return found
+    }
+
+    /// A line that begins a block alone: not indented, and not a list item, a quote or a table row; nor a heading,
+    /// whose space above depends on whether it comes first.
+    private static func startsAfresh(_ line: Substring) -> Bool {
+        guard let first = line.first, first != " ", first != "\t", !">|-*+#".contains(first) else { return false }
+        let digits = line.prefix { $0.isNumber }
+        if !digits.isEmpty, let next = line.dropFirst(digits.count).first, next == "." || next == ")" { return false }
+        return true
     }
 
     private func thought(_ thought: ChatThought, id: String, into out: NSMutableAttributedString) {

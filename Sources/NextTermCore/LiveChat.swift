@@ -82,8 +82,9 @@ public enum LiveChat {
         case user(String)
         /// The agent's words.
         case text(String)
-        /// Its reasoning, shown folded.
-        case thinking(String)
+        /// Its reasoning, shown folded, and how long the agent thought, when its file says (the whole seconds from the
+        /// record before it to its own, plan 050 R28).
+        case thinking(String, seconds: Int? = nil)
         case tool(ToolCall)
         /// A tool's answer, for the call with this id. `isError` when the agent marked it so or its command exited
         /// with a code that is not 0.
@@ -216,6 +217,8 @@ public enum LiveChat {
         public let subagent: Subagent?
         /// The items read since the last `drain`.
         public private(set) var added: [Item] = []
+        /// The timestamp of the last record read: a thought's seconds count from it.
+        private var time: String?
 
         public init(format: AgentFormat, masks: Bool = true, subagent: Subagent? = nil) {
             self.format = format
@@ -229,10 +232,13 @@ public enum LiveChat {
         public mutating func take(_ record: AgentRecord) { take([record], at: 0) }
 
         public mutating func take(_ records: [AgentRecord], at offset: Int) {
-            added += LiveChat.items(records, at: offset, format: format, masks: masks, subagent: subagent)
+            added += LiveChat.items(records, at: offset, format: format, masks: masks, subagent: subagent, time: &time)
         }
 
-        public mutating func reset() { added = [] }
+        public mutating func reset() {
+            added = []
+            time = nil
+        }
 
         /// The items read since the last drain, which are then forgotten here.
         public mutating func drain() -> [Item] {
@@ -287,9 +293,19 @@ public enum LiveChat {
     /// or the agent it names, or `subagent`'s own file); one that names neither is not kept, as it can't be placed.
     public static func items(_ records: [AgentRecord], at offset: Int, format: AgentFormat, masks: Bool = true,
                              subagent: Subagent? = nil) -> [Item] {
+        var time: String?
+        return items(records, at: offset, format: format, masks: masks, subagent: subagent, time: &time)
+    }
+
+    /// The same, `time` the timestamp of the record read before them (kept for the next line's): a thought's seconds
+    /// are from it to the thought's own.
+    static func items(_ records: [AgentRecord], at offset: Int, format: AgentFormat, masks: Bool, subagent: Subagent?,
+                      time: inout String?) -> [Item] {
         let prefix = subagent.map { "agent-" + $0.agentID + ":" } ?? ""
         var out: [Item] = []
         for record in records {
+            let thought = thoughtSeconds(record, after: time)
+            if let stamp = record.time { time = stamp }
             var call: String?
             var agent: String?
             if let subagent {
@@ -300,11 +316,23 @@ public enum LiveChat {
                 agent = record.agentID
                 if call == nil, agent == nil { continue }
             }
-            for kind in kinds([record], format: format) {
+            for found in kinds([record], format: format) {
+                var kind = found
+                if case .thinking(let text, nil) = found, let thought { kind = .thinking(text, seconds: thought) }
                 out.append(Item(id: prefix + "\(offset)#\(out.count)", kind: masks ? masked(kind) : kind, ownerCall: call, ownerAgent: agent))
             }
         }
         return out
+    }
+
+    /// How long the agent thought before `record`, when it is a thought: whole seconds from the record before it
+    /// (`after`'s timestamp) to its own, nil under one second or when either has no time.
+    static func thoughtSeconds(_ record: AgentRecord, after: String?) -> Int? {
+        guard case .thought = record.kind, let after, let stamp = record.time,
+              let start = AgentSessions.parseDate(after), let end = AgentSessions.parseDate(stamp) else { return nil }
+        let seconds = end.timeIntervalSince(start)
+        guard seconds >= 1, seconds < 86_400 else { return nil }
+        return Int(seconds.rounded(.down))
     }
 
     /// What the chat shows of a line's records: the conversation's, a subagent's among them, its outputs as the record
@@ -441,7 +469,7 @@ public enum LiveChat {
         switch kind {
         case .user(let text): return .user(m(text))
         case .text(let text): return .text(m(text))
-        case .thinking(let text): return .thinking(m(text))
+        case .thinking(let text, let seconds): return .thinking(m(text), seconds: seconds)
         case .error(let text): return .error(m(text))
         case .result(let id, let output, let isError): return .result(callID: id, output: m(output), isError: isError)
         case .tool(var call):

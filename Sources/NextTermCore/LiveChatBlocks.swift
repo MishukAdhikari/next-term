@@ -22,13 +22,67 @@ extension LiveChat {
     /// A call left running in the background runs until its task-notification says it ended; while any does, the last
     /// turn's line says how many ("Done · 2 background tasks running", KD2), and the notices of the tasks that ended
     /// are one summary row each turn. `exited`: the agent is gone, and what was still running was stopped.
+    ///
+    /// Every call builds everything; a chat that updates as the agent writes keeps a `BlockBuilder`, which gives the
+    /// same blocks building only the items whose blocks changed.
     public static func blocks(_ items: [Item], expanded: Set<String> = [], earlier: ChatMarker? = nil, exited: Bool = false) -> [ChatBlock] {
-        let tree = Tree(items)
-        var blocks: [ChatBlock] = []
-        if let earlier { blocks.append(ChatBlock(id: Self.earlierID, content: .marker(earlier))) }
-        var building = Building(tree: tree, expanded: expanded, exited: exited)
-        blocks += building.blocks(tree.main, top: true, closing: nil)
-        return blocks
+        BlockBuilder().blocks(items, expanded: expanded, earlier: earlier, exited: exited)
+    }
+
+    /// The live chat's blocks built again as items come in (plan 050 KTD8): each item's blocks are kept with what they
+    /// were built from (the item, and what the rest of the chat says about it: its call's answer and status, its
+    /// subagent's rows, whether it is unfolded), and built again only when that changed. An item appended at the end
+    /// builds its own blocks and those of the items it changes (its call's row, the turn's closing line); the rest are
+    /// the blocks of the build before. Reading what the chat says about each item is one light pass over the items.
+    public final class BlockBuilder {
+        /// How many items' blocks were built, from the first build on: what the tests count.
+        public private(set) var builds = 0
+        private var cache: [String: (inputs: Inputs, blocks: [ChatBlock])] = [:]
+        /// The item ids the last build used: an item no longer in the chat is let go.
+        private var used = 0
+
+        public init() {}
+
+        public func blocks(_ items: [Item], expanded: Set<String> = [], earlier: ChatMarker? = nil, exited: Bool = false) -> [ChatBlock] {
+            let tree = Tree(items)
+            var blocks: [ChatBlock] = []
+            if let earlier { blocks.append(ChatBlock(id: LiveChat.earlierID, content: .marker(earlier))) }
+            var building = Building(tree: tree, expanded: expanded, exited: exited, builder: self)
+            blocks += building.blocks(tree.main, top: true, closing: nil)
+            // Items that went (the file started again, a subagent's file was read again) are let go now and then.
+            if cache.count > 2 * max(used, 64) {
+                let ids = Set(items.map(\.id))
+                cache = cache.filter { ids.contains($0.key) }
+            }
+            used = items.count
+            return blocks
+        }
+
+        /// The blocks of `item` built from `inputs`: the ones kept when they were built from the same, else `make`'s.
+        func cached(_ inputs: Inputs, _ make: () -> [ChatBlock]) -> [ChatBlock] {
+            if let kept = cache[inputs.item.id], kept.inputs == inputs { return kept.blocks }
+            builds += 1
+            let made = make()
+            cache[inputs.item.id] = (inputs, made)
+            return made
+        }
+    }
+
+    /// Everything an item's blocks are built from: the item, and what the rest of the chat says about it.
+    struct Inputs: Equatable {
+        var item: Item
+        var expanded = false
+        /// A Stopped line goes with it (a prompt or an interrupt), or it draws nothing (a stopped turn's end).
+        var mark = false
+        var status: ACPSession.ToolCall.Status?
+        var output: String?
+        var answered: Diff?
+        var children: [ChatBlock] = []
+        /// A summary row's or a closing line's words.
+        var text: String?
+        var count: Int?
+
+        init(_ item: Item) { self.item = item }
     }
 
     /// The items split into the conversation's and each subagent's, by the call that started it: a subagent named by
@@ -57,13 +111,15 @@ extension LiveChat {
         let tree: Tree
         let expanded: Set<String>
         let exited: Bool
+        let builder: BlockBuilder
         /// The calls whose children were built: a subagent never holds its own Task.
         var built: Set<String> = []
 
-        init(tree: Tree, expanded: Set<String>, exited: Bool) {
+        init(tree: Tree, expanded: Set<String>, exited: Bool, builder: BlockBuilder) {
             self.tree = tree
             self.expanded = expanded
             self.exited = exited
+            self.builder = builder
         }
 
         /// The blocks of `items`: the conversation's (`top`), or a subagent's, which shows no prompts, turn lines or
@@ -96,20 +152,27 @@ extension LiveChat {
                 background.ends[id] == nil && (calls[id]?.index ?? Int.max) < lastTurnEnd
             }.count : 0
             let summaries = background.summaries(items)
+            let builder = self.builder
             var blocks: [ChatBlock] = []
             var waiting: [(id: String, text: String, shown: Bool)] = []
             for (index, item) in items.enumerated() {
+                var inputs = Inputs(item)
                 switch item.kind {
                 case .user(let text):
-                    if outcome.stopLines.contains(index) { blocks.append(ChatBlock(id: "stopped:" + item.id, content: .quiet(.stopped))) }
-                    blocks.append(ChatBlock(id: item.id, content: .prompt(text: text)))
+                    inputs.mark = outcome.stopLines.contains(index)
+                    blocks += builder.cached(inputs) {
+                        (inputs.mark ? [ChatBlock(id: "stopped:" + item.id, content: .quiet(.stopped))] : [])
+                            + [ChatBlock(id: item.id, content: .prompt(text: text))]
+                    }
                 case .text(let text):
-                    blocks.append(ChatBlock(id: item.id, content: .message(markdown: text, streaming: false)))
-                case .thinking(let text):
-                    let thought = ChatThought(text: text, folded: !expanded.contains(item.id), seconds: nil, thinking: false)
-                    blocks.append(ChatBlock(id: item.id, content: .thought(thought)))
+                    blocks += builder.cached(inputs) { [ChatBlock(id: item.id, content: .message(markdown: text, streaming: false))] }
+                case .thinking(let text, let seconds):
+                    inputs.expanded = expanded.contains(item.id)
+                    blocks += builder.cached(inputs) {
+                        [ChatBlock(id: item.id, content: .thought(ChatThought(text: text, folded: !inputs.expanded, seconds: seconds,
+                                                                             thinking: false)))]
+                    }
                 case .tool(let call):
-                    let callID = call.id ?? item.id
                     let result = call.id.flatMap { results[$0] }
                     let exit = call.id.flatMap { outcome.exits[$0] }
                     let status: ACPSession.ToolCall.Status
@@ -135,47 +198,38 @@ extension LiveChat {
                         let ended: ACPSession.ToolCall.Status? = status.isOpen ? nil : (status == .completed ? .completed : .stopped)
                         children = self.blocks(kids, top: false, closing: ended)
                     }
-                    let tool = ChatTool(callID: callID, title: title(call), kind: toolKind(call.name), status: status,
-                                        output: result?.output ?? "", expanded: expanded.contains(item.id), children: children)
-                    blocks.append(ChatBlock(id: item.id, content: .tool(tool)))
-                    if status == .rejected {
-                        blocks.append(ChatBlock(id: item.id + "#rejected", content: .quiet(.rejected)))
-                        continue
-                    }
-                    for (number, diff) in changes(call, answered: call.id.flatMap { answered[$0] }).enumerated() {
-                        let change = ChatChange(toolID: callID, path: diff.path, added: diff.added, removed: diff.removed,
-                                                created: created(diff, tool: call.name))
-                        blocks.append(ChatBlock(id: item.id + "#change#\(number)", content: .change(change)))
-                    }
-                    if let plan = call.plan, !plan.isEmpty {
-                        let entries: [ACPSession.PlanEntry] = plan.map { step in
-                            let status: ACPSession.PlanEntry.Status
-                            switch step.status {
-                            case .pending: status = .pending
-                            case .active: status = .inProgress
-                            case .done: status = .completed
-                            }
-                            return ACPSession.PlanEntry(content: step.text, status: status)
-                        }
-                        blocks.append(ChatBlock(id: item.id + "#plan", content: .plan(entries)))
-                    }
+                    inputs.expanded = expanded.contains(item.id)
+                    inputs.status = status
+                    inputs.output = result?.output
+                    inputs.answered = call.id.flatMap { answered[$0] }
+                    inputs.children = children
+                    blocks += builder.cached(inputs) { LiveChat.toolBlocks(item, call, inputs) }
                 case .result, .change, .ended, .launched:
                     break
                 case .taskEnded(let end):
                     if let ended = summaries[index] {
                         let id = "background:" + item.id
-                        let text = Background.summary(ended, ends: background.ends, calls: calls, children: tree.children)
-                        blocks.append(ChatBlock(id: id, content: .quiet(ChatQuiet(.backgroundSummary, text, expanded: expanded.contains(id)))))
+                        inputs.text = Background.summary(ended, ends: background.ends, calls: calls, children: tree.children)
+                        inputs.expanded = expanded.contains(id)
+                        blocks += builder.cached(inputs) {
+                            [ChatBlock(id: id, content: .quiet(ChatQuiet(.backgroundSummary, inputs.text ?? "", expanded: inputs.expanded)))]
+                        }
                     } else if background.consumed[index] == nil, !end.summary.isEmpty {
                         // A notice of a task this chat did not see start: as the terminal shows it.
-                        blocks.append(ChatBlock(id: item.id, content: .quiet(ChatQuiet(.notification, end.summary, expanded: expanded.contains(item.id)))))
+                        inputs.expanded = expanded.contains(item.id)
+                        blocks += builder.cached(inputs) {
+                            [ChatBlock(id: item.id, content: .quiet(ChatQuiet(.notification, end.summary, expanded: inputs.expanded)))]
+                        }
                     }
                 case .interrupted:
-                    if outcome.stopLines.contains(index) { blocks.append(ChatBlock(id: item.id, content: .quiet(.stopped))) }
+                    if outcome.stopLines.contains(index) {
+                        blocks += builder.cached(inputs) { [ChatBlock(id: item.id, content: .quiet(.stopped))] }
+                    }
                 case .compacted:
-                    blocks.append(ChatBlock(id: item.id, content: .quiet(ChatQuiet.compacted)))
+                    blocks += builder.cached(inputs) { [ChatBlock(id: item.id, content: .quiet(ChatQuiet.compacted))] }
                 case .quiet(let quiet):
-                    blocks.append(ChatBlock(id: item.id, content: .quiet(quiet.expanded(expanded.contains(item.id)))))
+                    inputs.expanded = expanded.contains(item.id)
+                    blocks += builder.cached(inputs) { [ChatBlock(id: item.id, content: .quiet(quiet.expanded(inputs.expanded)))] }
                 case .turnEnd(let durationMs):
                     // A stopped turn already ended in its Stopped line.
                     guard !outcome.quietEnds.contains(index) else { break }
@@ -183,9 +237,10 @@ extension LiveChat {
                     if index == lastTurnEnd, running > 0 {
                         words += " \u{00B7} \(running) background " + (running == 1 ? "task" : "tasks") + " running"
                     }
-                    blocks.append(ChatBlock(id: item.id, content: .turnEnded(words: words, usage: nil, reason: .endTurn)))
+                    inputs.text = words
+                    blocks += builder.cached(inputs) { [ChatBlock(id: item.id, content: .turnEnded(words: words, usage: nil, reason: .endTurn))] }
                 case .error(let text):
-                    blocks.append(ChatBlock(id: item.id, content: .note(text: text, tone: .error)))
+                    blocks += builder.cached(inputs) { [ChatBlock(id: item.id, content: .note(text: text, tone: .error))] }
                 case .queued(let text, let shown):
                     waiting.append((item.id, text, shown))
                 case .unqueued(let text):
@@ -197,7 +252,8 @@ extension LiveChat {
                     waiting.removeAll()
                 case .hidden:
                     if let count = hidden[index] {
-                        blocks.append(ChatBlock(id: "hidden:" + item.id, content: .marker(ChatMarker(.hidden(count)))))
+                        inputs.count = count
+                        blocks += builder.cached(inputs) { [ChatBlock(id: "hidden:" + item.id, content: .marker(ChatMarker(.hidden(count))))] }
                     }
                 }
             }
@@ -211,6 +267,37 @@ extension LiveChat {
             }
             return blocks
         }
+    }
+
+    /// A tool call's row, then its rejected row, or its change rows and its plan.
+    static func toolBlocks(_ item: Item, _ call: ToolCall, _ inputs: Inputs) -> [ChatBlock] {
+        let callID = call.id ?? item.id
+        let status = inputs.status ?? .inProgress
+        let tool = ChatTool(callID: callID, title: title(call), kind: toolKind(call.name), status: status,
+                            output: inputs.output ?? "", expanded: inputs.expanded, children: inputs.children)
+        var blocks: [ChatBlock] = [ChatBlock(id: item.id, content: .tool(tool))]
+        if status == .rejected {
+            blocks.append(ChatBlock(id: item.id + "#rejected", content: .quiet(.rejected)))
+            return blocks
+        }
+        for (number, diff) in changes(call, answered: inputs.answered).enumerated() {
+            let change = ChatChange(toolID: callID, path: diff.path, added: diff.added, removed: diff.removed,
+                                    created: created(diff, tool: call.name))
+            blocks.append(ChatBlock(id: item.id + "#change#\(number)", content: .change(change)))
+        }
+        if let plan = call.plan, !plan.isEmpty {
+            let entries: [ACPSession.PlanEntry] = plan.map { step in
+                let status: ACPSession.PlanEntry.Status
+                switch step.status {
+                case .pending: status = .pending
+                case .active: status = .inProgress
+                case .done: status = .completed
+                }
+                return ACPSession.PlanEntry(content: step.text, status: status)
+            }
+            blocks.append(ChatBlock(id: item.id + "#plan", content: .plan(entries)))
+        }
+        return blocks
     }
 
     /// The calls left running in the background, and how their notices ended them (plan 050 R13).
