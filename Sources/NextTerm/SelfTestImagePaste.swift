@@ -110,5 +110,94 @@ extension SelfTest {
         check(logged && nothing && name == "shot.png",
               "image paste: a tab logged in to another machine by hand gets no image, and a copied file's name rather than its path",
               "logged \(logged), nothing \(nothing), file \(read(elsewhere).debugDescription)")
+        await composerImageChecks(tab, dir: dir, board: board, png: png, bin: bin)
+    }
+
+    /// The composer's images (plan 050 R37, AE7): a pasted image is a chip, and nothing reaches the agent until Return;
+    /// then its ⌃V, the text and Return, in that order, and the clipboard is given back. A file dropped from Finder and
+    /// a browser's picture (TIFF) both become chips. On a server tab whose copy fails nothing is sent, the text and the
+    /// chip stay, and a note says why.
+    static func composerImageChecks(_ tab: TerminalTab, dir: URL, board: NSPasteboard, png: Data, bin: URL) async {
+        guard let holder = tab.view.window?.windowController as? TerminalWindowController,
+              let group = holder.groups.first(where: { $0.contains(tab) }) else { return check(false, "composer images: the tab's window") }
+        let pane = group.paneView(tab)
+        func read(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
+        // A stand-in claude that writes each byte it reads, in hex, until Return.
+        let claude = bin.appendingPathComponent("claude")
+        try? """
+        #!/bin/sh
+        stty raw -echo; : > "$OUT.ready"
+        while :; do b=$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \\n'); printf '%s ' "$b" >> "$OUT"; [ "$b" = 0d ] && break; done
+        stty sane
+        """.write(to: claude, atomically: true, encoding: .utf8)
+        chmod(claude.path, 0o755)
+        let key = dir.appendingPathComponent("composer-key")
+        tab.view.send(txt: "PATH=\(bin.path):$PATH OUT=\(key.path) claude\r")
+        let running: Bool = await wait(6) { tab.status.running && tab.localAgent == .claude }
+        let raw: Bool = await wait(6) { FileManager.default.fileExists(atPath: key.path + ".ready") }
+        pane.setPromptBox(shown: true)
+        guard let box = pane.promptBox else { return check(false, "composer images: the prompt box shows") }
+        board.clearContents()
+        board.setData(png, forType: .png)
+        box.textView.paste(nil)
+        let chipped: Bool = await wait(4) { box.attachments.count == 1 && box.attachments.allSatisfy(\.isReady) }
+        // What the user copies meanwhile is theirs again once the image went.
+        board.clearContents()
+        board.setString("kept", forType: .string)
+        await pause(0.6)
+        let quiet: Bool = read(key).isEmpty
+        check(running && raw && chipped && quiet, "composer images: a pasted image is a chip, and no ⌃V reaches the agent before Return",
+              "agent \(running), raw \(raw), chips \(box.attachments.count), read \(read(key).debugDescription)")
+        box.text = "hi"
+        box.submit()
+        let arrived: Bool = await wait(5) { read(key).contains("0d") }
+        check(arrived && read(key) == "16 68 69 0d ", "composer images: Return sends the image's ⌃V, then the text, then Return",
+              read(key).debugDescription)
+        await pause(0.8)
+        check(box.attachments.isEmpty && box.text.isEmpty && board.string(forType: .string) == "kept",
+              "composer images: the chip and the text go once sent, and the clipboard is given back",
+              "chips \(box.attachments.count), text \(box.text.debugDescription), board \(board.string(forType: .string).debugDescription)")
+        _ = await wait(4) { !tab.status.running }
+
+        // A drop: a PNG file from Finder, and a browser's picture as TIFF data.
+        pane.setPromptBox(shown: true)
+        let dropped = dir.appendingPathComponent("dropped.png")
+        try? png.write(to: dropped)
+        let drop = NSPasteboard(name: NSPasteboard.Name("nt-selftest-drop-\(getpid())"))
+        defer { drop.releaseGlobally() }
+        drop.clearContents()
+        drop.writeObjects([dropped as NSURL])
+        let tookFile: Bool = box.takeDrop(from: drop)
+        drop.clearContents()
+        drop.setData(NSImage(data: png)?.tiffRepresentation ?? Data(), forType: .tiff)
+        let tookPicture: Bool = box.takeDrop(from: drop)
+        let both: Bool = await wait(4) { box.attachments.count == 2 && box.attachments.allSatisfy(\.isReady) }
+        check(tookFile && tookPicture && both && box.attachments.first?.name == "dropped.png" && box.text.isEmpty,
+              "composer images: a PNG file and a browser's picture dropped on the composer both become chips",
+              "file \(tookFile), picture \(tookPicture), chips \(box.attachments.map(\.name)), text \(box.text.debugDescription)")
+        for attachment in box.attachments { box.removeAttachment(attachment.id) }
+
+        // A server tab whose copy fails: nothing sent, the text and the chip stay, a note says why.
+        let out = dir.appendingPathComponent("composer-server")
+        tab.view.send(txt: "cat > \(out.path)\r")
+        _ = await wait(3) { tab.status.running }
+        TerminalTab.composerWayForTest = .copyToServer
+        defer { TerminalTab.composerWayForTest = nil }
+        board.clearContents()
+        board.setData(png, forType: .png)
+        box.textView.paste(nil)
+        _ = await wait(4) { box.attachments.count == 1 && box.attachments.allSatisfy(\.isReady) }
+        box.text = "keep me"
+        box.submit()
+        let noted: Bool = await wait(4) { box.note != nil }
+        await pause(0.5)
+        tab.view.send(txt: "\u{04}")
+        _ = await wait(4) { !tab.status.running }
+        check(noted && box.note?.contains("Nothing was sent") == true && box.text == "keep me" && box.attachments.count == 1 && read(out).isEmpty,
+              "composer images: a server tab's failed copy sends nothing, keeps the text and the chip, and says why",
+              "note \(box.note.debugDescription), text \(box.text.debugDescription), chips \(box.attachments.count), sent \(read(out).debugDescription)")
+        for attachment in box.attachments { box.removeAttachment(attachment.id) }
+        box.text = ""
+        pane.setPromptBox(shown: false)
     }
 }

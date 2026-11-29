@@ -97,5 +97,45 @@ struct ImagePasteTests {
         ImagePaste.removeOld(in: link, now: Date().addingTimeInterval(ImagePaste.kept * 10))
         #expect(FileManager.default.fileExists(atPath: elsewhere.path))
     }
-}
 
+    // MARK: the composer's images, sent at Return (plan 050 KTD10)
+
+    @Test func atSendTimeAgentsGetControlVOthersAPathAServerAnUpload() {
+        for agent in ImagePaste.controlVAgents {
+            #expect(ImagePaste.sendWay(remote: false, agent: agent, programs: [agent.rawValue]) == .controlV, "\(agent)")
+            #expect(ImagePaste.sendWay(remote: true, agent: agent, programs: [agent.rawValue]) == .copyToServer, "\(agent)")
+        }
+        #expect(ImagePaste.sendWay(remote: false, agent: .copilot, programs: ["copilot"]) == .path)
+        #expect(ImagePaste.sendWay(remote: false, agent: nil, programs: ["zsh"]) == .path)
+        #expect(ImagePaste.sendWay(remote: true, agent: nil, programs: []) == .copyToServer)
+        #expect(ImagePaste.sendWay(remote: false, agent: nil, programs: ["ssh"]) == .elsewhere)
+    }
+
+    @Test func controlVPerImageThenTheTextThenReturn() {
+        let plan = ImagePaste.sendPlan(images: 3, text: true)
+        #expect(plan.map(\.step) == [.image(0), .image(1), .image(2), .text, .enter])
+        let times: [TimeInterval] = plan.map(\.at)
+        #expect(abs(times[0]) < 0.001 && abs(times[1] - 0.15) < 0.001 && abs(times[2] - 0.30) < 0.001)
+        #expect(abs(times[3] - 0.45) < 0.001 && abs(times[4] - 0.70) < 0.001, "\(times)")
+        // Images alone: no text, Return after the settle.
+        let alone = ImagePaste.sendPlan(images: 1, text: false)
+        #expect(alone.map(\.step) == [.image(0), .enter])
+        #expect(abs(alone[1].at - 0.40) < 0.001)
+        // Text alone, as the composer has always sent it.
+        let text = ImagePaste.sendPlan(images: 0, text: true)
+        #expect(text.map(\.step) == [.text, .enter] && abs(text[1].at - 0.25) < 0.001)
+    }
+
+    @Test func pathsGoBeforeTheText() {
+        #expect(ImagePaste.textWithPaths(["/tmp/a b/pasted.png", "/tmp/c/pasted.jpg"], "what's this") == "'/tmp/a b/pasted.png' /tmp/c/pasted.jpg what's this")
+        #expect(ImagePaste.textWithPaths([], "hi") == "hi")
+    }
+
+    @Test func aJPEGIsKeptWithItsOwnExtension() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("nt-paste-jpeg-\(getpid())-\(UUID().uuidString.prefix(6))")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let file = try ImagePaste.keep(Data([0xFF, 0xD8]), in: base, at: Date(), fileExtension: "jpg")
+        #expect(file.pathExtension == "jpg" && file.lastPathComponent.hasPrefix("pasted-"))
+        #expect((try FileManager.default.attributesOfItem(atPath: file.path))[.posixPermissions] as? Int == 0o600)
+    }
+}

@@ -5,8 +5,9 @@ import NextTermCore
 /// line to eight, then scrolls. Return sends the text as one paste and then Return, so a prompt of many lines arrives
 /// whole; ⇧Return and ⌥Return add a line. Esc in an empty box goes to the terminal (an agent stops on it). ↑ in an empty
 /// box brings back what was sent last. Files dropped on it, or pasted from Finder, go in as their paths, quoted, as a
-/// drop on the terminal types them; on a server they are copied there first. An image pasted alone goes to the program
-/// as a ⌘V in the terminal would. "/" at the start opens a menu of the agent's commands (SlashMenu): ↑ ↓ choose, Tab
+/// drop on the terminal types them; on a server they are copied there first. An image pasted alone, or dropped (a file
+/// from Finder, a picture from a browser), becomes a chip over the text and goes with it on Return (plan 050 R37): the
+/// tab sends it the way its program takes images (TerminalTab.sendComposer). "/" at the start opens a menu of the agent's commands (SlashMenu): ↑ ↓ choose, Tab
 /// completes, Return sends; a command that opens a screen of the agent's own shows the terminal when sent from the chat.
 /// View › Prompt Box shows it for a tab; its key moves the keyboard between it and the terminal.
 final class AgentPromptBox: NSView, NSTextViewDelegate {
@@ -14,6 +15,18 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     private let scroll = NSScrollView()
     private let send = NSButton()
     private var heightConstraint: NSLayoutConstraint?
+    /// The chips, the note and the text, top to bottom; a hidden one takes no room.
+    private let column = NSStackView()
+    private let strip = NSStackView()
+    private let stripScroll = NSScrollView()
+    private let noteLabel = NSTextField(wrappingLabelWithString: "")
+    private var noteHide: DispatchWorkItem?
+    /// The images to send with the text, in the order they came.
+    private(set) var attachments: [ChatAttachment] = []
+    /// Return was pressed while an image was still being prepared: the message goes once all are ready.
+    private var sendWhenReady = false
+    /// A message with images is on its way (kept, copied to a server): Return waits for it.
+    private var sending = false
     private weak var tab: TerminalTab?
     /// What was sent last, for ↑.
     private var last: String?
@@ -56,7 +69,7 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         textView.textColor = Theme.system(.text)
         textView.delegate = self
         textView.owner = self
-        textView.registerForDraggedTypes([.fileURL])
+        textView.registerForDraggedTypes([.fileURL, .png, .tiff])
         slashMenu.onPick = { [weak self] in self?.send($0) }
         textView.setAccessibilityLabel("Prompt")
         textView.setAccessibilityRoleDescription("prompt box")
@@ -67,7 +80,33 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(scroll)
+
+        strip.orientation = .horizontal
+        strip.spacing = 6
+        strip.alignment = .centerY
+        strip.translatesAutoresizingMaskIntoConstraints = false
+        stripScroll.documentView = strip
+        stripScroll.drawsBackground = false
+        stripScroll.hasHorizontalScroller = true
+        stripScroll.hasVerticalScroller = false
+        stripScroll.autohidesScrollers = true
+        stripScroll.borderType = .noBorder
+        stripScroll.isHidden = true
+        stripScroll.translatesAutoresizingMaskIntoConstraints = false
+        stripScroll.setAccessibilityLabel("Images to send")
+        noteLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        noteLabel.textColor = Theme.system(.secondaryLabel)
+        noteLabel.isHidden = true
+        noteLabel.translatesAutoresizingMaskIntoConstraints = false
+        noteLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 6
+        column.detachesHiddenViews = true
+        column.translatesAutoresizingMaskIntoConstraints = false
+        for view in [stripScroll, noteLabel, scroll] as [NSView] { column.addArrangedSubview(view) }
+        addSubview(column)
 
         send.image = NSImage(systemSymbolName: "arrow.up.circle.fill", accessibilityDescription: "Send")?
             .withSymbolConfiguration(.init(pointSize: 18, weight: .regular))
@@ -84,10 +123,17 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         let height = scroll.heightAnchor.constraint(equalToConstant: 18)
         heightConstraint = height
         NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: topAnchor, constant: 9),
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            scroll.trailingAnchor.constraint(equalTo: send.leadingAnchor, constant: -8),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
+            column.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+            column.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            column.trailingAnchor.constraint(equalTo: send.leadingAnchor, constant: -8),
+            column.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
+            scroll.widthAnchor.constraint(equalTo: column.widthAnchor),
+            noteLabel.widthAnchor.constraint(equalTo: column.widthAnchor),
+            stripScroll.widthAnchor.constraint(equalTo: column.widthAnchor),
+            stripScroll.heightAnchor.constraint(equalToConstant: AttachmentChip.height + 4),
+            strip.leadingAnchor.constraint(equalTo: stripScroll.contentView.leadingAnchor),
+            strip.topAnchor.constraint(equalTo: stripScroll.contentView.topAnchor),
+            strip.heightAnchor.constraint(equalToConstant: AttachmentChip.height),
             height,
             send.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             send.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
@@ -119,9 +165,12 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
 
     @objc private func sendClicked() { submit() }
 
-    /// Return: the text as one paste, then Return a moment later (as `send_to_tab` does), and the box empties.
+    /// Return: the text as one paste, then Return a moment later (as `send_to_tab` does), and the box empties. With
+    /// images, it waits until every chip is ready, then the tab sends them and the text as one prompt; a send that
+    /// fails keeps the text and the chips, and says why.
     func submit() {
         let text = textView.string
+        if !attachments.isEmpty { return submitWithImages(text) }
         guard let tab, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, MCPControl.canType(tab) else { return }
         tab.view.onKeyboard?() // the user's own input, as a key in the terminal is
         tab.view.typeText(text)
@@ -133,6 +182,140 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         textView.string = ""
         textChanged()
         onSent?(text, command(in: text))
+    }
+
+    private func submitWithImages(_ text: String) {
+        guard let tab, !sending, MCPControl.canType(tab) else { return }
+        guard attachments.allSatisfy(\.isReady) else {
+            sendWhenReady = true
+            return showNote("Sending once the images are ready\u{2026}")
+        }
+        sendWhenReady = false
+        sending = true
+        let sent: [UUID] = attachments.map(\.id)
+        let images: [ChatImage] = attachments.compactMap(\.image)
+        textChanged()
+        tab.sendComposer(text: text, images: images) { [weak self] note in
+            guard let self else { return }
+            self.sending = false
+            if let note {
+                self.textChanged()
+                return self.showNote(note)
+            }
+            self.hideNote()
+            self.last = text
+            self.attachments.removeAll { sent.contains($0.id) }
+            self.rebuildStrip()
+            // Only what was sent goes: words typed meanwhile stay.
+            if self.textView.string == text { self.textView.string = "" }
+            self.textChanged()
+            self.onSent?(text, self.command(in: text))
+        }
+    }
+
+    // MARK: images
+
+    /// Image data pasted or dropped (a browser's picture): a chip, prepared off the main thread.
+    func attach(data: Data, name: String? = nil) {
+        attach(name: name ?? ChatAttachment.pastedName) { data }
+    }
+
+    /// Image files dropped from Finder: a chip each, read and prepared off the main thread.
+    func attach(files: [String]) {
+        for path in files {
+            attach(name: (path as NSString).lastPathComponent, file: path) { try? Data(contentsOf: URL(fileURLWithPath: path)) }
+        }
+    }
+
+    private func attach(name: String, file: String? = nil, load: @escaping @Sendable () -> Data?) {
+        if let refusal = ChatAttachment.refusalForMore(holding: attachments.count) { return showNote(refusal) }
+        let attachment = ChatAttachment(name: name)
+        attachments.append(attachment)
+        rebuildStrip()
+        textChanged()
+        let id = attachment.id
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let prepared: Result<ChatImage, ChatImagePrep.Refusal> = load().map { ChatImagePrep.prepare($0, name: file ?? name) }
+                ?? .failure(ChatImagePrep.Refusal("\u{201C}\(name)\u{201D} could not be read. It was left out."))
+            DispatchQueue.main.async { self?.prepared(id, prepared) }
+        }
+    }
+
+    private func prepared(_ id: UUID, _ result: Result<ChatImage, ChatImagePrep.Refusal>) {
+        guard let index = attachments.firstIndex(where: { $0.id == id }) else { return } // removed meanwhile
+        switch result {
+        case .failure(let refusal):
+            attachments.remove(at: index)
+            showNote(refusal.note)
+        case .success(let image):
+            attachments[index].state = .ready(image)
+        }
+        rebuildStrip()
+        textChanged()
+        if sendWhenReady, attachments.allSatisfy(\.isReady) {
+            sendWhenReady = false
+            if !attachments.isEmpty || !textView.string.isEmpty { submit() }
+        }
+    }
+
+    /// The chip's ✕.
+    func removeAttachment(_ id: UUID) {
+        attachments.removeAll { $0.id == id }
+        rebuildStrip()
+        textChanged()
+        if sendWhenReady, attachments.allSatisfy(\.isReady) {
+            sendWhenReady = false
+            submit()
+        }
+    }
+
+    private func rebuildStrip() {
+        let kept: [UUID: AttachmentChip] = Dictionary(uniqueKeysWithValues: strip.arrangedSubviews.compactMap { $0 as? AttachmentChip }.map { ($0.id, $0) })
+        for view in strip.arrangedSubviews { strip.removeArrangedSubview(view); view.removeFromSuperview() }
+        for attachment in attachments {
+            let chip = kept[attachment.id] ?? AttachmentChip(attachment.id) { [weak self] in self?.removeAttachment($0) }
+            chip.show(attachment)
+            strip.addArrangedSubview(chip)
+        }
+        stripScroll.isHidden = attachments.isEmpty
+        fitHeight()
+    }
+
+    /// A line over the text for a few seconds: why an image was left out, or a send did not go.
+    func showNote(_ text: String) {
+        noteHide?.cancel()
+        noteLabel.stringValue = text
+        noteLabel.isHidden = false
+        NSAccessibility.post(element: noteLabel, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        let hide = DispatchWorkItem { [weak self] in self?.hideNote() }
+        noteHide = hide
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: hide)
+    }
+
+    private func hideNote() {
+        noteHide?.cancel()
+        noteHide = nil
+        noteLabel.isHidden = true
+    }
+
+    /// The note shown now, for the self-test.
+    var note: String? { noteLabel.isHidden ? nil : noteLabel.stringValue }
+
+    /// What a drop (or the self-test's board) holds, taken in: image files as chips, other files as their paths, a
+    /// browser's picture as a chip. False when it held none of these.
+    func takeDrop(from board: NSPasteboard) -> Bool {
+        let paths: [String] = ((board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []).map(\.path)
+        if !paths.isEmpty {
+            let images: [String] = paths.filter(ChatAttachment.isImageFile)
+            let others: [String] = paths.filter { !ChatAttachment.isImageFile($0) }
+            attach(files: images)
+            if !others.isEmpty { _ = insert(files: others) }
+            return true
+        }
+        guard let data = NextTermView.clipboardImage(board) else { return false }
+        attach(data: data)
+        return true
     }
 
     // MARK: the "/" menu
@@ -222,9 +405,10 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         return true
     }
 
-    /// An image pasted alone: to the program, as ⌘V in the terminal hands it on.
-    fileprivate func pasteImage() {
-        tab?.view.onImagePaste?()
+    /// An image pasted alone: a chip, sent with the text (⌃V moves from paste time to send time, plan 050).
+    fileprivate func pasteImage(_ board: NSPasteboard) {
+        guard let data = NextTermView.clipboardImage(board) else { return }
+        attach(data: data)
     }
 
     // MARK: size
@@ -234,7 +418,7 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     private func textChanged() {
         fitHeight()
         updateMenu()
-        let ready = !textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let ready = (!textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty) && !sending
         send.isEnabled = ready
         send.contentTintColor = ready ? Theme.system(.accent) : Theme.system(.tertiaryLabel)
         textView.needsDisplay = true
@@ -346,29 +530,33 @@ final class PromptTextView: NSTextView {
         ((board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []).map(\.path)
     }
 
+    /// Files, or a picture (a browser's drag gives TIFF or PNG data): the box takes them itself.
+    private func takes(_ board: NSPasteboard) -> Bool {
+        !files(board).isEmpty || board.availableType(from: [.png, .tiff]) != nil
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        files(sender.draggingPasteboard).isEmpty ? super.draggingEntered(sender) : .copy
+        takes(sender.draggingPasteboard) ? .copy : super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        files(sender.draggingPasteboard).isEmpty ? super.draggingUpdated(sender) : .copy
+        takes(sender.draggingPasteboard) ? .copy : super.draggingUpdated(sender)
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let paths = files(sender.draggingPasteboard)
-        guard !paths.isEmpty else { return super.performDragOperation(sender) }
+        guard takes(sender.draggingPasteboard) else { return super.performDragOperation(sender) }
         window?.makeFirstResponder(self)
-        return owner?.insert(files: paths) ?? false
+        return owner?.takeDrop(from: sender.draggingPasteboard) ?? false
     }
 
-    /// ⌘V: Finder's files as paths, an image alone to the program, text as text.
+    /// ⌘V: Finder's files as paths, an image alone as a chip, text as text.
     override func paste(_ sender: Any?) {
-        let board = NSPasteboard.general
+        let board: NSPasteboard = NextTermView.pasteboard
         let paths = files(board)
         let text = board.string(forType: .string)
         switch PasteContent.choose(files: paths, text: text, image: board.availableType(from: [.png, .tiff]) != nil) {
         case .files: _ = owner?.insert(files: paths)
-        case .image: owner?.pasteImage()
+        case .image: owner?.pasteImage(board)
         case .text: pasteAsPlainText(sender)
         case .nothing: return
         }
@@ -381,6 +569,111 @@ final class PromptTextView: NSTextView {
         let origin = textContainerOrigin
         text.draw(with: NSRect(x: origin.x, y: origin.y, width: bounds.width - origin.x, height: bounds.height),
                   options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
+}
+
+/// One image in the composer's strip: its thumbnail (a spinner until it is ready), name, size and a remove button.
+final class AttachmentChip: NSView {
+    static let height: CGFloat = 32
+    let id: UUID
+    private let thumbnail = NSImageView()
+    private let spinner = NSProgressIndicator()
+    private let name = NSTextField(labelWithString: "")
+    private let size = NSTextField(labelWithString: "")
+    private let remove = NSButton()
+    private let onRemove: (UUID) -> Void
+    private var shownReady = false
+
+    init(_ id: UUID, onRemove: @escaping (UUID) -> Void) {
+        self.id = id
+        self.onRemove = onRemove
+        super.init(frame: NSRect(x: 0, y: 0, width: 160, height: Self.height))
+        wantsLayer = true
+        layer?.cornerRadius = 7
+        thumbnail.imageScaling = .scaleProportionallyUpOrDown
+        thumbnail.wantsLayer = true
+        thumbnail.layer?.cornerRadius = 4
+        thumbnail.layer?.masksToBounds = true
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        name.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+        name.textColor = Theme.system(.text)
+        name.lineBreakMode = .byTruncatingMiddle
+        size.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize - 1, weight: .regular)
+        size.textColor = Theme.system(.secondaryLabel)
+        remove.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Remove")
+        remove.isBordered = false
+        remove.imagePosition = .imageOnly
+        remove.contentTintColor = Theme.system(.secondaryLabel)
+        remove.target = self
+        remove.action = #selector(removeClicked)
+        remove.refusesFirstResponder = true
+        for view in [thumbnail, spinner, name, size, remove] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: Self.height),
+            thumbnail.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            thumbnail.centerYAnchor.constraint(equalTo: centerYAnchor),
+            thumbnail.widthAnchor.constraint(equalToConstant: 24),
+            thumbnail.heightAnchor.constraint(equalToConstant: 24),
+            spinner.centerXAnchor.constraint(equalTo: thumbnail.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: thumbnail.centerYAnchor),
+            name.leadingAnchor.constraint(equalTo: thumbnail.trailingAnchor, constant: 6),
+            name.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            name.widthAnchor.constraint(lessThanOrEqualToConstant: 140),
+            size.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+            size.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            remove.leadingAnchor.constraint(greaterThanOrEqualTo: name.trailingAnchor, constant: 4),
+            remove.leadingAnchor.constraint(greaterThanOrEqualTo: size.trailingAnchor, constant: 4),
+            remove.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            remove.centerYAnchor.constraint(equalTo: centerYAnchor),
+            remove.widthAnchor.constraint(equalToConstant: 16),
+            remove.heightAnchor.constraint(equalToConstant: 16),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Whether the chip shows a ready image (its thumbnail), for the self-test.
+    var isReady: Bool { shownReady }
+
+    func show(_ attachment: ChatAttachment) {
+        name.stringValue = attachment.name
+        remove.setAccessibilityLabel("Remove \(attachment.name)")
+        remove.toolTip = "Remove"
+        if let image = attachment.image {
+            if !shownReady { thumbnail.image = NSImage(data: image.data) }
+            shownReady = true
+            spinner.stopAnimation(nil)
+            let bytes = ByteCountFormatter.string(fromByteCount: Int64(image.data.count), countStyle: .file)
+            size.stringValue = bytes
+            toolTip = "\(attachment.name) · \(image.width)×\(image.height) · \(bytes)"
+            setAccessibilityLabel("Image \(attachment.name), \(bytes)")
+        } else {
+            shownReady = false
+            thumbnail.image = nil
+            spinner.startAnimation(nil)
+            size.stringValue = "Preparing\u{2026}"
+            toolTip = attachment.name
+            setAccessibilityLabel("Image \(attachment.name), preparing")
+        }
+        needsDisplay = true
+    }
+
+    @objc private func removeClicked() { onRemove(id) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
+        Theme.system(.label).withAlphaComponent(0.05).setFill()
+        path.fill()
+        Theme.system(.separator).setStroke()
+        path.lineWidth = 1
+        path.stroke()
     }
 }
 

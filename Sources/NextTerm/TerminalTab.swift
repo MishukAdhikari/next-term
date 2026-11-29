@@ -1167,30 +1167,143 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             view.showNote("Nothing pasted: the image is on this Mac, and this tab is logged in elsewhere (ssh).")
         case .path, .copyToServer:
             guard let data = NextTermView.clipboardImage(NextTermView.pasteboard) else { return }
-            let toServer: Bool = remote != nil
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                ImagePaste.removeOld(in: ImagePaste.parent, now: Date())
+            DispatchQueue.global(qos: .userInitiated).async {
                 let kept: Result<URL, Error> = Result {
                     guard let png = NextTermView.png(data) else { throw CocoaError(.fileReadCorruptFile) }
-                    return try ImagePaste.keep(png, in: ImagePaste.parent, at: Date())
+                    return try Self.keepImage(png, fileExtension: "png")
                 }
-                DispatchQueue.main.async {
-                    let gone: () -> Void = { if case .success(let file) = kept { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) } }
-                    guard let self else { return gone() }
-                    switch kept {
-                    case .failure(let error):
-                        self.view.showNote("Next Term could not keep the pasted image: \(error.localizedDescription)")
-                    case .success(let file):
-                        guard !self.exited, self.view.acceptsInput else { return gone() }
-                        if toServer {
-                            // The copy here goes once it is on the server, sent or not.
-                            RemoteDrop.drop([file], into: self) { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-                        } else {
-                            self.view.typePaths([file.path])
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else {
+                        if case .success(let file) = kept { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+                        return
+                    }
+                    self.sendKept(kept)
+                }
+            }
+        }
+    }
+
+    /// Prepares an image to hand on: kept 0600 in a new private folder of its own for a day (older ones go first). Off
+    /// the main thread.
+    static func keepImage(_ data: Data, fileExtension: String) throws -> URL {
+        ImagePaste.removeOld(in: ImagePaste.parent, now: Date())
+        return try ImagePaste.keep(data, in: ImagePaste.parent, at: Date(), fileExtension: fileExtension)
+    }
+
+    /// Sends a kept image as ⌘V hands it on: its path typed here, or on a server a copy there and its path there.
+    private func sendKept(_ kept: Result<URL, Error>) {
+        let gone: () -> Void = { if case .success(let file) = kept { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) } }
+        switch kept {
+        case .failure(let error):
+            view.showNote("Next Term could not keep the pasted image: \(error.localizedDescription)")
+        case .success(let file):
+            guard !exited, view.acceptsInput else { return gone() }
+            if remote != nil {
+                // The copy here goes once it is on the server, sent or not.
+                RemoteDrop.drop([file], into: self) { gone() }
+            } else {
+                view.typePaths([file.path])
+            }
+        }
+    }
+
+    /// The self-test's way for the composer's images, in place of the tab's (a server tab without a server).
+    static var composerWayForTest: ImagePaste?
+
+    /// The composer's message with images (plan 050 R37, KTD10), sent the way the program here takes images: an agent
+    /// that reads the clipboard gets one ⌃V per image, the clipboard set to each just before and given back after, then
+    /// the text and Return; anything else on this Mac the images' paths (kept 0600) before the text; a tab on a server
+    /// a copy there first, and nothing at all when the copy fails. `done` gets nil once sent, or the note saying why
+    /// nothing was, on the main thread.
+    func sendComposer(text: String, images: [ChatImage], done: @escaping (String?) -> Void) {
+        let way: ImagePaste = Self.composerWayForTest ?? ImagePaste.sendWay(remote: remote != nil, agent: localAgent, programs: programsInFront)
+        let hasText: Bool = !text.isEmpty
+        switch way {
+        case .elsewhere:
+            done("Nothing was sent: the images are on this Mac, and this tab is logged in elsewhere (ssh).")
+        case .controlV:
+            view.onKeyboard?()
+            let board: NSPasteboard = NextTermView.pasteboard
+            let saved: [NSPasteboardItem] = Self.copyItems(board)
+            // Agents read a PNG off the clipboard: an image made JPEG to fit the limit goes as PNG here.
+            let pngs: [Data] = images.map { $0.format == .png ? $0.data : (NextTermView.png($0.data) ?? $0.data) }
+            for (step, at) in ImagePaste.sendPlan(images: images.count, text: hasText) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + at) { [weak self] in
+                    guard let self, MCPControl.canType(self) else { return }
+                    switch step {
+                    case .image(let index):
+                        board.clearContents()
+                        board.setData(pngs[index], forType: .png)
+                        self.view.pressControlV()
+                    case .text:
+                        self.view.typeText(text)
+                    case .enter:
+                        self.view.send(txt: "\r")
+                    }
+                }
+            }
+            // The clipboard as it was, once the agent has read the last image.
+            let last: TimeInterval = (ImagePaste.sendPlan(images: images.count, text: hasText).last?.at ?? 0) + 0.5
+            DispatchQueue.main.asyncAfter(deadline: .now() + last) {
+                board.clearContents()
+                if !saved.isEmpty { board.writeObjects(saved) }
+            }
+            done(nil)
+        case .path, .copyToServer:
+            DispatchQueue.global(qos: .userInitiated).async {
+                var files: [URL] = []
+                var failure: Error?
+                for image in images {
+                    do { files.append(try Self.keepImage(image.data, fileExtension: image.format.fileExtension)) } catch {
+                        failure = error
+                        break
+                    }
+                }
+                DispatchQueue.main.async { [weak self] in
+                    let gone: () -> Void = { for file in files { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) } }
+                    if let failure {
+                        gone()
+                        return done("Next Term could not keep the images: \(failure.localizedDescription). Nothing was sent.")
+                    }
+                    guard let self, !self.exited, self.view.acceptsInput, MCPControl.canType(self) else {
+                        gone()
+                        return done("This tab no longer takes input. Nothing was sent.")
+                    }
+                    if way == .path { return self.typeMessage(ImagePaste.textWithPaths(files.map(\.path), text), done: done) }
+                    RemoteDrop.upload(files, into: self) { [weak self] result in
+                        gone() // the copies here, sent or not
+                        switch result {
+                        case .failure(let error):
+                            done(error.text.replacingOccurrences(of: "Nothing was pasted.", with: "Nothing was sent."))
+                        case .success(let copied):
+                            guard let self, !self.exited, self.view.acceptsInput, MCPControl.canType(self) else {
+                                return done("This tab no longer takes input. Nothing was sent.")
+                            }
+                            self.typeMessage(copied.pasted + text, done: done)
                         }
                     }
                 }
             }
+        }
+    }
+
+    /// The composer's text as one paste, then Return a moment later.
+    private func typeMessage(_ message: String, done: (String?) -> Void) {
+        view.onKeyboard?()
+        view.typeText(message)
+        DispatchQueue.main.asyncAfter(deadline: .now() + ImagePaste.settle) { [weak self] in
+            guard let self, MCPControl.canType(self) else { return }
+            self.view.send(txt: "\r")
+        }
+        done(nil)
+    }
+
+    /// A copy of what `board` holds, every type of every item, to put back after the composer's ⌃V.
+    private static func copyItems(_ board: NSPasteboard) -> [NSPasteboardItem] {
+        (board.pasteboardItems ?? []).map { item in
+            let copy = NSPasteboardItem()
+            for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
+            return copy
         }
     }
 

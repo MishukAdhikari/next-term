@@ -46,6 +46,47 @@ public enum ImagePaste: Equatable, Sendable {
     /// The agents that read an image from the clipboard on ⌃V, as each documents it. Copilot CLI's ⌃V pastes raw data
     /// (copilot-cli #4013), so it gets a path, as every other program does.
     public static let controlVAgents: Set<AgentKind> = [.claude, .codex, .commandCode, .gemini, .qwen, .opencode, .cursor]
+    /// The composer's way for a message with images, chosen when Return is pressed (plan 050 KTD10): the same as a
+    /// paste's, so an agent that reads the clipboard gets its ⌃V then, not when the image was pasted into the composer.
+    public static func sendWay(remote: Bool, agent: AgentKind?, programs: [String]) -> ImagePaste {
+        way(remote: remote, agent: agent, programs: programs)
+    }
+
+    /// The gap between one image's ⌃V and the next (or the text), so the agent has read the clipboard before it changes.
+    public static let controlVGap: TimeInterval = 0.15
+    /// The wait between the text and Return, as a prompt sent from the composer has always had.
+    public static let settle: TimeInterval = 0.25
+
+    /// One step of sending a composer message by ⌃V, and when it happens, in seconds from Return.
+    public enum SendStep: Equatable, Sendable {
+        /// The clipboard set to image `index`, then ⌃V.
+        case image(Int)
+        /// The text, as one paste.
+        case text
+        /// Return.
+        case enter
+    }
+
+    /// The steps for `images` images and the text (none when `text` is false): each image's ⌃V `controlVGap` apart,
+    /// then the text, then Return `settle` after it.
+    public static func sendPlan(images: Int, text: Bool) -> [(step: SendStep, at: TimeInterval)] {
+        var steps: [(step: SendStep, at: TimeInterval)] = []
+        var at: TimeInterval = 0
+        for index in 0..<max(0, images) {
+            steps.append((.image(index), at))
+            at += controlVGap
+        }
+        if text { steps.append((.text, at)) }
+        steps.append((.enter, at + settle))
+        return steps
+    }
+
+    /// A message for a program that takes images by path: each path quoted, then the text.
+    public static func textWithPaths(_ paths: [String], _ text: String) -> String {
+        guard !paths.isEmpty else { return text }
+        return paths.map(ShellQuote.quote).joined(separator: " ") + " " + text
+    }
+
     /// Programs that log in to another machine: a path on this Mac means nothing there.
     public static let remoteLogins: Set<String> = ["ssh", "mosh", "mosh-client", "autossh", "et"]
 
@@ -71,14 +112,15 @@ public enum ImagePaste: Equatable, Sendable {
     /// How long a kept image stays: the next paste or launch after this removes it.
     public static let kept: TimeInterval = 24 * 60 * 60
 
-    /// `png` written as `pasted-<time>.png` in a new private folder in `parent`: the file made 0600, never over a file or
+    /// `png` written as `pasted-<time>.png` (or the extension given, for a JPEG) in a new private folder in `parent`: the file made 0600, never over a file or
     /// through a link already at its name. `parent` itself must be a folder only this user can enter, not a link to
     /// one elsewhere. A write that fails leaves nothing behind.
-    public static func keep(_ png: Data, in parent: URL, at date: Date) throws -> URL {
+    public static func keep(_ png: Data, in parent: URL, at date: Date, fileExtension: String = "png") throws -> URL {
         let folder = try PrivateFolder.make(in: parent, prefix: prefix)
         do {
             guard PrivateFolder.isPrivate(parent.path) else { throw PrivateFolder.NotPrivate(path: parent.path) }
-            let file = folder.url.appendingPathComponent(RemoteUpload.imageName(at: date))
+            let name: String = RemoteUpload.imageName(at: date)
+            let file = folder.url.appendingPathComponent(fileExtension == "png" ? name : (name as NSString).deletingPathExtension + "." + fileExtension)
             let descriptor: Int32 = open(file.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
