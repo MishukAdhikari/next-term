@@ -114,7 +114,7 @@ public struct ClaudeStream: Sendable {
 
     /// The line types Claude Code writes today that aren't shown: known, so they aren't counted as drift.
     static let knownQuiet: Set<String> = [
-        "keep_alive", "tool_progress", "auth_status", "streamlined_text", "streamlined_tool_use_summary",
+        "keep_alive", "auth_status", "streamlined_text", "streamlined_tool_use_summary",
     ]
 
     /// The start of the note that ends a session whose stream isn't what Next Term reads (plan 035 U7, as R9's for Codex).
@@ -180,6 +180,8 @@ public struct ClaudeStream: Sendable {
             return user(value)
         case "result":
             return result(value)
+        case "tool_progress":
+            return toolProgress(value)
         case "control_request":
             return controlRequest(value)
         case "control_response":
@@ -193,6 +195,14 @@ public struct ClaudeStream: Sendable {
         default:
             return Self.knownQuiet.contains(type) ? .ignore : .unknownLine(type)
         }
+    }
+
+    /// A `tool_progress` line: how long a running call has run (plan 050 R25), for the working row's time. A call kept
+    /// out of the transcript (the plan, a question) has no row to time.
+    private func toolProgress(_ value: ACPWire.Value) -> Event {
+        guard let id = value["tool_use_id"]?.string, !hidden.contains(id),
+              case .number(let seconds)? = value["elapsed_time_seconds"], seconds >= 0 else { return .ignore }
+        return .updates([ACPSession.progressUpdate(callID: id, seconds: seconds)])
     }
 
     /// A system line the terminal shows as a quiet row (plan 050 R12): a compaction, a notice. Nil for the rest.

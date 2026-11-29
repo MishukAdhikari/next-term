@@ -11,8 +11,9 @@ extension SelfTest {
     static let acpAgentStandIn = #"""
     #!/usr/bin/python3
     # A stand-in ACP agent for testing nxtrm agent: answers initialize, session/new, and a prompt with a message,
-    # a tool call, a plan, an edit (for a prompt containing "patch") and (for one containing "rm") a permission request.
-    import json, sys
+    # a tool call, a plan, an edit (for a prompt containing "patch"), a slow command printing a line every 200 ms (for
+    # one containing "compile slowly") and (for one containing "rm") a permission request.
+    import json, sys, time
     def send(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
     def upd(u): send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":u}})
     pending = None
@@ -39,6 +40,15 @@ extension SelfTest {
                 upd({"sessionUpdate":"tool_call","toolCallId":call,"title":"Run rm -rf build","kind":"execute","status":"pending"})
                 send({"jsonrpc":"2.0","id":"perm1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":call},"options":[{"optionId":"ok","name":"Allow once","kind":"allow_once"},{"optionId":"always","name":"Always allow","kind":"allow_always"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}})
                 continue
+            if "compile slowly" in text:
+                # A long command whose output streams as it runs (ACP's in-progress content, the whole list each time).
+                upd({"sessionUpdate":"tool_call","toolCallId":"t4","title":"Run make all","kind":"execute","status":"in_progress"})
+                out = ""
+                for i in range(15):
+                    time.sleep(0.2)
+                    out += "Compiling part %d\n" % (i + 1)
+                    upd({"sessionUpdate":"tool_call_update","toolCallId":"t4","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":out}}]})
+                upd({"sessionUpdate":"tool_call_update","toolCallId":"t4","status":"completed"})
             if "patch" in text:
                 # An edit whose result sends its output alone: the change row must stay.
                 upd({"sessionUpdate":"tool_call","toolCallId":"t3","title":"Edit app.py","kind":"edit","status":"in_progress","content":[{"type":"diff","path":"app.py","oldText":"a\nb\nc","newText":"a\nB\nc"}]})

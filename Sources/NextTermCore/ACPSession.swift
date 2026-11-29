@@ -52,6 +52,9 @@ public struct ACPSession: Sendable {
         public var changes: [FileChange]
         /// The call (a Task) whose subagent made this one, when the driver says (plan 050 R13).
         public var parent: String? = nil
+        /// How long it has run, in seconds, as the agent last said while it ran (Claude Code's tool_progress, plan 050
+        /// R25): the working row's time. Nil when the agent never says.
+        public var elapsed: Double? = nil
     }
 
     public struct PlanEntry: Equatable, Sendable {
@@ -119,6 +122,25 @@ public struct ACPSession: Sendable {
 
     /// The field of a `tool_call` update Next Term's own drivers name a subagent's Task in (`parentUpdate`): not ACP's.
     public static let parentKey = "nexttermParentToolCallId"
+
+    /// The `sessionUpdate` a driver says how long a running call has run with (`progressUpdate`): not ACP's.
+    public static let progressKind = "nextterm_tool_progress"
+
+    /// A running call's time as `session/update` params: Claude Code's tool_progress.
+    public static func progressUpdate(callID: String, seconds: Double) -> ACPWire.Value {
+        .object(["update": .object(["sessionUpdate": .string(progressKind), "toolCallId": .string(callID),
+                                    "seconds": .number(seconds)])])
+    }
+
+    /// The `sessionUpdate` a driver sends a running call's new output with (`outputDelta`): not ACP's, whose
+    /// tool_call_update sends the whole content each time. It is added to what the call showed.
+    public static let outputDeltaKind = "nextterm_output_delta"
+
+    /// Output a running call printed, as `session/update` params: Codex's item/commandExecution/outputDelta.
+    public static func outputDelta(callID: String, text: String) -> ACPWire.Value {
+        .object(["update": .object(["sessionUpdate": .string(outputDeltaKind), "toolCallId": .string(callID),
+                                    "delta": .string(text)])])
+    }
 
     public private(set) var items: [Item] = []
     public private(set) var tools: [String: ToolCall] = [:]
@@ -236,6 +258,21 @@ public struct ACPSession: Sendable {
                                  status: entry["status"]?.string.flatMap(PlanEntry.Status.init(rawValue:)) ?? .pending)
             }
             if !items[turnStart...].contains(.plan) { items.append(.plan) }
+        case Self.progressKind:
+            // Only while it runs: a late report never reopens a call that ended.
+            guard let id = update["toolCallId"]?.string, tools[id]?.status.isOpen == true,
+                  case .number(let seconds)? = update["seconds"], seconds >= 0 else { return }
+            tools[id]?.elapsed = seconds
+        case Self.outputDeltaKind:
+            // Added in order while the call runs; its end sends the whole output, which replaces this.
+            // In place, so a long build's thousands of lines are not copied once a line; past the memory guard (and
+            // a slack, so it is not cut again on every line) its middle goes, as a record's would.
+            guard let id = update["toolCallId"]?.string, tools[id]?.status.isOpen == true,
+                  let text = update["delta"]?.string, !text.isEmpty else { return }
+            tools[id]?.output.append(text)
+            if let output = tools[id]?.output, output.utf8.count > AgentRecordDecoder.outputKeptBytes + 64 * 1024 {
+                tools[id]?.output = AgentRecordDecoder.kept(output)
+            }
         case "available_commands_update":
             commands = (update["availableCommands"]?.array ?? []).compactMap { $0["name"]?.string }
         case Self.quietKind:

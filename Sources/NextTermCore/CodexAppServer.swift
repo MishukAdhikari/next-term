@@ -83,7 +83,7 @@ public struct CodexAppServer: Sendable {
         "thread/settings/updated", "thread/compacted", "thread/closed", "thread/archived", "thread/unarchived",
         "thread/goal/updated", "thread/goal/cleared", "thread/queue/changed", "thread/environment/connected",
         "thread/environment/disconnected", "turn/diff/updated", "turn/moderationMetadata",
-        "item/commandExecution/outputDelta", "item/commandExecution/terminalInteraction",
+        "item/commandExecution/terminalInteraction",
         "item/fileChange/outputDelta", "item/fileChange/patchUpdated", "item/mcpToolCall/progress",
         "item/reasoning/summaryPartAdded", "item/plan/delta", "item/autoApprovalReview/started",
         "item/autoApprovalReview/completed", "hook/started", "hook/completed", "mcpServer/startupStatus/updated",
@@ -322,6 +322,11 @@ public struct CodexAppServer: Sendable {
             return delta(params, kind: "agent_message_chunk")
         case "item/reasoning/textDelta", "item/reasoning/summaryTextDelta":
             return delta(params, kind: "agent_thought_chunk")
+        case "item/commandExecution/outputDelta":
+            // A running command's output, in order (plan 050 R25): the working row's last lines. Its item's end sends
+            // the whole output, which replaces it.
+            guard let item = params["itemId"]?.string, let text = params["delta"]?.string, !text.isEmpty else { return .ignore }
+            return .updates([ACPSession.outputDelta(callID: item, text: text)])
         case "item/started":
             return item(params["item"], completed: false)
         case "item/completed":

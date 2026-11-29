@@ -112,6 +112,26 @@ extension SelfTest {
               "agent chat: the agent's mode change shows as one quiet row",
               quietRows.map(\.text).joined(separator: ", "))
 
+        // A long command (plan 050 R25): the working row names it with its time, and its last lines show under it as
+        // they stream, the latest within a second; the time goes on.
+        chat.composer.textView.string = "compile slowly"
+        chat.composer.submit()
+        let named = await wait(6) { chat.workingWords?.hasPrefix("Command \u{00B7} make all") == true }
+        let firstWords = chat.workingWords ?? ""
+        let firstTail = chat.workingTailLines
+        await pause(1.3)
+        let laterWords = chat.workingWords ?? ""
+        let laterTail = chat.workingTailLines
+        func part(_ lines: [String]) -> Int { lines.last.flatMap { Int($0.replacingOccurrences(of: "Compiling part ", with: "")) } ?? 0 }
+        func time(_ words: String) -> Int { Int(words.components(separatedBy: " \u{00B7} ").last?.replacingOccurrences(of: " s", with: "") ?? "") ?? -1 }
+        check(named && laterTail.count <= ChatProgress.tailLines && part(laterTail) >= part(firstTail) + 4 && time(laterWords) > time(firstWords),
+              "agent chat: a long command's row names it with its time, and its latest output lines show as they stream",
+              "\(firstWords) \(firstTail) then \(laterWords) \(laterTail); last block "
+              + (chat.shownBlocks.last.map { "\($0.content)" }.map { String($0.prefix(160)) } ?? "none"))
+        await screenshot(window, suffix: "agent-chat-progress")
+        let finished = await wait(8) { says("You said: compile slowly") && chat.workingWords == nil }
+        check(finished, "agent chat: the working row goes when the turn ends", chat.workingWords ?? "gone")
+
         // A permission: the card from the session's own request; a choice answers the session's menu.
         chat.composer.textView.string = "please rm it"
         chat.composer.submit()

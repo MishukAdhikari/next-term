@@ -19,6 +19,9 @@ final class ChatViewState {
     var follows = true
     /// The question the card last said to VoiceOver: the same one, shown again, is not said again.
     var announcedQuestion: String?
+    /// The call the working row times and when the chat first saw it run, for an agent that says neither when it
+    /// started nor how long it has run: kept with the tab, so a switch to the terminal and back doesn't start it again.
+    var running: (callID: String, since: Date)?
 
     /// Each tab's state, by tab id: made when the tab's chat first shows, dropped when the tab closes.
     private static var states: [UUID: ChatViewState] = [:]

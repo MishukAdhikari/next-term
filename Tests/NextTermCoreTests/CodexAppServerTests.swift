@@ -595,4 +595,30 @@ import Testing
         #expect(session.tools["iv_1"]?.title == "View /project/shot.png" && session.tools["iv_1"]?.kind == "read")
         #expect(session.tools["ag_1"]?.title == "Agent spawn: Find the config" && session.tools["ag_1"]?.status == .inProgress)
     }
+
+    // MARK: Live progress (plan 050 R25)
+
+    @Test func outputDeltasAppendInOrderToTheRunningCommand() {
+        var codex = started()
+        let start = #"{"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"commandExecution","id":"cmd_5","command":"make all","cwd":"/project","commandActions":[],"status":"inProgress"}}}"#
+        func delta(_ text: String) -> String {
+            #"{"method":"item/commandExecution/outputDelta","params":{"threadId":"thr_1","turnId":"turn_1","itemId":"cmd_5","delta":"\#(text)"}}"#
+        }
+        let (running, events) = session(&codex, [start, delta("one\\n"), delta("two\\n"), delta("three\\n")])
+        #expect(running.tools["cmd_5"]?.output == "one\ntwo\nthree\n")
+        #expect(running.tools["cmd_5"]?.status == .inProgress)
+        #expect(events[1] != .ignore, "a delta is an update, no longer a quiet notification")
+
+        // The end's whole output replaces what streamed; with none, what streamed stays.
+        var whole = started()
+        let done = #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"commandExecution","id":"cmd_5","command":"make all","cwd":"/project","commandActions":[],"status":"completed","exitCode":0,"aggregatedOutput":"one\ntwo\nthree\nall done"}}}"#
+        #expect(session(&whole, [start, delta("one\\n"), done]).0.tools["cmd_5"]?.output == "one\ntwo\nthree\nall done")
+        var bare = started()
+        let doneBare = #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"commandExecution","id":"cmd_5","command":"make all","cwd":"/project","commandActions":[],"status":"completed","exitCode":0}}}"#
+        let kept = session(&bare, [start, delta("one\\n"), doneBare, delta("late\\n")]).0
+        #expect(kept.tools["cmd_5"]?.output == "one\n", "a delta after the end changes nothing")
+        // A delta for a call never started is not a row.
+        var stray = started()
+        #expect(session(&stray, [delta("x")]).0.tools.isEmpty)
+    }
 }

@@ -51,6 +51,10 @@ public enum LiveChat {
         public var plan: [PlanStep]?
         /// Asked to run on in the background (run_in_background).
         public var background: Bool
+        /// When the agent made the call, from its record's timestamp: the working row counts its time from it (plan 050
+        /// R25), so a chat opened while a build runs says how long it has run. Not part of what the call is: two reads
+        /// of the same call are equal with or without it.
+        public var started: Date? = nil
 
         public init(id: String?, name: String, summary: String, diff: Diff? = nil, diffs: [Diff] = [], plan: [PlanStep]? = nil,
                     background: Bool = false) {
@@ -64,6 +68,11 @@ public enum LiveChat {
 
         /// The first file's change.
         public var diff: Diff? { diffs.first }
+
+        public static func == (lhs: ToolCall, rhs: ToolCall) -> Bool {
+            lhs.id == rhs.id && lhs.name == rhs.name && lhs.summary == rhs.summary && lhs.diffs == rhs.diffs
+                && lhs.plan == rhs.plan && lhs.background == rhs.background
+        }
     }
 
     /// How a call ended when its answer alone does not say: the user said no, the user stopped it while it ran, or
@@ -365,7 +374,10 @@ public enum LiveChat {
             return format == .claude && !prompt.images.isEmpty ? .user("[Image]") : nil
         case .text(let text): return .text(text)
         case .thought(let text): return .thinking(text)
-        case .toolCall(let call): return .tool(toolCall(call))
+        case .toolCall(let call):
+            var shown = toolCall(call)
+            shown.started = record.time.flatMap(AgentSessions.parseDate)
+            return .tool(shown)
         case .toolResult(let result):
             return .result(callID: result.callID, output: result.output, isError: failed(result))
         case .toolExit(let callID, let code): return .ended(callID: callID, .exit(code))

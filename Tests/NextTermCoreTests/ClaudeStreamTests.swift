@@ -453,4 +453,34 @@ import Testing
         #expect(AgentSessionVersion.parse("Usage: claude [options]") == nil)
         #expect(AgentSessionVersion.parse("") == nil)
     }
+
+    // MARK: Live progress (plan 050 R25)
+
+    @Test func toolProgressUpdatesTheRunningToolsElapsedTime() {
+        let use = #"{"type":"assistant","message":{"id":"msg_9","role":"assistant","content":[{"type":"tool_use","id":"toolu_9","name":"Bash","input":{"command":"swift build -c release"}}]},"parent_tool_use_id":null}"#
+        func progress(_ seconds: Double) -> String {
+            #"{"type":"tool_progress","tool_use_id":"toolu_9","tool_name":"Bash","parent_tool_use_id":null,"elapsed_time_seconds":\#(seconds),"uuid":"u","session_id":"s"}"#
+        }
+        let (running, events) = session([use, progress(3.2), progress(134.6)])
+        #expect(running.tools["toolu_9"]?.elapsed == 134.6)
+        #expect(running.tools["toolu_9"]?.status == .inProgress)
+        guard case .updates(let updates) = events[1] else { Issue.record("no update"); return }
+        #expect(updates.first?["update"]?["sessionUpdate"]?.string == ACPSession.progressKind)
+
+        // Once the call ended, a late report changes nothing; a line with no call or time is not shown.
+        let result = #"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_9","type":"tool_result","content":"ok","is_error":false}]},"parent_tool_use_id":null}"#
+        let ended = session([use, progress(3), result, progress(9)]).0
+        #expect(ended.tools["toolu_9"]?.elapsed == 3)
+        #expect(ended.tools["toolu_9"]?.status == .completed)
+        var stream = ClaudeStream()
+        #expect(decode(&stream, #"{"type":"tool_progress","tool_name":"Bash"}"#) == .ignore)
+    }
+
+    @Test func aHiddenCallsProgressIsNotShown() {
+        let todo = #"{"type":"assistant","message":{"id":"msg_8","role":"assistant","content":[{"type":"tool_use","id":"toolu_8","name":"TodoWrite","input":{"todos":[]}}]},"parent_tool_use_id":null}"#
+        let progress = #"{"type":"tool_progress","tool_use_id":"toolu_8","tool_name":"TodoWrite","parent_tool_use_id":null,"elapsed_time_seconds":2}"#
+        let (session, events) = session([todo, progress])
+        #expect(events[1] == .ignore)
+        #expect(session.tools["toolu_8"] == nil)
+    }
 }

@@ -78,6 +78,8 @@ public struct ChatTool: Equatable, Sendable {
     /// The call the open card asks about (plan 050 R16): its row reads "Waiting for you" until the answer arrives. Set
     /// only by the chat view, from the card (ChatDecision.markWaiting).
     public var waiting = false
+    /// When the agent made the call, when its file says (a live chat's): the working row's time counts from it.
+    public var started: Date? = nil
 
     public init(callID: String, title: String, kind: String, status: ACPSession.ToolCall.Status, output: String, expanded: Bool,
                 children: [ChatBlock] = []) {
@@ -92,7 +94,10 @@ public struct ChatTool: Equatable, Sendable {
 
     /// The same row with these children.
     public func with(children: [ChatBlock]) -> ChatTool {
-        ChatTool(callID: callID, title: title, kind: kind, status: status, output: output, expanded: expanded, children: children)
+        var tool = ChatTool(callID: callID, title: title, kind: kind, status: status, output: output, expanded: expanded, children: children)
+        tool.waiting = waiting
+        tool.started = started
+        return tool
     }
 
     /// The title the row shows: the kind when the agent sent no title.

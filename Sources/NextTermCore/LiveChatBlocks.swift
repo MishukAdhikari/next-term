@@ -273,8 +273,9 @@ extension LiveChat {
     static func toolBlocks(_ item: Item, _ call: ToolCall, _ inputs: Inputs) -> [ChatBlock] {
         let callID = call.id ?? item.id
         let status = inputs.status ?? .inProgress
-        let tool = ChatTool(callID: callID, title: title(call), kind: toolKind(call.name), status: status,
+        var tool = ChatTool(callID: callID, title: title(call), kind: toolKind(call.name), status: status,
                             output: inputs.output ?? "", expanded: inputs.expanded, children: inputs.children)
+        tool.started = call.started
         var blocks: [ChatBlock] = [ChatBlock(id: item.id, content: .tool(tool))]
         if status == .rejected {
             blocks.append(ChatBlock(id: item.id + "#rejected", content: .quiet(.rejected)))

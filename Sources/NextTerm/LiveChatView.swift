@@ -46,8 +46,24 @@ final class LiveChatView: NSView {
     let card = ChatDecisionCard()
     let planRow = NSTextField(labelWithString: "")
     let composer: AgentPromptBox
-    /// "Working…" with the newest tool, while the agent works.
+    /// "Working…" while the agent works, or the call it runs with its time: "Bash · swift build · 2 min 14 s" (plan 050
+    /// R25).
     private let working = NSTextField(labelWithString: "")
+    /// The running call's last lines of output, where the agent streams them (a session's), under the working row.
+    private let workingTail = NSTextField(labelWithString: "")
+    /// The working row and its tail, one row under the conversation.
+    private lazy var workingRow: NSStackView = {
+        let row = NSStackView(views: [working, workingTail])
+        row.orientation = .vertical
+        row.alignment = .leading
+        row.spacing = 2
+        row.detachesHiddenViews = true
+        row.isHidden = true
+        return row
+    }()
+    /// What the working row shows now, set only when it changes.
+    private var shownProgress: ChatProgress?
+    private var shownWorking: String?
     /// "The terminal shows something the chat can't" with Open Terminal, when the screen asks what the card can't map.
     private let elsewhere = NSTextField(labelWithString: "")
     private let elsewhereButton = NSButton(title: "Open Terminal", target: nil, action: nil)
@@ -119,7 +135,12 @@ final class LiveChatView: NSView {
         working.font = .systemFont(ofSize: CGFloat(Self.sizes.secondary))
         working.textColor = Theme.textDim
         working.lineBreakMode = .byTruncatingTail
-        working.isHidden = true
+        workingTail.font = .monospacedSystemFont(ofSize: CGFloat(Self.sizes.secondary), weight: .regular)
+        workingTail.textColor = Theme.textDim
+        workingTail.usesSingleLineMode = false
+        workingTail.maximumNumberOfLines = ChatProgress.tailLines
+        workingTail.isHidden = true
+        workingTail.setAccessibilityLabel("Latest output")
         elsewhere.font = .systemFont(ofSize: CGFloat(Self.sizes.secondary))
         elsewhere.textColor = Theme.textDim
         elsewhere.lineBreakMode = .byTruncatingTail
@@ -128,7 +149,7 @@ final class LiveChatView: NSView {
         elsewhereButton.target = self
         elsewhereButton.action = #selector(showTerminal)
         // The labels give way to the column; they never widen it.
-        for label in [working, elsewhere] {
+        for label in [working, workingTail, elsewhere] {
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
         let elsewhereRow = NSStackView(views: [elsewhere, elsewhereButton])
@@ -150,7 +171,7 @@ final class LiveChatView: NSView {
         usageMenu.addItem(withTitle: "Set Token Budget\u{2026}", action: #selector(setBudget), keyEquivalent: "").target = self
         usageMenu.addItem(withTitle: "Clear Token Budget", action: #selector(clearBudget), keyEquivalent: "").target = self
         usageLine.menu = usageMenu
-        let rows = NSStackView(views: [planRow, working, elsewhereRow, card, composer, usageLine, budgetBar])
+        let rows = NSStackView(views: [planRow, workingRow, elsewhereRow, card, composer, usageLine, budgetBar])
         rows.orientation = .vertical
         rows.alignment = .leading
         rows.spacing = Self.rowGap
@@ -177,7 +198,9 @@ final class LiveChatView: NSView {
             rows.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.margin),
             fill,
             budgetBar.heightAnchor.constraint(equalToConstant: BudgetBar.height),
-        ] + [planRow, working, elsewhereRow, card, composer, usageLine, budgetBar].map { $0.widthAnchor.constraint(equalTo: rows.widthAnchor) })
+            working.widthAnchor.constraint(lessThanOrEqualTo: workingRow.widthAnchor),
+            workingTail.widthAnchor.constraint(lessThanOrEqualTo: workingRow.widthAnchor),
+        ] + [planRow, workingRow, elsewhereRow, card, composer, usageLine, budgetBar].map { $0.widthAnchor.constraint(equalTo: rows.widthAnchor) })
         self.elsewhereRow = elsewhereRow
 
         transcript.onLink = { [weak self] link in self?.follow(link) }
@@ -501,20 +524,8 @@ final class LiveChatView: NSView {
         // A card opened or closed since the transcript was drawn: drawn again, its waiting row marked (this runs again).
         if currentWaits() != shownWaits { return refresh() }
         refreshUsage()
-        let blocks = transcript.blocks
         let agent = agentName
-        if isWorking {
-            let tool: String? = blocks.last.flatMap { block -> String? in
-                if case .tool(let tool) = block.content, tool.status == .inProgress { return tool.shownTitle }
-                return nil
-            }
-            // Set only when it changes: this runs twice a second, and a label set again lays the view out again.
-            let words = "\(agent) is working\u{2026}" + (tool.map { "  \u{00B7}  " + $0 } ?? "")
-            if working.stringValue != words { working.stringValue = words }
-            if working.isHidden { working.isHidden = false }
-        } else if !working.isHidden {
-            working.isHidden = true
-        }
+        refreshWorking(agent: agent)
         let asked = decision()
         let draft = !composer.textView.string.isEmpty
         if let question = asked.question {
@@ -547,6 +558,79 @@ final class LiveChatView: NSView {
             if elsewhereRow?.isHidden == false { elsewhereRow?.isHidden = true }
             state.announcedQuestion = nil
             focusedQuestion = nil
+        }
+    }
+
+    /// The call running now: the newest row's, a group's last member or a subagent's call among them, while it runs.
+    private func runningTool() -> ChatTool? {
+        ChatTool.tools(in: Array(transcript.blocks.suffix(1))).last { $0.status == .inProgress }
+    }
+
+    /// The working row (plan 050 R25): "Claude Code is working…", or the call it runs, what on and for how long, with
+    /// its last lines of output under it where the agent streams them. It ticks with the state's look, twice a second
+    /// while the chat can be seen and not at all while it can't; a label is set only when its words change, so the
+    /// row lays out once a second while a call runs.
+    private func refreshWorking(agent: String) {
+        guard isWorking else {
+            if !workingRow.isHidden { workingRow.isHidden = true }
+            state.running = nil
+            return
+        }
+        guard let tool = runningTool() else {
+            state.running = nil
+            setProgress(nil, words: "\(agent) is working\u{2026}")
+            return
+        }
+        let now = Date()
+        if state.running?.callID != tool.callID { state.running = (tool.callID, now) }
+        var reported: Double?
+        if case .session(let feed) = source { reported = feed.session.tools[tool.callID]?.elapsed }
+        let seconds = ChatProgress.seconds(started: tool.started, reported: reported, firstSeen: state.running?.since, now: now)
+        let progress = ChatProgress.of(tool, seconds: seconds)
+        setProgress(progress, words: progress.words)
+    }
+
+    private func setProgress(_ progress: ChatProgress?, words: String) {
+        if workingRow.isHidden { workingRow.isHidden = false }
+        guard progress != shownProgress || words != shownWorking else { return }
+        shownProgress = progress
+        shownWorking = words
+        let size = CGFloat(Self.sizes.secondary)
+        let dim: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size), .foregroundColor: Theme.textDim]
+        let line = NSMutableAttributedString()
+        if let progress {
+            // The command in mono, the digits tabular, so the time doesn't jiggle as it ticks.
+            line.append(NSAttributedString(string: progress.name, attributes: dim))
+            if !progress.subject.isEmpty {
+                line.append(NSAttributedString(string: "  \u{00B7}  ", attributes: dim))
+                line.append(NSAttributedString(string: progress.subject, attributes: [
+                    .font: NSFont.monospacedSystemFont(ofSize: size, weight: .regular), .foregroundColor: Theme.textDim,
+                ]))
+            }
+            if let seconds = progress.seconds {
+                line.append(NSAttributedString(string: "  \u{00B7}  ", attributes: dim))
+                line.append(NSAttributedString(string: ChatProgress.duration(seconds), attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular), .foregroundColor: Theme.textDim,
+                ]))
+            }
+        } else {
+            line.append(NSAttributedString(string: words, attributes: dim))
+        }
+        let truncates = NSMutableParagraphStyle()
+        truncates.lineBreakMode = .byTruncatingTail
+        line.addAttribute(.paragraphStyle, value: truncates, range: NSRange(location: 0, length: line.length))
+        working.attributedStringValue = line
+        working.setAccessibilityValue(words)
+        let tail = progress?.tail ?? []
+        if tail.isEmpty {
+            if !workingTail.isHidden { workingTail.isHidden = true }
+        } else {
+            // Each line its own paragraph, cut at the column's edge rather than wrapped: the row stays three lines.
+            workingTail.attributedStringValue = NSAttributedString(string: tail.joined(separator: "\n"), attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: size, weight: .regular), .foregroundColor: Theme.textDim,
+                .paragraphStyle: truncates,
+            ])
+            if workingTail.isHidden { workingTail.isHidden = false }
         }
     }
 
@@ -645,5 +729,13 @@ final class LiveChatView: NSView {
     var shownBlocks: [ChatBlock] { transcript.blocks }
     var showsCard: Bool { !card.isHidden }
     /// The rows under the conversation that show (working, the note, the card).
-    var showsStateRows: Bool { !working.isHidden || elsewhereRow?.isHidden == false || !card.isHidden }
+    var showsStateRows: Bool { !workingRow.isHidden || elsewhereRow?.isHidden == false || !card.isHidden }
+
+    #if DEBUG
+    /// For the self-test: the working row's words and its tail, while it shows.
+    var workingWords: String? { workingRow.isHidden ? nil : shownWorking }
+    var workingTailLines: [String] {
+        workingRow.isHidden || workingTail.isHidden ? [] : workingTail.stringValue.components(separatedBy: "\n")
+    }
+    #endif
 }

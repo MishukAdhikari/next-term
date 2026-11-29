@@ -189,8 +189,11 @@ public enum ChatPresentation {
         guard tool.kind != "execute" else { return tool }
         let title = shorten(tool.title, folder: folder, home: home)
         guard title != tool.title else { return tool }
-        return ChatTool(callID: tool.callID, title: title, kind: tool.kind, status: tool.status, output: tool.output,
-                        expanded: tool.expanded, children: tool.children)
+        var shown = ChatTool(callID: tool.callID, title: title, kind: tool.kind, status: tool.status, output: tool.output,
+                             expanded: tool.expanded, children: tool.children)
+        shown.waiting = tool.waiting
+        shown.started = tool.started
+        return shown
     }
 
     static func relative(_ change: ChatChange, folder: String?, home: String?) -> ChatChange {
