@@ -194,8 +194,9 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         sending = true
         let sent: [UUID] = attachments.map(\.id)
         let images: [ChatImage] = attachments.compactMap(\.image)
+        let names: [String] = attachments.filter(\.isReady).map(\.name)
         textChanged()
-        tab.sendComposer(text: text, images: images) { [weak self] note in
+        tab.sendComposer(text: text, images: images, names: names) { [weak self] note in
             guard let self else { return }
             self.sending = false
             if let note {

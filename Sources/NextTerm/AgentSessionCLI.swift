@@ -115,8 +115,8 @@ protocol AgentSessionDriver: AnyObject {
     func started()
     /// One line of the agent's stdout, its newline gone.
     func received(line: Data)
-    /// A prompt typed and sent.
-    func send(_ text: String)
+    /// A prompt typed and sent, with the images the composer attached to it (plan 050 U23), the marker gone.
+    func send(_ text: String, images: [SessionImage])
     /// ⌃C or Esc: the turn stops, an open request answered cancel or deny.
     func cancelTurn()
     /// Option `index` of the open menu is picked (an Allow always already approved on the Mac).
@@ -131,6 +131,8 @@ final class AgentSessionRunner {
     let agent: ACPAgent
     let program: String
     var firstPrompt: String?
+    /// The images held with `firstPrompt`: sent with it once the agent is ready.
+    var firstImages: [SessionImage] = []
     /// The session to go on with (`--resume`, plan 035 U7): Claude Code's session id, Codex's thread id.
     var resumeID: String?
     /// `nxtrm agent`'s arguments without `--resume`: a Claude Code session whose resume can't go on starts again with them.
@@ -266,15 +268,33 @@ final class AgentSessionRunner {
         try? toAgent.fileHandleForWriting.write(contentsOf: data)
     }
 
-    private func send(_ text: String) {
+    private func send(_ typed: String) {
+        // The composer's images come in a folder its marker line names (plan 050 KTD10): read here, the line never sent.
+        let (words, folders) = SessionAttachments.split(typed)
+        let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        let images: [SessionImage] = Array(folders.flatMap { SessionAttachments.read(folder: $0) }.prefix(ChatAttachment.maxImages))
+        if !folders.isEmpty, images.isEmpty {
+            session.note(text.isEmpty ? "The images couldn\u{2019}t be read, so nothing was sent." : "The images couldn\u{2019}t be read; the text was sent alone.")
+            if text.isEmpty { return draw() }
+        }
         // Typed before the agent is ready (the chat's composer shows from the first report, plan 047): held, and sent as
         // the first prompt is, the moment it is. Never dropped.
         guard driver.isReady else {
-            firstPrompt = firstPrompt.map { $0 + "\n\n" + text } ?? text
+            firstPrompt = firstPrompt.map { text.isEmpty ? $0 : $0 + "\n\n" + text } ?? text
+            firstImages += images
             session.note("Sent once \(agent.name) is ready.")
             return draw()
         }
-        driver.send(text)
+        driver.send(text, images: images)
+    }
+
+    /// The prompt held until the agent was ready, with its images, taken once.
+    func takeFirstPrompt() -> (text: String, images: [SessionImage])? {
+        guard let first = firstPrompt else { return nil }
+        let images = Array(firstImages.prefix(ChatAttachment.maxImages))
+        firstPrompt = nil
+        firstImages = []
+        return (first, images)
     }
 
     private func cancelTurn() {
@@ -544,7 +564,7 @@ final class AgentSessionRunner {
             let fitted = waitingLine.count > width ? String(waitingLine.prefix(max(width - 1, 1))) + "\u{2026}" : waitingLine
             out += ACPTranscript.Line(fitted, .dim).ansi
         } else {
-            out += ACPTranscript.inputLine(session, typed: typed, width: width).ansi
+            out += ACPTranscript.inputLine(session, typed: SessionAttachments.split(typed).text, width: width).ansi
         }
         liveCount = lines.count + 1
         write(out)
@@ -695,6 +715,8 @@ final class ACPDriver: AgentSessionDriver {
     private var nextID = 1
     private var waiting: [Int: (ACPWire.Value?, String?) -> Void] = [:]
     private var sessionID: String?
+    /// What the agent's prompts take besides text, as its initialize said: images go as image blocks only when it does.
+    private(set) var capabilities = ACPWire.PromptCapabilities()
 
     init(runner: AgentSessionRunner) {
         self.runner = runner
@@ -720,6 +742,7 @@ final class ACPDriver: AgentSessionDriver {
             guard result["protocolVersion"]?.int == ACPWire.protocolVersion else {
                 return self.runner.fatal("\(self.agent.name) speaks ACP version \(result["protocolVersion"]?.int.map(String.init) ?? "?"); Next Term speaks version 1.")
             }
+            self.capabilities = ACPWire.PromptCapabilities(initializeResult: result)
             self.newSession()
         }
     }
@@ -739,10 +762,7 @@ final class ACPDriver: AgentSessionDriver {
             self.runner.session.note("\(self.agent.name) is ready.")
             self.runner.report()
             self.runner.draw()
-            if let first = self.runner.firstPrompt {
-                self.runner.firstPrompt = nil
-                self.send(first)
-            }
+            if let first = self.runner.takeFirstPrompt() { self.send(first.text, images: first.images) }
         }
     }
 
@@ -795,12 +815,16 @@ final class ACPDriver: AgentSessionDriver {
         runner.sendToAgent(ACPWire.result(id: id, result))
     }
 
-    func send(_ text: String) {
+    func send(_ text: String, images: [SessionImage]) {
         guard let sessionID, !runner.session.working else { return }
-        runner.session.prompted(text)
+        runner.session.prompted(SessionAttachments.promptWords(text, names: images.map(\.name)))
         runner.report()
         runner.draw()
-        ask("session/prompt", ACPWire.promptParams(session: sessionID, text: text)) { [weak self] result, error in
+        // An agent that takes no image input gets the images' paths in the text instead.
+        let params: ACPWire.Value = capabilities.image
+            ? ACPWire.promptParams(session: sessionID, text: text, images: images)
+            : ACPWire.promptParams(session: sessionID, text: SessionAttachments.textWithPaths(text, images))
+        ask("session/prompt", params) { [weak self] result, error in
             guard let self else { return }
             if let error { self.runner.session.turnFailed(error) } else { self.runner.session.turnEnded(result?["stopReason"]?.string) }
             self.runner.draw()

@@ -158,11 +158,13 @@ public struct CodexAppServer: Sendable {
         return params
     }
 
-    /// `turn/start`: the user's text as one input. A new turn starts, not stopped.
-    public mutating func turnStartRequest(threadID: String, text: String) -> (id: Int, line: Data) {
+    /// `turn/start`: the user's text as one input. A new turn starts, not stopped. Images (plan 050 U23) go first, a
+    /// `localImage` item each with the file's absolute path, which Codex reads itself.
+    public mutating func turnStartRequest(threadID: String, text: String, imagePaths: [String] = []) -> (id: Int, line: Data) {
         interrupting = false
-        let input = ACPWire.Value.object(["type": .string("text"), "text": .string(text)])
-        return request("turn/start", .object(["threadId": .string(threadID), "input": .array([input])]))
+        var input: [ACPWire.Value] = imagePaths.map { .object(["type": .string("localImage"), "path": .string($0)]) }
+        if !text.isEmpty || input.isEmpty { input.append(.object(["type": .string("text"), "text": .string(text)])) }
+        return request("turn/start", .object(["threadId": .string(threadID), "input": .array(input)]))
     }
 
     /// `turn/interrupt`: stops the turn; its `turn/completed` then says interrupted.

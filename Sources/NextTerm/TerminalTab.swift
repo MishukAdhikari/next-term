@@ -464,6 +464,17 @@ final class NextTermView: LocalProcessTerminalView {
         return clean
     }
 
+    /// Types text as `typeText` does, after a line `marker` that keeps its own control characters (an agent session's
+    /// attachment marker, plan 050 U23), all in one paste. Returns the text as typed, the marker line not counted.
+    @discardableResult
+    func typeText(_ text: String, marker: String) -> String {
+        let kept = String(text.unicodeScalars.filter { $0 == "\t" || $0 == "\n" || $0 == "\r" || !ShellQuote.isControl($0) })
+        let lines = kept.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+        let line = String(marker.unicodeScalars.filter { $0 == "\u{1F}" || !ShellQuote.isControl($0) })
+        send(txt: "\u{1b}[200~" + line + "\r" + lines + "\u{1b}[201~")
+        return lines
+    }
+
     /// Types text as a paste that keeps its line breaks (a prompt for an agent): other control
     /// characters are dropped, so the text cannot end the paste early or press keys. Returns the text as typed.
     @discardableResult
@@ -1215,7 +1226,8 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
     /// the text and Return; anything else on this Mac the images' paths (kept 0600) before the text; a tab on a server
     /// a copy there first, and nothing at all when the copy fails. `done` gets nil once sent, or the note saying why
     /// nothing was, on the main thread.
-    func sendComposer(text: String, images: [ChatImage], done: @escaping (String?) -> Void) {
+    func sendComposer(text: String, images: [ChatImage], names: [String] = [], done: @escaping (String?) -> Void) {
+        if runsAgentSession { return sendToSession(text: text, images: images, names: names, done: done) }
         let way: ImagePaste = Self.composerWayForTest ?? ImagePaste.sendWay(remote: remote != nil, agent: localAgent, programs: programsInFront)
         let hasText: Bool = !text.isEmpty
         switch way {
@@ -1282,6 +1294,42 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
                             self.typeMessage(copied.pasted + text, done: done)
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// Whether `nxtrm agent` runs here and has reported: its runner takes the composer's images as the protocol's own.
+    var runsAgentSession: Bool {
+        status.running && status.program == CommandClassifier.agentSessionProgram && AgentSessionSocket.reports[id] != nil
+    }
+
+    /// The composer's message with images for an agent session (plan 050 U23, KTD10): the images written 0600 to a
+    /// private folder of their own, then the text sent after a marker line naming it, which only the session's runner
+    /// reads (it hands the images to the agent as image input and never sends the line).
+    private func sendToSession(text: String, images: [ChatImage], names: [String], done: @escaping (String?) -> Void) {
+        let named: [(name: String, image: ChatImage)] = images.enumerated().map { index, image in
+            (index < names.count ? names[index] : ChatAttachment.pastedName, image)
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            ImagePaste.removeOld(in: ImagePaste.parent, now: Date())
+            let kept: Result<URL, Error> = Result { try SessionAttachments.write(named, in: ImagePaste.parent) }
+            DispatchQueue.main.async { [weak self] in
+                switch kept {
+                case .failure(let error):
+                    done("Next Term could not keep the images: \(error.localizedDescription). Nothing was sent.")
+                case .success(let folder):
+                    guard let self, !self.exited, self.view.acceptsInput, MCPControl.canType(self), self.runsAgentSession else {
+                        try? FileManager.default.removeItem(at: folder)
+                        return done("This tab no longer takes input. Nothing was sent.")
+                    }
+                    self.view.onKeyboard?()
+                    self.view.typeText(text, marker: SessionAttachments.markerLine(folder: folder.path))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + ImagePaste.settle) { [weak self] in
+                        guard let self, MCPControl.canType(self) else { return }
+                        self.view.send(txt: "\r")
+                    }
+                    done(nil)
                 }
             }
         }

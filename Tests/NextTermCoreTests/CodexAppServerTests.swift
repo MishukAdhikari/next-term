@@ -96,6 +96,17 @@ import Testing
         #expect(interrupt["params"] == .object(["threadId": .string("thr_1"), "turnId": .string("turn_1")]))
     }
 
+    @Test func turnStartWithAnImageIsALocalImageThenTheText() {
+        var codex = started()
+        let start = object(codex.turnStartRequest(threadID: "thr_1", text: "look", imagePaths: ["/tmp/next-term-paste/attach-1/01-a.png"]).line)
+        #expect(start["params"]?["input"] == .array([
+            .object(["type": .string("localImage"), "path": .string("/tmp/next-term-paste/attach-1/01-a.png")]),
+            .object(["type": .string("text"), "text": .string("look")]),
+        ]))
+        let alone = object(codex.turnStartRequest(threadID: "thr_1", text: "", imagePaths: ["/a.png"]).line)
+        #expect(alone["params"]?["input"]?.array?.count == 1)
+    }
+
     // MARK: Happy path
 
     @Test func initializeThenThreadStartGiveTheUserAgentAndTheThread() {

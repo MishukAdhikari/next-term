@@ -154,3 +154,134 @@ public enum ChatImagePrep {
         return out as Data
     }
 }
+
+/// An image going to an agent session's agent as the protocol's own image input (plan 050 U23): read from a file the
+/// composer wrote, whose path a Codex `localImage` item or an ACP agent without image input takes.
+public struct SessionImage: Equatable, Sendable {
+    /// The absolute path of the 0600 file.
+    public let path: String
+    /// The name the chat shows ("[Image] name.png").
+    public let name: String
+    /// `image/png` or `image/jpeg`.
+    public let mediaType: String
+    public let data: Data
+
+    public init(path: String, name: String, mediaType: String, data: Data) {
+        self.path = path
+        self.name = name
+        self.mediaType = mediaType
+        self.data = data
+    }
+
+    /// The bytes as base64, as Claude's image blocks and ACP's carry them.
+    public var base64: String { data.base64EncodedString() }
+}
+
+/// The side channel that carries the composer's images to an agent session (plan 050 KTD10): the composer writes them,
+/// 0600, into a private folder of its own under the pasted images' folder, and sends the text after one marker line
+/// naming that folder. Only `nxtrm agent`'s runner reads the marker; it is never sent to the agent. The folder goes
+/// after a day, as pasted images do.
+public enum SessionAttachments {
+    /// The marker line's start: the unit separator, which nothing typed holds, then a word.
+    public static let marker = "\u{1F}nxtrm-attach "
+    /// The folders' name prefix in `ImagePaste.parent`.
+    public static let prefix = "attach-"
+
+    /// The marker line for `folder`.
+    public static func markerLine(folder: String) -> String { marker + folder }
+
+    /// `text` without the marker lines at its start, and the folders they named, in order. Text without a marker is
+    /// given back as it is.
+    public static func split(_ text: String) -> (text: String, folders: [String]) {
+        var rest = Substring(text)
+        var folders: [String] = []
+        while rest.hasPrefix(marker) {
+            let line = rest.dropFirst(marker.count)
+            let end = line.firstIndex { $0 == "\n" || $0 == "\r" || $0 == "\r\n" } ?? line.endIndex
+            let folder = String(line[line.startIndex..<end])
+            if !folder.isEmpty { folders.append(folder) }
+            rest = end == line.endIndex ? line[end...] : line[line.index(after: end)...]
+        }
+        return (folders.isEmpty ? text : String(rest), folders)
+    }
+
+    /// A file's name for the image named `name` (a dropped file's, or "Pasted image"), the `index`th of the message:
+    /// numbered first so the folder lists them in order, nothing but letters, digits, `-`, `_` and `.` kept.
+    public static func fileName(_ name: String, index: Int, format: ChatImage.Format) -> String {
+        let base = ((name as NSString).lastPathComponent as NSString).deletingPathExtension
+        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
+        var kept = String(base.map { allowed.contains($0) ? $0 : "-" }.prefix(60))
+        while kept.hasPrefix(".") || kept.hasPrefix("-") { kept.removeFirst() }
+        if kept.isEmpty { kept = "image" }
+        return String(format: "%02d-", index + 1) + kept + "." + format.fileExtension
+    }
+
+    /// The name the chat shows for a file written by `fileName`: its number gone.
+    public static func shownName(_ fileName: String) -> String {
+        let parts = fileName.split(separator: "-", maxSplits: 1)
+        guard parts.count == 2, parts[0].count == 2, parts[0].allSatisfy(\.isNumber) else { return fileName }
+        return String(parts[1])
+    }
+
+    /// `images` with their names written 0600 into a new private folder in `parent`, made 0700 if not there (off the
+    /// main thread). A write that fails leaves nothing behind.
+    public static func write(_ images: [(name: String, image: ChatImage)], in parent: URL) throws -> URL {
+        let folder = try PrivateFolder.make(in: parent, prefix: prefix)
+        do {
+            guard PrivateFolder.isPrivate(parent.path) else { throw PrivateFolder.NotPrivate(path: parent.path) }
+            for (index, item) in images.enumerated() {
+                let file = folder.url.appendingPathComponent(fileName(item.name, index: index, format: item.image.format))
+                let descriptor: Int32 = open(file.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+                guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+                try handle.write(contentsOf: item.image.data)
+                try handle.close()
+            }
+            return folder.url
+        } catch {
+            folder.remove()
+            throw error
+        }
+    }
+
+    /// The images in `folder`, in order: only a private folder of this user's named `prefix…` in a folder named
+    /// `parentName`, and in it only this user's own PNG and JPEG files, at most `ChatAttachment.maxImages` of them, none
+    /// larger than `ChatAttachment.maxBytes`. Anything else named by a marker gives nothing.
+    public static func read(folder: String, parentName: String = ImagePaste.parentName) -> [SessionImage] {
+        let url = URL(fileURLWithPath: folder).standardizedFileURL
+        guard folder.hasPrefix("/"), url.lastPathComponent.hasPrefix(prefix),
+              url.deletingLastPathComponent().lastPathComponent == parentName, PrivateFolder.isPrivate(url.path) else { return [] }
+        let names: [String] = ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).sorted()
+        var images: [SessionImage] = []
+        for name in names where images.count < ChatAttachment.maxImages {
+            let ext = (name as NSString).pathExtension.lowercased()
+            let type: String
+            switch ext {
+            case "png": type = ChatImage.Format.png.mediaType
+            case "jpg", "jpeg": type = ChatImage.Format.jpeg.mediaType
+            default: continue
+            }
+            let path = url.appendingPathComponent(name).path
+            guard PrivateFolder.isOwnFile(path),
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+                  let size = (attributes[.size] as? NSNumber)?.intValue, size > 0, size <= ChatAttachment.maxBytes,
+                  let data = FileManager.default.contents(atPath: path) else { continue }
+            images.append(SessionImage(path: path, name: shownName(name), mediaType: type, data: data))
+        }
+        return images
+    }
+
+    /// The prompt as the session's chat and journal record it: "[Image] name" a line for each image, then the text.
+    public static func promptWords(_ text: String, names: [String]) -> String {
+        guard !names.isEmpty else { return text }
+        let lines: String = names.map { "[Image] " + $0 }.joined(separator: "\n")
+        return text.isEmpty ? lines : lines + "\n\n" + text
+    }
+
+    /// The text for an agent that takes no image input: the images' paths after it, one a line.
+    public static func textWithPaths(_ text: String, _ images: [SessionImage]) -> String {
+        guard !images.isEmpty else { return text }
+        let paths: String = images.map(\.path).joined(separator: "\n")
+        return text.isEmpty ? paths : text + "\n\n" + paths
+    }
+}

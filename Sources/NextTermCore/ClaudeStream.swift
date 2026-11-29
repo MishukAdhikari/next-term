@@ -435,10 +435,23 @@ public struct ClaudeStream: Sendable {
 
     // MARK: Lines to Claude
 
-    /// A prompt: one user message on Claude's stdin. A new turn starts, not stopped.
-    public mutating func userMessage(_ text: String) -> Data {
+    /// A prompt: one user message on Claude's stdin. A new turn starts, not stopped. With images (plan 050 U23), the
+    /// content is an array: a base64 `image` block for each, then the text block.
+    public mutating func userMessage(_ text: String, images: [SessionImage] = []) -> Data {
         interrupting = false
-        let message = ACPWire.Value.object(["role": .string("user"), "content": .string(text)])
+        let content: ACPWire.Value
+        if images.isEmpty {
+            content = .string(text)
+        } else {
+            var blocks: [ACPWire.Value] = images.map { image in
+                .object(["type": .string("image"), "source": .object([
+                    "type": .string("base64"), "media_type": .string(image.mediaType), "data": .string(image.base64),
+                ])])
+            }
+            if !text.isEmpty { blocks.append(.object(["type": .string("text"), "text": .string(text)])) }
+            content = .array(blocks)
+        }
+        let message = ACPWire.Value.object(["role": .string("user"), "content": content])
         return ACPWire.line(["type": .string("user"), "session_id": .string(""), "message": message, "parent_tool_use_id": .null])
     }
 

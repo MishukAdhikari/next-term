@@ -135,4 +135,64 @@ struct ChatAttachmentTests {
         #expect(chip.isReady && chip.image == image)
         #expect(ChatImage.Format.jpeg.fileExtension == "jpg" && ChatImage.Format.png.mediaType == "image/png")
     }
+
+    // MARK: the agent session's side channel (plan 050 U23)
+
+    @Test func theMarkerIsStrippedAndNamesTheFolder() {
+        let marked = SessionAttachments.markerLine(folder: "/tmp/p/attach-1") + "\r" + "two\nlines"
+        let split = SessionAttachments.split(marked)
+        #expect(split.text == "two\nlines")
+        #expect(split.folders == ["/tmp/p/attach-1"])
+        #expect(SessionAttachments.split(SessionAttachments.markerLine(folder: "/a") + "\n").text == "")
+        #expect(SessionAttachments.split(SessionAttachments.markerLine(folder: "/a")).folders == ["/a"])
+        // A message without the marker is given back unchanged, a marker past the start included.
+        #expect(SessionAttachments.split("hello\r\nthere").text == "hello\r\nthere")
+        #expect(SessionAttachments.split("hello\r\nthere").folders.isEmpty)
+        let late = "see " + SessionAttachments.markerLine(folder: "/a")
+        #expect(SessionAttachments.split(late).text == late && SessionAttachments.split(late).folders.isEmpty)
+    }
+
+    @Test func theRunnerReadsTwoFilesTheComposerWrote() throws {
+        let parent = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nt-test-\(UUID().uuidString.prefix(8))", isDirectory: true)
+            .appendingPathComponent(ImagePaste.parentName, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: parent.deletingLastPathComponent()) }
+        let png = ChatImage(data: Data([0x89, 0x50, 0x4E, 0x47]), format: .png, width: 1, height: 1)
+        let jpeg = ChatImage(data: Data([0xFF, 0xD8, 0xFF]), format: .jpeg, width: 1, height: 1)
+        let folder = try SessionAttachments.write([("screen shot.png", png), (ChatAttachment.pastedName, jpeg)], in: parent)
+        #expect(PrivateFolder.isPrivate(folder.path))
+        let images = SessionAttachments.read(folder: folder.path)
+        #expect(images.map(\.name) == ["screen-shot.png", "Pasted-image.jpg"])
+        #expect(images.map(\.mediaType) == ["image/png", "image/jpeg"])
+        #expect(images.map(\.data) == [png.data, jpeg.data])
+        for image in images {
+            let mode = (try FileManager.default.attributesOfItem(atPath: image.path)[.posixPermissions] as? NSNumber)?.intValue
+            #expect(mode == 0o600)
+        }
+        #expect(SessionAttachments.promptWords("what is this", names: images.map(\.name))
+                == "[Image] screen-shot.png\n[Image] Pasted-image.jpg\n\nwhat is this")
+        #expect(SessionAttachments.promptWords("plain", names: []) == "plain")
+    }
+
+    @Test func aFolderTheComposerDidNotMakeGivesNothing() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("nt-test-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        // Named right but under another parent, or not private: refused.
+        let stray = base.appendingPathComponent("elsewhere/attach-x", isDirectory: true)
+        try FileManager.default.createDirectory(at: stray, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Data([1]).write(to: stray.appendingPathComponent("01-a.png"))
+        #expect(SessionAttachments.read(folder: stray.path).isEmpty)
+        let open = base.appendingPathComponent("\(ImagePaste.parentName)/attach-y", isDirectory: true)
+        try FileManager.default.createDirectory(at: open, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        try Data([1]).write(to: open.appendingPathComponent("01-a.png"))
+        #expect(SessionAttachments.read(folder: open.path).isEmpty)
+        #expect(SessionAttachments.read(folder: "relative/attach-z").isEmpty)
+    }
+
+    @Test func fileNamesAreNumberedAndPlain() {
+        #expect(SessionAttachments.fileName("../../etc/x y.heic", index: 0, format: .png) == "01-x-y.png")
+        #expect(SessionAttachments.fileName("", index: 9, format: .jpeg) == "10-image.jpg")
+        #expect(SessionAttachments.shownName("03-shot.png") == "shot.png")
+        #expect(SessionAttachments.shownName("shot.png") == "shot.png")
+    }
 }

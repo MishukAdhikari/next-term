@@ -342,6 +342,22 @@ import Testing
         #expect(line["parent_tool_use_id"] == .null)
     }
 
+    @Test func aPromptWithAnImageIsAnImageBlockThenTheText() {
+        var stream = ClaudeStream()
+        let image = SessionImage(path: "/tmp/x/01-shot.png", name: "shot.png", mediaType: "image/png", data: Data([1, 2, 3]))
+        let line = object(stream.userMessage("what is this", images: [image]))
+        let content: [ACPWire.Value] = line["message"]?["content"]?.array ?? []
+        #expect(content.count == 2)
+        #expect(content.first?["type"]?.string == "image")
+        #expect(content.first?["source"]?["type"]?.string == "base64")
+        #expect(content.first?["source"]?["media_type"]?.string == "image/png")
+        #expect(content.first?["source"]?["data"]?.string == Data([1, 2, 3]).base64EncodedString())
+        #expect(content.last == .object(["type": .string("text"), "text": .string("what is this")]))
+        // An image alone: no empty text block.
+        let alone = object(stream.userMessage("", images: [image]))
+        #expect(alone["message"]?["content"]?.array?.count == 1)
+    }
+
     @Test func interruptAndInitializeGoWithFreshRequestIDs() {
         var stream = ClaudeStream()
         let initialize = stream.initializeRequest()

@@ -12,7 +12,8 @@ extension SelfTest {
     #!/usr/bin/python3
     # A stand-in ACP agent for testing nxtrm agent: answers initialize, session/new, and a prompt with a message,
     # a tool call, a plan, an edit (for a prompt containing "patch"), a slow command printing a line every 200 ms (for
-    # one containing "compile slowly") and (for one containing "rm") a permission request.
+    # one containing "compile slowly") and (for one containing "rm") a permission request. It takes image input, and
+    # writes the image blocks a prompt brought (their mimeType and size) beside itself.
     import json, sys, time
     def send(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
     def upd(u): send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":u}})
@@ -23,12 +24,16 @@ extension SelfTest {
         m = json.loads(line)
         meth = m.get("method")
         if meth == "initialize":
-            send({"jsonrpc":"2.0","id":m["id"],"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}})
+            send({"jsonrpc":"2.0","id":m["id"],"result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":True}},"authMethods":[]}})
         elif meth == "session/new":
             open(sys.argv[0] + ".mcp", "w").write(json.dumps(m["params"]["mcpServers"]))
             send({"jsonrpc":"2.0","id":m["id"],"result":{"sessionId":"s1"}})
         elif meth == "session/prompt":
-            text = m["params"]["prompt"][0]["text"]
+            blocks = m["params"]["prompt"]
+            text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+            images = [b for b in blocks if b.get("type") == "image"]
+            if images:
+                open(sys.argv[0] + ".images", "w").write(json.dumps([[b.get("mimeType"), len(b.get("data", ""))] for b in images]))
             upd({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Thinking about it"}})
             upd({"sessionUpdate":"plan","entries":[{"content":"Read","status":"completed","priority":"high"},{"content":"Answer","status":"in_progress","priority":"high"}]})
             upd({"sessionUpdate":"tool_call","toolCallId":"t1","title":"Read README.md","kind":"read","status":"completed"})
@@ -131,6 +136,24 @@ extension SelfTest {
         let rejected = await wait(10) { screen().contains("Permission answer: no") && tab.status.state != .attention }
         check(!picked.isError && rejected, "agent session: answer_agent picks Reject and the agent gets it",
               "\(picked.text): \(screen().suffix(300))")
+
+        // The composer's image goes to an agent that takes image input as an ACP image block (plan 050 U23), the
+        // marker line never reaching it, and the chat records the image by name.
+        let dot: Data = NSImage(size: NSSize(width: 4, height: 4), flipped: false) { rect in
+            NSColor.systemTeal.setFill()
+            rect.fill()
+            return true
+        }.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) } ?? Data()
+        var composerNote: String?? = .none
+        tab.sendComposer(text: "describe the picture", images: [ChatImage(data: dot, format: .png, width: 4, height: 4)],
+                         names: ["dot.png"]) { composerNote = .some($0) }
+        let imaged = await wait(10) { screen().contains("You said: describe the picture") && tab.status.state != .working }
+        let received = (try? String(contentsOf: folder.appendingPathComponent("gemini.images"), encoding: .utf8)) ?? ""
+        let expectedSize = dot.base64EncodedString().count
+        check(composerNote == .some(nil) && imaged && received == "[[\"image/png\", \(expectedSize)]]"
+                  && !screen().contains("nxtrm-attach") && screen().contains("[Image] dot.png"),
+              "agent session: the composer's image reaches an ACP agent that takes images as an image block, the marker never sent",
+              "note \(String(describing: composerNote)), received \(received.isEmpty ? "nothing" : received): \(screen().suffix(300))")
 
         // new_tab refuses a name it can't run before opening anything, and says which would.
         let before = c.tabs.count

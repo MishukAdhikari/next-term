@@ -31,6 +31,23 @@ import Testing
         #expect(ACPWire.decode(Data("Loading config...".utf8)) == nil)
     }
 
+    @Test func imagesGoAsImageBlocksOnlyWhenTheAgentTakesThem() {
+        let image = SessionImage(path: "/tmp/p/attach-1/01-a.png", name: "a.png", mediaType: "image/png", data: Data([9]))
+        let params = ACPWire.promptParams(session: "s", text: "see", images: [image])
+        #expect(params["prompt"] == .array([
+            .object(["type": .string("image"), "mimeType": .string("image/png"), "data": .string(Data([9]).base64EncodedString())]),
+            .object(["type": .string("text"), "text": .string("see")]),
+        ]))
+        // The capability, from initialize's result; missing or false means the path goes in the text.
+        #expect(ACPWire.PromptCapabilities(initializeResult: value(#"{"agentCapabilities":{"promptCapabilities":{"image":true,"audio":true}}}"#))
+                == ACPWire.PromptCapabilities(image: true, audio: true))
+        #expect(ACPWire.PromptCapabilities(initializeResult: value(#"{"agentCapabilities":{"promptCapabilities":{"image":false}}}"#)).image == false)
+        #expect(ACPWire.PromptCapabilities(initializeResult: value(#"{"agentCapabilities":{}}"#)) == ACPWire.PromptCapabilities())
+        #expect(ACPWire.PromptCapabilities(initializeResult: nil).image == false)
+        #expect(SessionAttachments.textWithPaths("see", [image]) == "see\n\n/tmp/p/attach-1/01-a.png")
+        #expect(ACPWire.promptParams(session: "s", text: SessionAttachments.textWithPaths("see", [image]))["prompt"]?.array?.count == 1)
+    }
+
     @Test func linesToTheAgentAreOneLineWithWholeIds() {
         let request = String(decoding: ACPWire.request(id: 3, method: "session/prompt",
                                                        params: ACPWire.promptParams(session: "s", text: "two\nlines")), as: UTF8.self)
