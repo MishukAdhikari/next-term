@@ -19,6 +19,11 @@ final class ChatViewState {
     var follows = true
     /// The question the card last said to VoiceOver: the same one, shown again, is not said again.
     var announcedQuestion: String?
+    /// The closing line last said to VoiceOver, whether the chat has looked for one yet, and the words still to say
+    /// while the window is behind (plan 050 R18).
+    var announcedTurn: String?
+    var lookedForTurnEnd = false
+    var turnToSay: String?
     /// The call the working row times and when the chat first saw it run, for an agent that says neither when it
     /// started nor how long it has run: kept with the tab, so a switch to the terminal and back doesn't start it again.
     var running: (callID: String, since: Date)?

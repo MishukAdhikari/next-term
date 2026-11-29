@@ -298,6 +298,8 @@ public struct ChatTextSizes: Equatable, Sendable {
     public let monospaced: Double
     /// A message's headings.
     public let heading: Double
+    /// A search field's text, as the session picker's (16 points at the 13-point design).
+    public let field: Double
 
     public init(base: Double) {
         let size = base.isFinite ? min(max(base, Self.range.lowerBound), Self.range.upperBound) : Self.standard
@@ -306,5 +308,9 @@ public struct ChatTextSizes: Equatable, Sendable {
         secondary = max(size - 2, min(size, 9))
         monospaced = max(size - 1, min(size, 9))
         heading = size + 2
+        field = size + 3
     }
+
+    /// A row `standard` points tall at the 13-point design, at this size.
+    public func scaled(_ standard: Double) -> Double { (standard * body / Self.standard).rounded() }
 }

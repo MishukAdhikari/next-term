@@ -2166,12 +2166,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
 
     private(set) lazy var sessionsPanel: SessionsPanelController = {
         let panel = SessionsPanelController()
+        sessionsPanelMade = true
         panel.onResume = { [weak self] session, fork in
             guard let self else { return }
             AppDelegate.shared.resume(session, fork: fork, project: self.project ?? self.searchRoot)
         }
         return panel
     }()
+
+    /// Whether ⌥⌘O's panel was made: a font size change reaches it only then.
+    private var sessionsPanelMade = false
 
     /// ⌥⌘O: the project's agent sessions, to pick one up again.
     @objc func resumeSession(_ sender: Any?) {
@@ -2784,6 +2788,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         let font = Theme.terminalFont(size: AppDelegate.shared.terminalFontSize)
         for tab in tabs { tab.view.font = font }
         editorArea.applyFont()
+        // The session picker follows the chat's sizes while it shows (plan 050 R34).
+        if sessionsPanelMade, sessionsPanel.isVisible { sessionsPanel.applySizes() }
     }
 
     // MARK: menu actions (reached through the responder chain)

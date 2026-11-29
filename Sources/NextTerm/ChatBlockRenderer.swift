@@ -229,7 +229,7 @@ struct ChatBlockRenderer {
             style.headIndent = 12
             // Prose: at the measure where the column is wider (the panel hugs it), else 12 points in from its edge.
             style.tailIndent = proseCap.map { $0 + 12 } ?? -12
-            out.append(NSAttributedString(string: line + "\n", attributes: [.font: font, .foregroundColor: Theme.system(.label),
+            out.append(NSAttributedString(string: line + "\n", attributes: [.font: font, .foregroundColor: Theme.chat(.text),
                                                                            .paragraphStyle: style, .chatPanel: panel]))
         }
     }
@@ -261,7 +261,7 @@ struct ChatBlockRenderer {
         // Web links read as links; Next Term's own rows set their own colours.
         text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             guard value != nil else { return }
-            text.addAttribute(.foregroundColor, value: Theme.system(.link), range: range)
+            text.addAttribute(.foregroundColor, value: Theme.chat(.link), range: range)
         }
         out.append(text)
         if out.length == 0 { out.append(NSAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: body)])) }
@@ -324,9 +324,9 @@ struct ChatBlockRenderer {
         // Roman, as every other row: italics read as an aside.
         let font = NSFont.systemFont(ofSize: secondary)
         let row = NSMutableAttributedString()
-        row.append(symbol(thought.folded ? "chevron.right" : "chevron.down", size: secondary - 2, color: Theme.system(.tertiaryLabel),
+        row.append(symbol(thought.folded ? "chevron.right" : "chevron.down", size: secondary - 2, color: Theme.chat(.faint),
                           label: thought.folded ? "Folded" : "Unfolded", weight: .semibold, on: font))
-        row.append(NSAttributedString(string: "\t" + thought.title, attributes: [.font: font, .foregroundColor: Theme.system(.secondaryLabel)]))
+        row.append(NSAttributedString(string: "\t" + thought.title, attributes: [.font: font, .foregroundColor: Theme.chat(.dim)]))
         row.addAttribute(.link, value: ChatLink.toggle(id).url, range: NSRange(location: 0, length: row.length))
         row.append(NSAttributedString(string: "\n", attributes: [.font: font]))
         row.addAttribute(.paragraphStyle, value: singleLineRow(), range: NSRange(location: 0, length: row.length))
@@ -339,7 +339,7 @@ struct ChatBlockRenderer {
             let style = paragraph(before: index == 0 ? 6 : 0, after: index == lines.count - 1 ? 4 : 0, lineSpacing: 2)
             style.firstLineHeadIndent = rowIndent
             style.headIndent = rowIndent
-            out.append(NSAttributedString(string: line + "\n", attributes: [.font: text, .foregroundColor: Theme.system(.secondaryLabel),
+            out.append(NSAttributedString(string: line + "\n", attributes: [.font: text, .foregroundColor: Theme.chat(.dim),
                                                                            .paragraphStyle: style, .chatPanel: panel]))
         }
     }
@@ -348,11 +348,11 @@ struct ChatBlockRenderer {
     private func group(_ group: ChatToolGroup, id: String, into out: NSMutableAttributedString) {
         let font = NSFont.monospacedSystemFont(ofSize: mono, weight: .regular)
         let row = NSMutableAttributedString()
-        row.append(symbol(group.expanded ? "chevron.down" : "chevron.right", size: secondary - 2, color: Theme.system(.tertiaryLabel),
+        row.append(symbol(group.expanded ? "chevron.down" : "chevron.right", size: secondary - 2, color: Theme.chat(.faint),
                           label: group.expanded ? "Unfolded," : "Folded,", weight: .semibold, on: font))
         // The words in the system font, only the file names after the dot in mono: "Read 3 files · a.swift, b.swift".
         let words = NSFont.systemFont(ofSize: secondary)
-        let dim = Theme.system(.secondaryLabel)
+        let dim = Theme.chat(.dim)
         let title = group.title
         if let dot = title.range(of: ChatUsageLine.separator) {
             row.append(NSAttributedString(string: "\t" + String(title[..<dot.lowerBound]), attributes: [.font: words, .foregroundColor: dim]))
@@ -393,25 +393,25 @@ struct ChatBlockRenderer {
         let color: NSColor
         let titleColor: NSColor
         switch tool.status {
-        case .pending: color = Theme.system(.tertiaryLabel); titleColor = Theme.system(.label)
-        case .inProgress: color = Theme.system(.accent); titleColor = Theme.system(.label)
-        case .completed: color = Theme.system(.secondaryLabel); titleColor = Theme.system(.label)
-        case .failed: color = Theme.system(.red); titleColor = Theme.system(.red)
+        case .pending: color = Theme.chat(.faint); titleColor = Theme.chat(.text)
+        case .inProgress: color = Theme.chat(.accent); titleColor = Theme.chat(.text)
+        case .completed: color = Theme.chat(.dim); titleColor = Theme.chat(.text)
+        case .failed: color = Theme.chat(.failed); titleColor = Theme.chat(.failed)
         // The user's own No and Stop are not the tool's failure: quiet, never red.
-        case .rejected, .stopped: color = Theme.system(.tertiaryLabel); titleColor = Theme.system(.secondaryLabel)
+        case .rejected, .stopped: color = Theme.chat(.faint); titleColor = Theme.chat(.dim)
         }
         // An end that is not plain done says so in words as well as colour, before the title so a long one never cuts
         // it off: "Failed  Bash(npm test)". VoiceOver reads the symbol's description first: "Done, Bash(npm test)". The
         // call the card asks about reads "Waiting for you" until the answer arrives (plan 050 R16).
         let says = tool.waiting || ([.failed, .rejected, .stopped] as [ACPSession.ToolCall.Status]).contains(tool.status)
         let symbolName = tool.waiting ? "hand.raised" : tool.symbolName
-        let symbolColor = tool.waiting ? Theme.attention : color
+        let symbolColor = tool.waiting ? Theme.chat(.attention) : color
         row.append(symbol(symbolName, size: secondary, color: symbolColor, label: says ? nil : tool.statusWord.capitalized + ",", on: font))
         let title = ChatTool.withoutStyleCodes(tool.shownTitle).replacingOccurrences(of: "\n", with: " ")
         row.append(NSAttributedString(string: "\t", attributes: [.font: font]))
         if says {
             let words = tool.waiting ? "Waiting for you" : tool.statusWord.capitalized
-            let wordColor = tool.waiting ? Theme.attention : (tool.status == .failed ? color : Theme.system(.secondaryLabel))
+            let wordColor = tool.waiting ? Theme.attention : (tool.status == .failed ? color : Theme.chat(.dim))
             let said: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: secondary, weight: .medium), .foregroundColor: wordColor]
             row.append(NSAttributedString(string: words, attributes: said))
             row.append(Self.gap(said))
@@ -422,7 +422,7 @@ struct ChatBlockRenderer {
         if count > 0 {
             // Counts that change while the subagent works: tabular digits, so the row doesn't jiggle.
             let small: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: secondary, weight: .regular),
-                                                        .foregroundColor: Theme.system(.secondaryLabel)]
+                                                        .foregroundColor: Theme.chat(.dim)]
             row.append(Self.separator(small))
             row.append(NSAttributedString(string: count == 1 ? "1 tool" : "\(count) tools", attributes: small))
             let failed = tool.failedChildren
@@ -430,7 +430,7 @@ struct ChatBlockRenderer {
                 row.append(Self.separator(small))
                 row.append(NSAttributedString(string: "\(failed) failed",
                                               attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: secondary, weight: .medium),
-                                                           .foregroundColor: Theme.system(.red)]))
+                                                           .foregroundColor: Theme.chat(.failed)]))
             }
         }
         // One line, the whole command in the tooltip; a click unfolds the output (with the whole command above it).
@@ -483,7 +483,7 @@ struct ChatBlockRenderer {
             style.headIndent = style.firstLineHeadIndent
             style.tailIndent = -10
             style.lineBreakMode = .byCharWrapping
-            out.append(NSAttributedString(string: title + "\n", attributes: [.font: detail, .foregroundColor: Theme.system(.secondaryLabel),
+            out.append(NSAttributedString(string: title + "\n", attributes: [.font: detail, .foregroundColor: Theme.chat(.dim),
                                                                               .paragraphStyle: style, .chatPanel: panel]))
         }
         let opened = title.count > Self.wholeCommandAfter
@@ -494,7 +494,7 @@ struct ChatBlockRenderer {
             style.headIndent = style.firstLineHeadIndent
             style.tailIndent = -10
             style.lineBreakMode = .byCharWrapping
-            out.append(NSAttributedString(string: line + "\n", attributes: [.font: detail, .foregroundColor: Theme.system(.label),
+            out.append(NSAttributedString(string: line + "\n", attributes: [.font: detail, .foregroundColor: Theme.chat(.text),
                                                                            .paragraphStyle: style, .chatPanel: panel]))
         }
         if capped {
@@ -503,7 +503,7 @@ struct ChatBlockRenderer {
             style.headIndent = style.firstLineHeadIndent
             let words = shown.linesLeftOut ? "Show all \(total) lines" : "Show the whole output"
             out.append(NSAttributedString(string: words + "\n", attributes: [
-                .font: NSFont.systemFont(ofSize: secondary), .foregroundColor: Theme.system(.link), .paragraphStyle: style,
+                .font: NSFont.systemFont(ofSize: secondary), .foregroundColor: Theme.chat(.link), .paragraphStyle: style,
                 .link: ChatLink.showAll(id).url, .chatPanel: panel,
             ]))
         }
@@ -513,14 +513,14 @@ struct ChatBlockRenderer {
         let font = NSFont.monospacedSystemFont(ofSize: mono, weight: .regular)
         let small = NSFont.systemFont(ofSize: secondary)
         let row = NSMutableAttributedString()
-        row.append(symbol(change.created ? "doc.badge.plus" : "pencil", size: secondary, color: Theme.system(.secondaryLabel),
+        row.append(symbol(change.created ? "doc.badge.plus" : "pencil", size: secondary, color: Theme.chat(.dim),
                           label: change.created ? "Created" : "Edited", on: font))
-        row.append(NSAttributedString(string: "\t" + change.path, attributes: [.font: font, .foregroundColor: Theme.system(.label)]))
+        row.append(NSAttributedString(string: "\t" + change.path, attributes: [.font: font, .foregroundColor: Theme.chat(.text)]))
         row.append(Self.gap([.font: font]))
-        row.append(NSAttributedString(string: "+\(change.added)", attributes: [.font: font, .foregroundColor: Theme.system(.green)]))
-        row.append(NSAttributedString(string: " \u{2212}\(change.removed)", attributes: [.font: font, .foregroundColor: Theme.system(.red)]))
+        row.append(NSAttributedString(string: "+\(change.added)", attributes: [.font: font, .foregroundColor: Theme.chat(.added)]))
+        row.append(NSAttributedString(string: " \u{2212}\(change.removed)", attributes: [.font: font, .foregroundColor: Theme.chat(.removed)]))
         row.append(Self.gap([.font: small]))
-        row.append(NSAttributedString(string: "Open Diff", attributes: [.font: small, .foregroundColor: Theme.system(.link),
+        row.append(NSAttributedString(string: "Open Diff", attributes: [.font: small, .foregroundColor: Theme.chat(.link),
                                                                        .link: ChatLink.diff(id).url,
                                                                        .toolTip: "Show this file\u{2019}s changes in the editor"]))
         row.append(NSAttributedString(string: "\n", attributes: [.font: font]))
@@ -534,7 +534,7 @@ struct ChatBlockRenderer {
     private func plan(_ entries: [ACPSession.PlanEntry], into out: NSMutableAttributedString) {
         let head = paragraph(before: 0, after: 4)
         out.append(NSAttributedString(string: "Plan\n", attributes: [.font: NSFont.systemFont(ofSize: secondary, weight: .semibold),
-                                                                    .foregroundColor: Theme.system(.secondaryLabel), .paragraphStyle: head]))
+                                                                    .foregroundColor: Theme.chat(.dim), .paragraphStyle: head]))
         let font = NSFont.systemFont(ofSize: body)
         for (index, entry) in entries.enumerated() {
             let row = NSMutableAttributedString()
@@ -542,16 +542,16 @@ struct ChatBlockRenderer {
             let color: NSColor
             let word: String
             switch entry.status {
-            case .pending: name = "circle"; color = Theme.system(.tertiaryLabel); word = "To do,"
-            case .inProgress: name = "circle.lefthalf.filled"; color = Theme.system(.accent); word = "In progress,"
-            case .completed: name = "checkmark.circle.fill"; color = Theme.system(.secondaryLabel); word = "Done,"
+            case .pending: name = "circle"; color = Theme.chat(.faint); word = "To do,"
+            case .inProgress: name = "circle.lefthalf.filled"; color = Theme.chat(.accent); word = "In progress,"
+            case .completed: name = "checkmark.circle.fill"; color = Theme.chat(.dim); word = "Done,"
             }
             row.append(symbol(name, size: secondary, color: color, label: word))
-            var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.system(.label)]
+            var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.chat(.text)]
             if entry.status == .completed {
-                attributes[.foregroundColor] = Theme.system(.secondaryLabel)
+                attributes[.foregroundColor] = Theme.chat(.dim)
                 attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-                attributes[.strikethroughColor] = Theme.system(.tertiaryLabel)
+                attributes[.strikethroughColor] = Theme.chat(.faint)
             }
             // The text at the row's tab stop, as every row's: wrapped lines hang under it.
             row.append(NSAttributedString(string: "\t", attributes: [.font: font]))
@@ -567,15 +567,15 @@ struct ChatBlockRenderer {
         let name: String
         let color: NSColor
         switch outcome {
-        case .allowed: name = "checkmark.shield"; color = Theme.system(.secondaryLabel)
-        case .rejected: name = "xmark.shield"; color = Theme.system(.red)
-        case .cancelled: name = "minus.circle"; color = Theme.system(.tertiaryLabel)
-        case .answered: name = "text.bubble"; color = Theme.system(.secondaryLabel)
+        case .allowed: name = "checkmark.shield"; color = Theme.chat(.dim)
+        case .rejected: name = "xmark.shield"; color = Theme.chat(.failed)
+        case .cancelled: name = "minus.circle"; color = Theme.chat(.faint)
+        case .answered: name = "text.bubble"; color = Theme.chat(.dim)
         }
         let row = NSMutableAttributedString()
         row.append(symbol(name, size: secondary, color: color, label: nil, on: NSFont.systemFont(ofSize: secondary)))
         row.append(NSAttributedString(string: "\t" + ChatTranscript.answerLine(action: action, answer: answer) + "\n",
-                                      attributes: [.font: NSFont.systemFont(ofSize: secondary), .foregroundColor: Theme.system(.secondaryLabel)]))
+                                      attributes: [.font: NSFont.systemFont(ofSize: secondary), .foregroundColor: Theme.chat(.dim)]))
         row.addAttribute(.paragraphStyle, value: rowParagraph(), range: NSRange(location: 0, length: row.length))
         out.append(row)
     }
@@ -584,18 +584,18 @@ struct ChatBlockRenderer {
         let name: String
         let color: NSColor
         switch tone {
-        case .info: name = "info.circle"; color = Theme.system(.tertiaryLabel)
-        case .warning: name = "exclamationmark.triangle"; color = Theme.system(.orange)
-        case .error: name = "xmark.octagon"; color = Theme.system(.red)
+        case .info: name = "info.circle"; color = Theme.chat(.faint)
+        case .warning: name = "exclamationmark.triangle"; color = Theme.chat(.attention)
+        case .error: name = "xmark.octagon"; color = Theme.chat(.failed)
         }
         let font = NSFont.systemFont(ofSize: secondary)
         let row = NSMutableAttributedString()
         row.append(symbol(name, size: secondary, color: color, label: tone == .info ? nil : (tone == .error ? "Error:" : "Warning:")))
-        let words = NSMutableAttributedString(string: "\t" + text + "\n", attributes: [.font: font, .foregroundColor: Theme.system(.secondaryLabel)])
+        let words = NSMutableAttributedString(string: "\t" + text + "\n", attributes: [.font: font, .foregroundColor: Theme.chat(.dim)])
         // A terminal-only command's note links its Open in Terminal (R4).
         let offer = (words.string as NSString).range(of: "Open in Terminal")
         if offersTerminal, offer.location != NSNotFound {
-            words.addAttributes([.link: ChatLink.openInTerminal.url, .foregroundColor: Theme.system(.link)], range: offer)
+            words.addAttributes([.link: ChatLink.openInTerminal.url, .foregroundColor: Theme.chat(.link)], range: offer)
         }
         row.append(words)
         row.addAttribute(.paragraphStyle, value: rowParagraph(), range: NSRange(location: 0, length: row.length))
@@ -616,9 +616,9 @@ struct ChatBlockRenderer {
         case .recap, .info: name = "info.circle"
         }
         let font = NSFont.systemFont(ofSize: secondary)
-        let dim: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.system(.secondaryLabel)]
+        let dim: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.chat(.dim)]
         let row = NSMutableAttributedString()
-        row.append(symbol(name, size: secondary, color: Theme.system(.secondaryLabel), label: nil, on: font))
+        row.append(symbol(name, size: secondary, color: Theme.chat(.dim), label: nil, on: font))
         guard quiet.folds else {
             row.append(NSAttributedString(string: "\t" + quiet.text + "\n", attributes: dim))
             row.addAttribute(.paragraphStyle, value: rowParagraph(), range: NSRange(location: 0, length: row.length))
@@ -656,9 +656,9 @@ struct ChatBlockRenderer {
         case .hidden: name = "eye.slash"
         }
         let font = NSFont.systemFont(ofSize: secondary)
-        let dim: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.system(.secondaryLabel)]
+        let dim: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.chat(.dim)]
         let row = NSMutableAttributedString()
-        row.append(symbol(name, size: secondary, color: Theme.system(.secondaryLabel), label: nil, on: font))
+        row.append(symbol(name, size: secondary, color: Theme.chat(.dim), label: nil, on: font))
         row.append(NSAttributedString(string: "\t" + marker.words, attributes: dim))
         let link: ChatLink?
         switch marker.kind {
@@ -667,7 +667,7 @@ struct ChatBlockRenderer {
         }
         if let action = marker.action, let link {
             row.append(Self.separator(dim))
-            row.append(NSAttributedString(string: action, attributes: [.font: font, .foregroundColor: Theme.system(.link), .link: link.url]))
+            row.append(NSAttributedString(string: action, attributes: [.font: font, .foregroundColor: Theme.chat(.link), .link: link.url]))
         }
         row.append(NSAttributedString(string: "\n", attributes: dim))
         row.addAttribute(.paragraphStyle, value: rowParagraph(), range: NSRange(location: 0, length: row.length))
@@ -677,7 +677,7 @@ struct ChatBlockRenderer {
     private func turnEnded(_ words: String, usage: String?, reason: ACPSession.StopReason, into out: NSMutableAttributedString) {
         // Tabular digits: the time and the change counts line up from turn to turn.
         let font = NSFont.monospacedDigitSystemFont(ofSize: secondary, weight: .regular)
-        let color: NSColor = reason == .endTurn ? Theme.system(.tertiaryLabel) : Theme.system(.secondaryLabel)
+        let color: NSColor = reason == .endTurn ? Theme.chat(.quiet) : Theme.chat(.dim)
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
         let line = NSMutableAttributedString(string: words, attributes: attributes)
         if let usage {

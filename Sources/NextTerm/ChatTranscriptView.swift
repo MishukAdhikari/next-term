@@ -9,7 +9,7 @@ import NextTermCore
 /// never scrolls sideways. It stays at the bottom while the user hasn't scrolled up; scrolled up, a Jump to Latest pill
 /// shows, and the block at the top stays where it is on screen when blocks above it change height. A row the user folds
 /// or unfolds stays where it is, and never raises the pill (plan 050 R24). Main thread.
-final class ChatTranscriptView: NSView, NSTextViewDelegate {
+final class ChatTranscriptView: NSView, NSTextViewDelegate, NSAccessibilityCustomRotorItemSearchDelegate {
     static var sideMargin: CGFloat { CGFloat(ChatColumn.margin) }
     /// The room above the first block and below the last.
     private static let endMargin: CGFloat = 16
@@ -32,6 +32,10 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
     private var held: String?
     /// The reading place to take once the view is laid out at its width (a chat built again: ChatViewState).
     private var pendingPlace: (anchor: (id: String, offset: CGFloat)?, follows: Bool)?
+
+    /// The blocks by kind, for VoiceOver's rotors (plan 050 R34): made again from the blocks when a rotor is used after
+    /// they changed, so streaming costs it nothing.
+    private var segments: ChatSegments?
 
     /// A link on Next Term's own scheme was clicked (or Space or Return on a row).
     var onLink: ((ChatLink) -> Void)?
@@ -69,6 +73,10 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         textView.blockAt = { [weak self] location in self?.block(at: location) }
         textView.blockRange = { [weak self] id in self?.range(of: id) }
         textView.onActivate = { [weak self] id in self?.activate(id) }
+        // Messages, Tool calls, Errors and Changes: VoiceOver moves from one to the next of a kind.
+        textView.setAccessibilityCustomRotors(ChatSegments.Kind.allCases.map { kind in
+            NSAccessibilityCustomRotor(label: kind.title, itemSearchDelegate: self)
+        })
 
         scrollView.documentView = textView
         scrollView.hasVerticalScroller = true
@@ -197,6 +205,7 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         lengths = []
         starts = [0]
         places = [:]
+        segments = nil
         textView.textStorage?.setAttributedString(NSAttributedString())
     }
 
@@ -389,6 +398,7 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         for block in blocks[head...] { places[block.id] = nil }
         for (offset, block) in new[head...].enumerated() { places[block.id] = head + offset }
         blocks = new
+        segments = nil
         lengths.removeSubrange(head...)
         lengths += nextLengths
         starts.removeSubrange((head + 1)...)
@@ -443,6 +453,29 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
             }
         default: NSSound.beep()
         }
+    }
+
+    // MARK: VoiceOver's rotors
+
+    func rotor(_ rotor: NSAccessibilityCustomRotor,
+               resultFor searchParameters: NSAccessibilityCustomRotor.SearchParameters) -> NSAccessibilityCustomRotor.ItemResult? {
+        guard let kind = ChatSegments.Kind.allCases.first(where: { $0.title == rotor.label }) else { return nil }
+        let forward = searchParameters.searchDirection == .next
+        guard let found = rotorStep(kind, from: searchParameters.currentItem?.targetRange, forward: forward) else { return nil }
+        let result = NSAccessibilityCustomRotor.ItemResult(targetElement: textView)
+        result.targetRange = found.range
+        result.customLabel = found.label
+        return result
+    }
+
+    /// The next (or previous) block of `kind` from the one holding `range`, from the first (or last) without one: its
+    /// range in the text and its row's words.
+    func rotorStep(_ kind: ChatSegments.Kind, from range: NSRange?, forward: Bool) -> (range: NSRange, label: String)? {
+        if segments == nil { segments = ChatSegments(blocks) }
+        let current = range.flatMap { block(at: $0.location) }.flatMap { places[$0.id] }
+        guard let index = segments?.step(kind, from: current, forward: forward), let found = self.range(of: blocks[index].id) else { return nil }
+        let text = (textView.string as NSString).substring(with: found)
+        return (found, ChatSegments.label(text))
     }
 
     // MARK: links
@@ -662,7 +695,7 @@ final class ChatTextView: NSTextView {
             path.stroke()
         case .quote:
             let x = box.minX + headIndent(at: range.location) - 10
-            Theme.system(.tertiaryLabel).setFill()
+            Theme.chat(.faint).setFill()
             NSBezierPath(roundedRect: NSRect(x: x, y: box.minY, width: 2, height: box.height), xRadius: 1, yRadius: 1).fill()
         case .rule:
             // A hairline from the end of the closing words to the column's end.

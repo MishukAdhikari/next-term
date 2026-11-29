@@ -14,7 +14,8 @@ import SwiftTerm
 ///   composer; the floating terminal and chat buttons take no room;
 /// - screenshots of the chat, narrow and wide, and of the terminal with the floating buttons;
 /// - a 3 MB transcript opens with the earlier-messages marker, and Load earlier keeps the top visible block in place;
-/// - what the user set in the chat survives a switch to the terminal and back (liveChatViewStateCheck).
+/// - what the user set in the chat survives a switch to the terminal and back (liveChatViewStateCheck);
+/// - keyboard and VoiceOver reach the plan row, the rotors and the turn's end (liveChatAccessibilityCheck).
 extension SelfTest {
     static func liveChatChecks() async {
         guard let app = AppDelegate.shared else { return }
@@ -131,6 +132,9 @@ extension SelfTest {
               "live chat: a quiet row renders as one line, a longer one folded to its first with how much more there is",
               String(quietText.suffix(200)))
         liveChatSubagentCheck(chat)
+        #if DEBUG
+        liveChatAccessibilityCheck(chat)
+        #endif
         chat.refresh()
         await screenshot(window, suffix: "live-chat")
 

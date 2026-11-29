@@ -130,6 +130,12 @@ final class SessionCell: NSTableCellView {
     private let detail = NSTextField(labelWithString: "")
     private let dot = NSView()
 
+    /// The title's font, as shown.
+    var titleFont: NSFont? {
+        guard title.attributedStringValue.length > 0 else { return nil }
+        return title.attributedStringValue.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+    }
+
     init() {
         super.init(frame: .zero)
         identifier = Self.identifier
@@ -157,10 +163,11 @@ final class SessionCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func show(_ session: AgentSession, project: String?, inTab: Bool = false) {
+    /// `sizes`: the session picker's are the chat's (View › Bigger and Smaller, plan 050 R34); elsewhere the 13-point design.
+    func show(_ session: AgentSession, project: String?, inTab: Bool = false, sizes: ChatTextSizes = ChatTextSizes(base: ChatTextSizes.standard)) {
         // A name you gave it reads a little stronger than one the agent made up.
         title.attributedStringValue = NSAttributedString(string: session.title, attributes: [
-            .font: NSFont.systemFont(ofSize: 13, weight: session.named ? .semibold : .regular), .foregroundColor: Theme.text,
+            .font: NSFont.systemFont(ofSize: CGFloat(sizes.body), weight: session.named ? .semibold : .regular), .foregroundColor: Theme.text,
         ])
         dot.themedBackground(SessionStore.color(session.agent))
         var parts = [session.agent.name, SessionStore.when(session.updatedAt)]
@@ -171,11 +178,12 @@ final class SessionCell: NSTableCellView {
         if let model = session.model { parts.append(model) }
         let text = NSMutableAttributedString()
         if inTab || session.isRunning {
-            let open: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: Theme.done]
+            let open: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: CGFloat(sizes.secondary), weight: .medium),
+                                                       .foregroundColor: Theme.done]
             text.append(NSAttributedString(string: inTab ? "● open in a tab" : "● open in a running agent", attributes: open))
             text.append(ChatBlockRenderer.gap(open))
         }
-        let dim: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: Theme.textDim]
+        let dim: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: CGFloat(sizes.secondary)), .foregroundColor: Theme.textDim]
         for (index, part) in parts.enumerated() {
             if index > 0 { text.append(ChatBlockRenderer.separator(dim)) }
             text.append(NSAttributedString(string: part, attributes: dim))
@@ -244,7 +252,8 @@ final class SessionsPanelController: NSObject, NSTextFieldDelegate, NSTableViewD
         footer.stringValue = "Reading sessions…"
         let frame = parent.frame
         let width = min(980, frame.width - 40)
-        let height: CGFloat = 52 + 46 * 9 + 30
+        applySizes()
+        let height: CGFloat = 52 + table.rowHeight * 9 + 30
         panel.setFrame(NSRect(x: frame.midX - width / 2, y: parent.contentTop - 72 - height, width: width, height: height), display: false)
         if panel.parent == nil { parent.addChildWindow(panel, ordered: .above) }
         panel.makeKeyAndOrderFront(nil)
@@ -360,11 +369,7 @@ final class SessionsPanelController: NSObject, NSTextFieldDelegate, NSTableViewD
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: 16)
         field.textColor = Theme.text
-        field.placeholderAttributedString = NSAttributedString(string: "Resume an agent session", attributes: [
-            .font: NSFont.systemFont(ofSize: 16), .foregroundColor: Theme.system(.placeholder),
-        ])
         field.delegate = self
         field.cell?.isScrollable = true
         field.cell?.wraps = false
@@ -374,7 +379,6 @@ final class SessionsPanelController: NSObject, NSTextFieldDelegate, NSTableViewD
         rule.fillColor = WorkSplitView.line
         table.addTableColumn(NSTableColumn(identifier: .init("session")))
         table.headerView = nil
-        table.rowHeight = 46
         table.intercellSpacing = .zero
         table.backgroundColor = .clear
         table.style = .plain
@@ -389,10 +393,8 @@ final class SessionsPanelController: NSObject, NSTextFieldDelegate, NSTableViewD
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         // Its counts change as the user types: tabular digits.
-        footer.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         footer.textColor = Theme.textDim
         footer.lineBreakMode = .byTruncatingTail
-        hints.font = .systemFont(ofSize: 11)
         hints.textColor = Theme.textDim
         let divider = NSBox()
         divider.boxType = .custom
@@ -438,13 +440,39 @@ final class SessionsPanelController: NSObject, NSTextFieldDelegate, NSTableViewD
         ])
         table.tableColumns.first?.resizingMask = .autoresizingMask
         table.tableColumns.first?.width = 560
+        applySizes()
+    }
+
+    /// The fonts and rows at the chat's sizes (View › Bigger and Smaller, plan 050 R34): 16, 13 and 11 points and
+    /// 46-point rows at the 13-point design. Applied as it shows, and again while it shows when the size changes.
+    func applySizes() {
+        let sizes = LiveChatView.sizes
+        guard sizes != appliedSizes else { return }
+        appliedSizes = sizes
+        field.font = .systemFont(ofSize: CGFloat(sizes.field))
+        field.placeholderAttributedString = NSAttributedString(string: "Resume an agent session", attributes: [
+            .font: NSFont.systemFont(ofSize: CGFloat(sizes.field)), .foregroundColor: Theme.system(.placeholder),
+        ])
+        table.rowHeight = CGFloat(sizes.scaled(46))
+        footer.font = .monospacedDigitSystemFont(ofSize: CGFloat(sizes.secondary), weight: .regular)
+        hints.font = .systemFont(ofSize: CGFloat(sizes.secondary))
+        table.reloadData()
+    }
+
+    private var appliedSizes: ChatTextSizes?
+
+    /// For the self-test: the search field's, a row's title's and the footer's point sizes.
+    var fontSizes: (field: CGFloat, title: CGFloat, footer: CGFloat) {
+        let cell = rows.isEmpty ? nil : table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SessionCell
+        let title = cell?.titleFont?.pointSize ?? 0
+        return (field.font?.pointSize ?? 0, title, footer.font?.pointSize ?? 0)
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { GoToFileRowView() }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cell = tableView.makeView(withIdentifier: SessionCell.identifier, owner: self) as? SessionCell ?? SessionCell()
-        cell.show(rows[row], project: project, inTab: tabs.tab(of: rows[row]) != nil)
+        cell.show(rows[row], project: project, inTab: tabs.tab(of: rows[row]) != nil, sizes: appliedSizes ?? LiveChatView.sizes)
         return cell
     }
 

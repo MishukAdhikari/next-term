@@ -44,7 +44,7 @@ final class LiveChatView: NSView {
     let source: Source
     let transcript: ChatTranscriptView
     let card = ChatDecisionCard()
-    let planRow = NSTextField(labelWithString: "")
+    let planRow = ChatPlanRow(labelWithString: "")
     let composer: AgentPromptBox
     /// "Working…" while the agent works, or the call it runs with its time: "Bash · swift build · 2 min 14 s" (plan 050
     /// R25).
@@ -125,24 +125,28 @@ final class LiveChatView: NSView {
 
         // The plan row (plan 048 R4): the latest plan's progress while it has steps left; a click shows the checklist.
         planRow.font = .monospacedDigitSystemFont(ofSize: CGFloat(Self.sizes.secondary), weight: .regular)
-        planRow.textColor = Theme.textDim
+        planRow.textColor = Theme.chat(.dim)
         planRow.lineBreakMode = .byTruncatingTail
         planRow.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         planRow.isHidden = true
         planRow.toolTip = "Show the plan"
         planRow.setAccessibilityRole(.button)
+        planRow.setAccessibilityHelp("Shows the plan in the conversation")
+        planRow.focusRingType = .default
         planRow.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(showPlan)))
+        // VoiceOver's press, and Space or Return with the row focused (Tab reaches it with keyboard navigation on).
+        planRow.onPress = { [weak self] in self?.showPlan() }
         working.font = .systemFont(ofSize: CGFloat(Self.sizes.secondary))
-        working.textColor = Theme.textDim
+        working.textColor = Theme.chat(.dim)
         working.lineBreakMode = .byTruncatingTail
         workingTail.font = .monospacedSystemFont(ofSize: CGFloat(Self.sizes.secondary), weight: .regular)
-        workingTail.textColor = Theme.textDim
+        workingTail.textColor = Theme.chat(.dim)
         workingTail.usesSingleLineMode = false
         workingTail.maximumNumberOfLines = ChatProgress.tailLines
         workingTail.isHidden = true
         workingTail.setAccessibilityLabel("Latest output")
         elsewhere.font = .systemFont(ofSize: CGFloat(Self.sizes.secondary))
-        elsewhere.textColor = Theme.textDim
+        elsewhere.textColor = Theme.chat(.dim)
         elsewhere.lineBreakMode = .byTruncatingTail
         elsewhereButton.controlSize = .small
         elsewhereButton.bezelStyle = .rounded
@@ -161,7 +165,7 @@ final class LiveChatView: NSView {
         // Under the conversation, in the same column: the working row, the note, the card and the composer. A hidden
         // row takes no room and no gap, so with nothing to say the composer sits right under the conversation.
         usageLine.font = .monospacedDigitSystemFont(ofSize: CGFloat(Self.sizes.secondary), weight: .regular)
-        usageLine.textColor = Theme.textDim
+        usageLine.textColor = Theme.chat(.dim)
         usageLine.lineBreakMode = .byTruncatingTail
         usageLine.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         usageLine.isHidden = true
@@ -392,6 +396,7 @@ final class LiveChatView: NSView {
         waitingTool = waits.flatMap { ChatDecision.waitingTool(in: shown, callID: $0.callID) }
         if let waitingTool { shown = ChatDecision.markWaiting(shown, tool: waitingTool) }
         transcript.show(shown, sizes: Self.sizes, offersTerminal: true, keepsPlace: prepended)
+        noteTurnEnd(in: shown)
         let plan = ChatPresentation.planLine(shown)
         if planRow.stringValue != (plan ?? "") { planRow.stringValue = plan ?? "" }
         if planRow.isHidden != (plan == nil) { planRow.isHidden = plan == nil }
@@ -452,8 +457,8 @@ final class LiveChatView: NSView {
         var words: [String] = []
         var tips: [String] = []
         func add(_ text: String, warn: Bool = false) {
-            if line.length > 0 { line.append(ChatBlockRenderer.separator([.font: font, .foregroundColor: Theme.textDim])) }
-            line.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: warn ? Theme.system(.orange) : Theme.textDim]))
+            if line.length > 0 { line.append(ChatBlockRenderer.separator([.font: font, .foregroundColor: Theme.chat(.dim)])) }
+            line.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: warn ? Theme.chat(.attention) : Theme.chat(.dim)]))
             words.append(text)
         }
         if let usage {
@@ -523,6 +528,7 @@ final class LiveChatView: NSView {
     private func refreshState() {
         // A card opened or closed since the transcript was drawn: drawn again, its waiting row marked (this runs again).
         if currentWaits() != shownWaits { return refresh() }
+        sayTurnEnd()
         refreshUsage()
         let agent = agentName
         refreshWorking(agent: agent)
@@ -596,7 +602,7 @@ final class LiveChatView: NSView {
         shownProgress = progress
         shownWorking = words
         let size = CGFloat(Self.sizes.secondary)
-        let dim: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size), .foregroundColor: Theme.textDim]
+        let dim: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size), .foregroundColor: Theme.chat(.dim)]
         let line = NSMutableAttributedString()
         if let progress {
             // The command in mono, the digits tabular, so the time doesn't jiggle as it ticks.
@@ -604,13 +610,13 @@ final class LiveChatView: NSView {
             if !progress.subject.isEmpty {
                 line.append(ChatBlockRenderer.separator(dim))
                 line.append(NSAttributedString(string: progress.subject, attributes: [
-                    .font: NSFont.monospacedSystemFont(ofSize: size, weight: .regular), .foregroundColor: Theme.textDim,
+                    .font: NSFont.monospacedSystemFont(ofSize: size, weight: .regular), .foregroundColor: Theme.chat(.dim),
                 ]))
             }
             if let seconds = progress.seconds {
                 line.append(ChatBlockRenderer.separator(dim))
                 line.append(NSAttributedString(string: ChatProgress.duration(seconds), attributes: [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular), .foregroundColor: Theme.textDim,
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular), .foregroundColor: Theme.chat(.dim),
                 ]))
             }
         } else {
@@ -627,7 +633,7 @@ final class LiveChatView: NSView {
         } else {
             // Each line its own paragraph, cut at the column's edge rather than wrapped: the row stays three lines.
             workingTail.attributedStringValue = NSAttributedString(string: tail.joined(separator: "\n"), attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: size, weight: .regular), .foregroundColor: Theme.textDim,
+                .font: NSFont.monospacedSystemFont(ofSize: size, weight: .regular), .foregroundColor: Theme.chat(.dim),
                 .paragraphStyle: truncates,
             ])
             if workingTail.isHidden { workingTail.isHidden = false }
@@ -681,6 +687,28 @@ final class LiveChatView: NSView {
         }
     }
 
+    /// A turn that ended since the chat last looked (plan 050 R18): said once, at medium priority, when the window is key;
+    /// a window behind says it when it next becomes key. The chat's first look says nothing for what had already ended.
+    func noteTurnEnd(in blocks: [ChatBlock]) {
+        let firstLook = !state.lookedForTurnEnd
+        state.lookedForTurnEnd = true
+        guard let next = ChatTurnAnnouncement.next(in: blocks, said: state.announcedTurn, firstLook: firstLook, agent: agentName) else { return }
+        state.announcedTurn = next.id
+        // A newer end replaces one not said yet: only the latest is worth saying.
+        state.turnToSay = next.words
+        sayTurnEnd()
+    }
+
+    private func sayTurnEnd() {
+        guard let words = state.turnToSay, let window, window.isKeyWindow else { return }
+        state.turnToSay = nil
+        NSAccessibility.post(element: window, notification: .announcementRequested,
+                             userInfo: [.announcement: words, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        #if DEBUG
+        Self.announcedTurns.append(words)
+        #endif
+    }
+
     /// The plan row's click: the transcript scrolls to the plan's checklist.
     @objc private func showPlan() {
         guard let id = transcript.blocks.last(where: { if case .plan = $0.content { return true } else { return false } })?.id,
@@ -723,6 +751,8 @@ final class LiveChatView: NSView {
     #if DEBUG
     /// For the self-test: each question the chat said to VoiceOver (when its window is key), in order.
     static var announced: [String] = []
+    /// For the self-test: each turn's end the chat said, in order.
+    static var announcedTurns: [String] = []
     #endif
 
     /// For the self-test: the blocks shown, and whether the card shows.
@@ -738,4 +768,30 @@ final class LiveChatView: NSView {
         workingRow.isHidden || workingTail.isHidden ? [] : workingTail.stringValue.components(separatedBy: "\n")
     }
     #endif
+}
+
+/// The plan row under the conversation (plan 048 R4): a click, VoiceOver's press, or Space or Return while it has the
+/// keyboard shows the plan (plan 050 R34). It takes the keyboard only through the key view loop, never by a click.
+final class ChatPlanRow: NSTextField {
+    var onPress: (() -> Void)?
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let onPress, !isHidden else { return false }
+        onPress()
+        return true
+    }
+
+    override var acceptsFirstResponder: Bool { !isHidden && onPress != nil }
+    override var canBecomeKeyView: Bool { acceptsFirstResponder }
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill() }
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if flags.isEmpty, event.charactersIgnoringModifiers == " " || event.keyCode == 36 || event.keyCode == 76 {
+            onPress?()
+            return
+        }
+        super.keyDown(with: event)
+    }
 }

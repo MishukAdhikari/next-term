@@ -77,10 +77,10 @@ extension SelfTest {
         let usageWords = chat.usageLine.stringValue
         var tinted = false
         chat.usageLine.attributedStringValue.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: chat.usageLine.attributedStringValue.length)) { value, _, _ in
-            // The theme's orange, as the line's own appearance draws it (a dynamic colour is never the same object).
+            // The chat's attention colour, as the line's own appearance draws it (a dynamic colour is never the same object).
             guard let colour = value as? NSColor else { return }
             chat.usageLine.effectiveAppearance.performAsCurrentDrawingAppearance {
-                if colour.usingColorSpace(.sRGB) == Theme.system(.orange).usingColorSpace(.sRGB) { tinted = true }
+                if colour.usingColorSpace(.sRGB) == Theme.chat(.attention).usingColorSpace(.sRGB) { tinted = true }
             }
         }
         check(usageShown && usageWords == "184k tokens \u{00B7} 92% of context" && tinted
