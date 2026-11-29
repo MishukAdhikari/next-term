@@ -5,8 +5,9 @@ import NextTermCore
 /// set when the user asks, through an agent (set_token_budget) or the chat's usage line, kept while the tab is open,
 /// shown under the chat's composer, never enforced. What it counts is the session's running total as its agent
 /// recorded it (TokenSpend), read from the transcript the chat follows, only what was appended since the last read:
-/// from its first byte when the budget is set, then each time the chat's feed reads what the agent appended
-/// (`LiveChatFeed`), off the main thread. A file cut short or replaced counts again from its start (AgentFileTail).
+/// from its first byte when the budget is set (or from where it was last read), off the main thread, and then on the
+/// chat feed's own tail (`LiveChatFeed`), so each line the agent appends is decoded once for the chat, the usage line
+/// and the budget. A file cut short or replaced counts again from its start (AgentFileTail).
 @MainActor
 enum TokenBudgets {
     /// By tab id.
@@ -33,20 +34,35 @@ enum TokenBudgets {
     /// Sets `tab`'s budget, or clears it with nil or 0.
     static func set(_ tokens: Int?, for tab: TerminalTab) {
         if let tokens, tokens > 0 { budgets[tab.id] = tokens } else { budgets.removeValue(forKey: tab.id) }
-        if budgets[tab.id] == nil { reads.removeValue(forKey: tab.id) } else { refresh(tab) }
+        if budgets[tab.id] == nil {
+            reads.removeValue(forKey: tab.id)
+            LiveChatWatch.existingFeed(tab.id)?.dropBudget()
+        } else {
+            refresh(tab)
+        }
     }
 
-    /// The tokens counted so far, when known.
+    /// The tokens counted so far, when known: on the chat feed's tail once it carries the total, else as read here.
     static func spent(_ tab: TerminalTab) -> Int? {
-        guard let read = reads[tab.id], read.path == source(tab)?.path else { return nil }
+        guard let path = source(tab)?.path else { return nil }
+        if let feed = LiveChatWatch.existingFeed(tab.id), feed.path == path, let spent = feed.spent { return spent }
+        guard let read = reads[tab.id], read.path == path else { return nil }
         return read.tail.projection(TokenSpend.self)?.total
     }
 
-    /// Reads what the tab's transcript gained since the last read, off the main thread: when the budget is set, and
-    /// when the chat's feed read an append. The chat view shows the new total on its next look.
+    /// Catches the total up with the tab's transcript, off the main thread, and hands it to the chat's feed to count on
+    /// from there: when the budget is set, and when the feed read an append it does not count yet. Nothing to do once
+    /// the feed counts it. The chat view shows the new total on its next look.
     static func refresh(_ tab: TerminalTab) {
         guard budgets[tab.id] != nil, let source = source(tab), let path = source.path else { return }
+        if LiveChatWatch.existingFeed(tab.id)?.spent != nil { return }
         read(tab.id, path: path, kind: source.kind)
+    }
+
+    /// The total as the chat's feed had read it, its chat view closing: read on from there next time.
+    static func keep(_ tabID: UUID, path: String, tail: AgentFileTail) {
+        guard budgets[tabID] != nil else { return }
+        reads[tabID] = (path, tail)
     }
 
     private static func read(_ id: UUID, path: String, kind: AgentTranscript.Kind) {
@@ -67,7 +83,12 @@ enum TokenBudgets {
                     let more = again.remove(id) != nil
                     guard budgets[id] != nil else { return }
                     reads[id] = (path, result)
-                    if more { read(id, path: path, kind: kind) }
+                    if let feed = LiveChatWatch.existingFeed(id), feed.path == path {
+                        // From here on the feed's reads count it too.
+                        feed.adoptBudget(result, path: path)
+                    } else if more {
+                        read(id, path: path, kind: kind)
+                    }
                 }
             }
         }

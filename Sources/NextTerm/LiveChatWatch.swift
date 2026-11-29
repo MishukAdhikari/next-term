@@ -7,7 +7,8 @@ import NextTermCore
 /// for what is appended (a file event, and a look every second until it is found, then every five for a file that
 /// moved), read off the main thread from where the last read ended, and handed on as items. A new session in the tab
 /// (/clear, a resume) is a new file: the items start again. Nothing is read until a chat view asks for the feed, and
-/// nothing after it lets the feed go.
+/// nothing after it lets the feed go. The file's one tail (AgentFileTail) also folds the usage line and, once the
+/// budget has caught up to it, the budget's total, so each line the agent appends is decoded once (plan 050 R29).
 @MainActor
 final class LiveChatFeed {
     let tabID: UUID
@@ -20,7 +21,10 @@ final class LiveChatFeed {
     var onChange: ((_ added: [LiveChat.Item], _ reset: Bool) -> Void)?
 
     private weak var tab: TerminalTab?
-    private var reader: LiveChat.Reader?
+    /// The file's tail: the chat's items, the usage line and, while a budget is set, its total.
+    private(set) var tail: AgentFileTail?
+    /// A budget's total caught up from the file's first byte, to go onto `tail` on the next read (TokenBudgets).
+    private var budgetCatchUp: AgentFileTail?
     private var source: DispatchSourceFileSystemObject?
     private var timer: Timer?
     private var reading = false
@@ -104,7 +108,8 @@ final class LiveChatFeed {
         guard let found else { return }
         if found != path {
             path = found
-            reader = nil
+            tail = nil
+            budgetCatchUp = nil
             let had = !items.isEmpty
             items = []
             if had { onChange?([], true) }
@@ -127,8 +132,31 @@ final class LiveChatFeed {
         self.source = source
     }
 
-    /// Reads from where the last read ended to the end, off the main thread. A file that got shorter was rewritten:
-    /// it is read again from its start.
+    /// The tokens the budget counted so far, once it rides on this feed's tail.
+    var spent: Int? { tail?.projection(TokenSpend.self)?.total }
+
+    /// How full the agent's context is, from the same tail; nil for Command Code, whose usage line is not read.
+    var usage: AgentUsage? { tail?.projection(AgentUsage.Fold.self)?.usage }
+
+    /// The budget's total, read from the file's first byte to about where this feed is: it goes onto the feed's tail on
+    /// the next read, once read up to the same place in the same file.
+    func adoptBudget(_ caughtUp: AgentFileTail, path: String) {
+        guard path == self.path, tail?.projection(TokenSpend.self) == nil else { return }
+        budgetCatchUp = caughtUp
+        read()
+    }
+
+    /// The budget was cleared: the tail stops counting it.
+    func dropBudget() {
+        budgetCatchUp = nil
+        if !reading { tail?.remove(TokenSpend.self) }
+    }
+
+    /// The budget's total as far as it was read, to go on without this feed (its chat view closed).
+    var budgetTail: AgentFileTail? { tail?.keeping(only: TokenSpend.self) }
+
+    /// Reads from where the last read ended to the end, off the main thread. A file that got shorter was rewritten,
+    /// and another file in its place is another: it is read again from its tail.
     private func read() {
         guard let path else { return }
         if reading {
@@ -137,36 +165,46 @@ final class LiveChatFeed {
         }
         reading = true
         let agent = self.agent
-        let current = reader
+        let current = tail
+        let catchUp = budgetCatchUp
+        budgetCatchUp = nil
         Self.queue.async { [weak self] in
-            let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
-            var reader = current ?? LiveChat.Reader(agent: agent, start: LiveChat.Reader.start(size: size))
-            var restarted = false
-            if size < reader.offset {
-                reader = LiveChat.Reader(agent: agent, start: LiveChat.Reader.start(size: size))
-                restarted = true
+            var tail = current ?? Self.tail(agent)
+            let read = tail.read(path: path)
+            var lostBudget = false
+            if read.reset, tail.remove(TokenSpend.self) != nil {
+                // The total would count only the new tail, not the session: the budget reads it from its start again.
+                lostBudget = true
             }
-            var added: [LiveChat.Item] = []
-            if size > reader.offset, let handle = FileHandle(forReadingAtPath: path) {
-                try? handle.seek(toOffset: UInt64(reader.offset))
-                let data = (try? handle.read(upToCount: size - reader.offset)) ?? Data()
-                try? handle.close()
-                added = reader.feed(data)
-            }
-            let result = reader
+            var adopted = false
+            if let catchUp { adopted = tail.adopt(TokenSpend.self, from: catchUp, path: path) }
+            let added = tail.update(LiveChat.Projection.self) { $0.drain() } ?? []
+            let result = tail
+            let budget = lostBudget || (catchUp != nil && !adopted)
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.take(added, reader: result, path: path, restarted: restarted) }
+                MainActor.assumeIsolated {
+                    self?.take(added, tail: result, path: path, reset: read.reset, budget: budget)
+                }
             }
         }
     }
 
-    private func take(_ added: [LiveChat.Item], reader: LiveChat.Reader, path: String, restarted: Bool) {
+    /// A new tail: from `LiveChat.startBytes` before the file's end, with the usage line where it is read.
+    nonisolated private static func tail(_ agent: LiveChat.Agent) -> AgentFileTail {
+        var projections: [any AgentRecordProjection] = [LiveChat.Projection(format: agent)]
+        if agent != .commandCode { projections.append(AgentUsage.Fold(format: agent)) }
+        return AgentFileTail(format: agent, start: .last(LiveChat.startBytes), projections: projections)
+    }
+
+    private func take(_ added: [LiveChat.Item], tail: AgentFileTail, path: String, reset: Bool, budget: Bool) {
         reading = false
         guard path == self.path else { return }
-        // The budget counts what the agent appended, read when the chat reads it (TokenBudgets).
-        if let tab, restarted || reader.offset != self.reader?.offset { TokenBudgets.refresh(tab) }
-        self.reader = reader
-        if restarted {
+        let moved = reset || tail.offset != self.tail?.offset
+        self.tail = tail
+        if TokenBudgets.budgets[tabID] == nil { self.tail?.remove(TokenSpend.self) }
+        // The budget counts what the agent appended: on this tail once it caught up, else read by itself (TokenBudgets).
+        if let tab, budget || moved && spent == nil { TokenBudgets.refresh(tab) }
+        if reset {
             items = added
             onChange?(added, true)
         } else if !added.isEmpty {
@@ -208,6 +246,9 @@ enum LiveChatWatch {
 
     /// The tab's chat view closed: its feed stops.
     static func release(_ tab: TerminalTab) {
-        feeds.removeValue(forKey: tab.id)?.stop()
+        guard let feed = feeds.removeValue(forKey: tab.id) else { return }
+        feed.stop()
+        // The budget's total goes on from where the feed read it, when the chat shows again.
+        if let path = feed.path, let budget = feed.budgetTail { TokenBudgets.keep(tab.id, path: path, tail: budget) }
     }
 }

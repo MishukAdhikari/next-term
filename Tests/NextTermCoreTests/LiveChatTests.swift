@@ -227,4 +227,136 @@ import Testing
         #expect(LiveChat.Agent(.claude) == .claude && LiveChat.Agent(.codex) == .codex && LiveChat.Agent(.commandCode) == .commandCode)
         #expect(LiveChat.Agent(.gemini) == nil && LiveChat.Agent(.opencode) == nil)
     }
+
+    // MARK: One tail for the chat, the usage line and the budget (plan 050 U5)
+
+    /// Counts every record it is handed, and the lines they came in.
+    private struct Counting: AgentRecordProjection {
+        var records = 0
+        var lines: [Int] = []
+        var markers: [Data]? { nil }
+        mutating func take(_ record: AgentRecord) { records += 1 }
+        mutating func take(_ records: [AgentRecord], at offset: Int) {
+            self.records += records.count
+            lines.append(offset)
+        }
+        mutating func reset() { self = Counting() }
+    }
+
+    private static func assistant(_ id: String, _ text: String, input: Int, output: Int) -> String {
+        #"{"type":"assistant","message":{"id":"\#(id)","model":"claude-opus-5-5","content":[{"type":"text","text":"\#(text)"}],"usage":{"input_tokens":\#(input),"cache_creation_input_tokens":0,"cache_read_input_tokens":100,"output_tokens":\#(output)}}}"#
+    }
+
+    private static let prompt = #"{"type":"user","message":{"content":"Fix the login test"}}"#
+
+    private func file(_ text: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("nt-chat-tail-\(UUID().uuidString).jsonl")
+        try Data(text.utf8).write(to: url)
+        return url
+    }
+
+    private func append(_ text: String, to url: URL) throws {
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(text.utf8))
+        try handle.close()
+    }
+
+    private func drain(_ tail: inout AgentFileTail) -> [LiveChat.Kind] {
+        (tail.update(LiveChat.Projection.self) { $0.drain() } ?? []).map(\.kind)
+    }
+
+    @Test func theChatTheUsageLineAndTheBudgetReadAnAppendOnce() throws {
+        let url = try file(Self.prompt + "\n")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var tail = AgentFileTail(format: .claude, projections: [
+            LiveChat.Projection(format: .claude, masks: false), TokenSpend(kind: .claude), AgentUsage.Fold(format: .claude), Counting(),
+        ])
+        tail.read(path: url.path)
+        #expect(drain(&tail) == [.user("Fix the login test")])
+        #expect(tail.decodedLines == 1)
+        try append(Self.assistant("m1", "Found it.", input: 10, output: 5) + "\n", to: url)
+        tail.read(path: url.path)
+        // One more line decoded, its two records (text and usage) handed to each projection once.
+        #expect(tail.decodedLines == 2)
+        #expect(tail.projection(Counting.self)?.records == 3 && tail.projection(Counting.self)?.lines.count == 2)
+        #expect(drain(&tail) == [.text("Found it.")])
+        #expect(tail.projection(TokenSpend.self)?.total == 15)
+        #expect(tail.projection(AgentUsage.Fold.self)?.usage?.used == 110)
+        // The same as each read by itself.
+        var spend = TokenSpend(kind: .claude)
+        spend.feed(try Data(contentsOf: url))
+        #expect(spend.total == 15)
+        var reader = LiveChat.Reader(agent: .claude, masks: false)
+        #expect(reader.feed(try Data(contentsOf: url)).map(\.kind) == [.user("Fix the login test"), .text("Found it.")])
+    }
+
+    @Test func theBudgetCaughtUpFromTheStartRidesOnTheChatsTail() throws {
+        // Long enough that the chat starts inside it, after the first message.
+        let first = Self.assistant("m1", String(repeating: "x", count: 300), input: 1_000, output: 1)
+        let url = try file(first + "\n" + Self.prompt + "\n")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var chat = AgentFileTail(format: .claude, start: .last(100), projections: [LiveChat.Projection(format: .claude, masks: false)])
+        chat.read(path: url.path)
+        #expect(drain(&chat) == [.user("Fix the login test")])
+        // The budget from the first byte, behind the chat: it is read up to the chat's place, then moved onto it.
+        var budget = AgentFileTail(format: .claude, projections: [TokenSpend(kind: .claude)])
+        budget.read(path: url.path, upTo: 10)
+        let adopted1 = chat.adopt(TokenSpend.self, from: budget, path: url.path)
+        #expect(adopted1)
+        #expect(chat.projection(TokenSpend.self)?.total == 1_001)
+        try append(Self.assistant("m2", "Done.", input: 10, output: 5) + "\n", to: url)
+        chat.read(path: url.path)
+        #expect(drain(&chat) == [.text("Done.")])
+        var whole = TokenSpend(kind: .claude)
+        whole.feed(try Data(contentsOf: url))
+        #expect(chat.projection(TokenSpend.self)?.total == whole.total && whole.total == 1_016)
+        // Taken back out with its place, it reads on by itself.
+        var alone = try #require(chat.keeping(only: TokenSpend.self))
+        #expect(alone.projections.count == 1 && alone.offset == chat.offset)
+        try append(Self.assistant("m3", "More.", input: 1, output: 1) + "\n", to: url)
+        alone.read(path: url.path)
+        #expect(alone.projection(TokenSpend.self)?.total == 1_018)
+        let removed = chat.remove(TokenSpend.self)
+        #expect(removed != nil && chat.projection(TokenSpend.self) == nil)
+    }
+
+    @Test func aBudgetOfAnotherFileIsReadAgainAndOneAheadIsNotAdopted() throws {
+        let one = try file(Self.prompt + "\n")
+        let two = try file(Self.prompt + "\n" + Self.prompt + "\n")
+        defer {
+            try? FileManager.default.removeItem(at: one)
+            try? FileManager.default.removeItem(at: two)
+        }
+        var chat = AgentFileTail(format: .claude, projections: [LiveChat.Projection(format: .claude)])
+        chat.read(path: one.path)
+        // Another file's total: it starts again on this file, from its first byte, before it is adopted.
+        try append(Self.assistant("m1", "Hi.", input: 3, output: 4) + "\n", to: two)
+        var budget = AgentFileTail(format: .claude, projections: [TokenSpend(kind: .claude)])
+        budget.read(path: two.path)
+        #expect(budget.projection(TokenSpend.self)?.total == 7)
+        let adopted2 = chat.adopt(TokenSpend.self, from: budget, path: one.path)
+        #expect(adopted2)
+        #expect(chat.projection(TokenSpend.self)?.total == 0)
+        let removed = chat.remove(TokenSpend.self)
+        #expect(removed != nil)
+        // One read further than the chat is not.
+        var ahead = AgentFileTail(format: .claude, projections: [TokenSpend(kind: .claude)])
+        try append(Self.prompt + "\n", to: one)
+        ahead.read(path: one.path)
+        let adopted3 = chat.adopt(TokenSpend.self, from: ahead, path: one.path)
+        #expect(!adopted3)
+    }
+
+    @Test func aFileCutShortStartsTheChatAgain() throws {
+        let url = try file(Self.prompt + "\n")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var tail = AgentFileTail(format: .claude, start: .last(LiveChat.startBytes), projections: [LiveChat.Projection(format: .claude)])
+        tail.read(path: url.path)
+        #expect(drain(&tail).count == 1)
+        try Data((#"{"type":"user","message":{"content":"Again"}}"# + "\n").utf8).write(to: url)
+        let read = tail.read(path: url.path)
+        #expect(read.reset)
+        #expect(drain(&tail) == [.user("Again")])
+    }
 }

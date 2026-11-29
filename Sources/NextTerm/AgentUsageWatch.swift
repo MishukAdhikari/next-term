@@ -4,7 +4,8 @@ import NextTermCore
 
 /// How full each local Claude Code and Codex tab's context is (`AgentUsage`), read every few seconds from the transcript
 /// its own screen writes: its tail when first found, then only what was appended (an `AgentFileTail` folding the
-/// records into the usage line). The tab shows it as a small gauge after its title and in
+/// records into the usage line). A tab whose chat view is open is read by its chat's feed instead, whose tail folds the
+/// usage line too, so the file is decoded once (plan 050 R29). The tab shows it as a small gauge after its title and in
 /// its tooltip; `list_tabs` gives it as `context`. Started by the first tab that asks; stopped when no agent tab is left.
 @MainActor
 final class AgentUsageWatch {
@@ -59,6 +60,7 @@ final class AgentUsageWatch {
         var probes: [Probe] = []
         var live = Set<UUID>()
         var agents = false
+        var changed = false
         for tab in app.controllers.flatMap(\.tabs) {
             // Any local agent counts, as it does for contextUsage, so a tab that asks never restarts a clock this stops.
             if tab.localAgent != nil { agents = true }
@@ -66,6 +68,12 @@ final class AgentUsageWatch {
             let pid = tcgetpgrp(tab.view.process.childfd)
             guard pid > 0 else { continue }
             live.insert(tab.id)
+            // The chat's feed reads this file already, and folds the usage line as it does.
+            if let feed = LiveChatWatch.existingFeed(tab.id), feed.path != nil, feed.agent == kind {
+                read[tab.id] = nil
+                if let found = feed.usage, usage[tab.id] != found { usage[tab.id] = found; changed = true }
+                continue
+            }
             probes.append(Probe(tab: tab.id, kind: kind, agent: agent, pid: pid, resumed: agent.resumedID(in: tab.status.command),
                                 known: read[tab.id], home: home))
         }
@@ -76,6 +84,7 @@ final class AgentUsageWatch {
             timer?.invalidate()
             timer = nil
         }
+        if changed { app.controllers.forEach { $0.refresh() } }
         guard !probes.isEmpty else { return }
         busy = true
         let paths = claudePaths

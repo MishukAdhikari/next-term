@@ -28,42 +28,9 @@ import Testing
         try decode(name, format).flatMap { $0.records.map(\.kind) }
     }
 
-    /// Today's chat items from the records, by today's rules: what it dropped dropped, outputs cut, sidechains left out.
-    /// U5 turns this into LiveChat's own projection.
-    static func chatKinds(_ records: [AgentRecord]) -> [LiveChat.Kind] {
-        records.compactMap { (record: AgentRecord) -> LiveChat.Kind? in
-            if record.isSidechain { return nil }
-            switch record.kind {
-            case .prompt(let prompt):
-                if !prompt.text.isEmpty { return .user(prompt.text) }
-                return prompt.images.isEmpty ? nil : .user("[Image]")
-            case .text(let text): return .text(text)
-            case .thought(let text): return .thinking(text)
-            case .toolCall(let call):
-                var diff: LiveChat.Diff?
-                if let first = call.edits.first {
-                    diff = LiveChat.Diff(path: first.path, lines: call.edits.flatMap(\.lines))
-                }
-                return .tool(LiveChat.ToolCall(id: call.id, name: call.name, summary: call.summary, diff: diff, plan: call.plan))
-            case .toolResult(let result):
-                return .result(callID: result.callID, output: LiveChat.cut(result.output), isError: result.isError)
-            case .compacted: return .compacted
-            case .turnEnd(let ms): return .turnEnd(durationMs: ms)
-            case .error(let text, _): return .error(text)
-            case .queue(.enqueued(let text, let shown)): return .queued(text, shown: shown)
-            case .queue(.dequeued(let text)): return .unqueued(text)
-            case .queue(.cleared): return .unqueuedAll
-            case .unknown(let type?) where !type.hasPrefix("system:"): return .unknown(type)
-            case .unknown, .usage, .quiet, .interrupt, .toolExit: return nil
-            }
-        }
-    }
-
-    /// The chat items the records give, with ids as LiveChat makes them.
-    static func chatItems(_ lines: [(offset: Int, records: [AgentRecord])]) -> [LiveChat.Item] {
-        lines.flatMap { line in
-            chatKinds(line.records).enumerated().map { LiveChat.Item(id: "\(line.offset)#\($0.offset)", kind: $0.element) }
-        }
+    /// The chat items the records give, line by line, with ids as LiveChat makes them (its projection, plan 050 U5).
+    static func chatItems(_ lines: [(offset: Int, records: [AgentRecord])], _ format: AgentFormat) -> [LiveChat.Item] {
+        lines.flatMap { LiveChat.items($0.records, at: $0.offset, format: format, masks: false) }
     }
 
     // MARK: Same content as today
@@ -78,7 +45,7 @@ import Testing
     func recordsCarryTodaysChatItems(name: String, format: AgentFormat) throws {
         var reader = LiveChat.Reader(agent: format, masks: false)
         let today = reader.feed(try data(name))
-        #expect(Self.chatItems(try decode(name, format)) == today)
+        #expect(Self.chatItems(try decode(name, format), format) == today)
     }
 
     @Test func theOldNamesAreTheFormat() {

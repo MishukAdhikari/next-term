@@ -6,11 +6,20 @@ import Foundation
 public protocol AgentRecordProjection: Sendable {
     /// Feeds it one record, in the file's order.
     mutating func take(_ record: AgentRecord)
+    /// Feeds it one line's records, with where the line starts in the file: what a projection whose items are named by
+    /// their place reads. By default each record goes to `take`.
+    mutating func take(_ records: [AgentRecord], at offset: Int)
     /// The file started again (cut short, or replaced): everything taken is forgotten.
     mutating func reset()
     /// Only a line holding one of these bytes can give it a record it takes, so the others need not be decoded; nil
     /// when every line can.
     var markers: [Data]? { get }
+}
+
+extension AgentRecordProjection {
+    public mutating func take(_ records: [AgentRecord], at offset: Int) {
+        for record in records { take(record) }
+    }
 }
 
 /// Splits bytes into lines: a line not yet ended waits for the bytes that end it.
@@ -87,7 +96,9 @@ public struct AgentFileTail: Sendable {
     /// Started inside the file: the line the start falls in is dropped.
     private var skipFirst: Bool
     /// The bytes a decoded line must hold, nil for every line: the union of the projections' markers.
-    private let markers: [Data]?
+    private var markers: [Data]?
+    /// How many lines were decoded: each once, whatever number of projections read it.
+    public private(set) var decodedLines = 0
 
     /// `offset`: where the first `feed` starts, for bytes handed in rather than read; `read` sets it from `start`.
     public init(format: AgentFormat, start: Start = .beginning, offset: Int = 0, projections: [any AgentRecordProjection]) {
@@ -96,11 +107,12 @@ public struct AgentFileTail: Sendable {
         self.offset = offset
         self.skipFirst = offset > 0
         self.projections = projections
-        if projections.contains(where: { $0.markers == nil }) {
-            markers = nil
-        } else {
-            markers = projections.flatMap { $0.markers ?? [] }
-        }
+        self.markers = Self.markers(projections)
+    }
+
+    private static func markers(_ projections: [any AgentRecordProjection]) -> [Data]? {
+        if projections.contains(where: { $0.markers == nil }) { return nil }
+        return projections.flatMap { $0.markers ?? [] }
     }
 
     /// The projection of this type, as fed so far.
@@ -109,6 +121,56 @@ public struct AgentFileTail: Sendable {
             if let found = projection as? P { return found }
         }
         return nil
+    }
+
+    /// Changes the projection of this type in place, giving what `body` gives; nil when there is none.
+    @discardableResult
+    public mutating func update<P: AgentRecordProjection, R>(_ type: P.Type, _ body: (inout P) -> R) -> R? {
+        guard let index = projections.firstIndex(where: { $0 is P }), var found = projections[index] as? P else { return nil }
+        let result = body(&found)
+        projections[index] = found
+        return result
+    }
+
+    /// Adds a projection that has read the file up to where this tail is: it takes every line from here on. One of
+    /// the same type is replaced.
+    public mutating func add(_ projection: any AgentRecordProjection) {
+        let type = ObjectIdentifier(Swift.type(of: projection))
+        projections.removeAll { ObjectIdentifier(Swift.type(of: $0)) == type }
+        projections.append(projection)
+        markers = Self.markers(projections)
+    }
+
+    /// Takes the projection of this type out, giving it as it was.
+    @discardableResult
+    public mutating func remove<P: AgentRecordProjection>(_ type: P.Type) -> P? {
+        guard let index = projections.firstIndex(where: { $0 is P }) else { return nil }
+        let found = projections.remove(at: index) as? P
+        markers = Self.markers(projections)
+        return found
+    }
+
+    /// This tail with only the projection of this type: the same file, the same place, the same line not yet ended.
+    /// Nil when it has none.
+    public func keeping<P: AgentRecordProjection>(only type: P.Type) -> AgentFileTail? {
+        guard let found = projection(type) else { return nil }
+        var copy = self
+        copy.projections = [found]
+        copy.markers = Self.markers(copy.projections)
+        return copy
+    }
+
+    /// Moves `other`'s projection of this type onto this tail, so one read of the file feeds both from here on:
+    /// `other` (which started where this one did not, such as the file's first byte) reads the file at `path` up to
+    /// where this tail is, and is adopted only if it is then the same file at the same place. False, with nothing
+    /// changed here, when it is not.
+    public mutating func adopt<P: AgentRecordProjection>(_ type: P.Type, from other: AgentFileTail, path: String) -> Bool {
+        guard identity != nil, other.format == format else { return false }
+        var other = other
+        if other.offset < offset || other.identity != identity { other.read(path: path, upTo: offset) }
+        guard other.identity == identity, other.offset == offset, let found = other.projection(type) else { return false }
+        add(found)
+        return true
     }
 
     /// Feeds the bytes that follow `offset` in the file: each line they complete is decoded and its records handed to
@@ -126,11 +188,11 @@ public struct AgentFileTail: Sendable {
             }
             if let markers, !markers.contains(where: { line.range(of: $0) != nil }) { continue }
             let records = AgentRecordDecoder.records(line: line, format: format)
+            decodedLines += 1
             guard !records.isEmpty else { continue }
-            for record in records {
-                for index in projections.indices { projections[index].take(record) }
-            }
-            decoded.append(Line(offset: lineStart + start, records: records))
+            let at = lineStart + start
+            for index in projections.indices { projections[index].take(records, at: at) }
+            decoded.append(Line(offset: at, records: records))
         }
         return decoded
     }
@@ -146,17 +208,17 @@ public struct AgentFileTail: Sendable {
 
     /// Reads what the file at `path` gained since the last read. A file shorter than where the reading is, or another
     /// file in its place, starts again: the projections are reset and the reading goes back to `start`. Nothing is read
-    /// from a file that cannot be opened.
+    /// from a file that cannot be opened. `upTo`: read no further than this byte, for a tail catching up to another.
     @discardableResult
-    public mutating func read(path: String) -> Read {
+    public mutating func read(path: String, upTo limit: Int? = nil) -> Read {
         guard let handle = FileHandle(forReadingAtPath: path) else { return Read(bytes: 0, reset: false) }
         defer { try? handle.close() }
         var info = stat()
         guard fstat(handle.fileDescriptor, &info) == 0 else { return Read(bytes: 0, reset: false) }
-        let size = Int(info.st_size)
+        let size = min(Int(info.st_size), limit ?? Int.max)
         let found = Identity(device: Int(info.st_dev), inode: UInt64(info.st_ino))
         var restarted = false
-        if identity != found || size < offset {
+        if identity != found || Int(info.st_size) < offset {
             restarted = identity != nil
             reset()
             identity = found
