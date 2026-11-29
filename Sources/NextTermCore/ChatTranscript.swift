@@ -73,18 +73,50 @@ public struct ChatTool: Equatable, Sendable {
     /// caps what it draws until Show all, MCP gets it all.
     public let output: String
     public let expanded: Bool
+    /// The rows of the subagent it started (a Task's, plan 050 R13): they show when the row unfolds, as a group's do.
+    public let children: [ChatBlock]
 
-    public init(callID: String, title: String, kind: String, status: ACPSession.ToolCall.Status, output: String, expanded: Bool) {
+    public init(callID: String, title: String, kind: String, status: ACPSession.ToolCall.Status, output: String, expanded: Bool,
+                children: [ChatBlock] = []) {
         self.callID = callID
         self.title = title
         self.kind = kind
         self.status = status
         self.output = output
         self.expanded = expanded
+        self.children = children
+    }
+
+    /// The same row with these children.
+    public func with(children: [ChatBlock]) -> ChatTool {
+        ChatTool(callID: callID, title: title, kind: kind, status: status, output: output, expanded: expanded, children: children)
     }
 
     /// The title the row shows: the kind when the agent sent no title.
     public var shownTitle: String { title.isEmpty ? kind : title }
+
+    /// The tools its subagent called, and how many of them failed, at every depth: a failure shows on the folded row.
+    public var childTools: Int { Self.tools(in: children).count }
+    public var failedChildren: Int { Self.tools(in: children).filter { $0.status == .failed }.count }
+
+    /// Every tool row in `blocks`, a group's members and a tool's children among them.
+    public static func tools(in blocks: [ChatBlock]) -> [ChatTool] {
+        blocks.flatMap { (block: ChatBlock) -> [ChatTool] in
+            switch block.content {
+            case .tool(let tool): return [tool] + tools(in: tool.children)
+            case .group(let group): return tools(in: group.members)
+            default: return []
+            }
+        }
+    }
+
+    /// The row's words about its subagent's tools, when it has any: "3 tools", "3 tools · 1 failed".
+    public var childWords: String? {
+        let count = childTools
+        guard count > 0 else { return nil }
+        let failed = failedChildren
+        return (count == 1 ? "1 tool" : "\(count) tools") + (failed > 0 ? " \u{00B7} \(failed) failed" : "")
+    }
 
     /// What the native view draws of an expanded output before Show all: at most `lineCap` lines, each at most
     /// `lineCharacters` long, and `characterCap` in all, so one huge line (minified JSON, base64) isn't laid out whole on
@@ -362,16 +394,8 @@ public enum ChatTranscript {
                                           thinking: isLast && session.working)
                 blocks.append(ChatBlock(id: id, content: .thought(thought)))
             case .tool(let callID):
-                guard let call = session.tools[callID] else { continue }
-                let toolID = "tool:" + callID
-                let tool = ChatTool(callID: callID, title: call.title, kind: call.kind, status: call.status, output: call.output,
-                                    expanded: expanded.contains(toolID))
-                blocks.append(ChatBlock(id: toolID, content: .tool(tool)))
-                for (number, change) in call.changes.enumerated() {
-                    let row = ChatChange(toolID: callID, path: change.path, added: change.added, removed: change.removed,
-                                         created: change.created)
-                    blocks.append(ChatBlock(id: "change:\(callID):\(number)", content: .change(row)))
-                }
+                var built: Set<String> = []
+                blocks += toolBlocks(callID, in: session, expanded: expanded, built: &built)
             case .plan:
                 guard index == lastPlan else { continue }
                 blocks.append(ChatBlock(id: "plan", content: .plan(session.plan)))
@@ -386,6 +410,26 @@ public enum ChatTranscript {
             case .quiet(let quiet):
                 blocks.append(ChatBlock(id: id, content: .quiet(quiet.expanded(expanded.contains(id)))))
             }
+        }
+        return blocks
+    }
+
+    /// A tool's row and its change rows, its subagent's calls (plan 050 R13) as its children, each once.
+    static func toolBlocks(_ callID: String, in session: ACPSession, expanded: Set<String>, built: inout Set<String>) -> [ChatBlock] {
+        guard let call = session.tools[callID], !built.contains(callID) else { return [] }
+        built.insert(callID)
+        let toolID = "tool:" + callID
+        var children: [ChatBlock] = []
+        for child in session.children[callID] ?? [] {
+            children += toolBlocks(child, in: session, expanded: expanded, built: &built)
+        }
+        let tool = ChatTool(callID: callID, title: call.title, kind: call.kind, status: call.status, output: call.output,
+                            expanded: expanded.contains(toolID), children: children)
+        var blocks: [ChatBlock] = [ChatBlock(id: toolID, content: .tool(tool))]
+        for (number, change) in call.changes.enumerated() {
+            let row = ChatChange(toolID: callID, path: change.path, added: change.added, removed: change.removed,
+                                 created: change.created)
+            blocks.append(ChatBlock(id: "change:\(callID):\(number)", content: .change(row)))
         }
         return blocks
     }
@@ -481,8 +525,10 @@ public enum ChatTranscript {
             return [head] + thought.text.components(separatedBy: "\n").map { "  " + $0 }
         case .tool(let tool):
             let head = tool.glyph + " " + tool.shownTitle + " \u{00B7} " + tool.statusWord
-            guard tool.expanded, !tool.output.isEmpty else { return [head] }
-            return [head] + tool.output.components(separatedBy: "\n").map { "    " + $0 }
+            // A subagent's rows always: an agent reads what the subagent did.
+            let children: [String] = tool.children.flatMap { plainLines($0).map { "  " + $0 } }
+            guard tool.expanded, !tool.output.isEmpty else { return [head] + children }
+            return [head] + tool.output.components(separatedBy: "\n").map { "    " + $0 } + children
         case .group(let group):
             let head = "\u{2713} " + group.title
             guard group.expanded else { return [head] }

@@ -70,8 +70,8 @@ public enum ACPTranscript {
             let first = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
             return [Line(fit("\u{2234} " + ACPSession.oneLine(first, limit: 400), width), .dim)]
         case .tool(let id):
-            guard let call = session.tools[id] else { return [] }
-            return tool(call, width: width)
+            var seen: Set<String> = []
+            return toolTree(id, in: session, width: width, depth: 0, seen: &seen)
         case .plan:
             return session.plan.map { entry in
                 let mark: String
@@ -94,6 +94,17 @@ public enum ACPTranscript {
         case .quiet(let quiet):
             return wrap(quiet.text, width: width, first: "\u{00B7} ", rest: "  ").map { Line($0, .dim) }
         }
+    }
+
+    /// A tool's lines, then its subagent's calls set in under it (plan 050 R13), each once.
+    static func toolTree(_ id: String, in session: ACPSession, width: Int, depth: Int, seen: inout Set<String>) -> [Line] {
+        guard let call = session.tools[id], seen.insert(id).inserted else { return [] }
+        let lead = String(repeating: "  ", count: depth)
+        var lines = tool(call, width: max(width - lead.count, 1)).map { Line(lead + $0.text, $0.style) }
+        for child in session.children[id] ?? [] {
+            lines += toolTree(child, in: session, width: width, depth: depth + 1, seen: &seen)
+        }
+        return lines
     }
 
     static func tool(_ call: ACPSession.ToolCall, width: Int) -> [Line] {

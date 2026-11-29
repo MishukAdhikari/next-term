@@ -68,9 +68,14 @@ public enum ChatPresentation {
         for block in blocks {
             switch block.content {
             case .tool(let tool):
-                let shownTool = relative(tool, folder: folder, home: home)
+                var shownTool = relative(tool, folder: folder, home: home)
+                // A subagent's rows follow the same rules, and the files it changed are its turn's (plan 050 R13).
+                if !tool.children.isEmpty {
+                    shownTool = shownTool.with(children: shown(tool.children, folder: folder, home: home, expanded: expanded))
+                    turnChanges += changes(in: shownTool.children)
+                }
                 let shownBlock = ChatBlock(id: block.id, content: .tool(shownTool))
-                if lookUps.contains(tool.kind), tool.status == .completed {
+                if lookUps.contains(tool.kind), tool.status == .completed, tool.children.isEmpty {
                     run.append(shownBlock)
                 } else {
                     flush()
@@ -97,6 +102,17 @@ public enum ChatPresentation {
         }
         flush()
         return out
+    }
+
+    /// The change rows in `blocks`, a tool's children's among them.
+    static func changes(in blocks: [ChatBlock]) -> [ChatChange] {
+        blocks.flatMap { (block: ChatBlock) -> [ChatChange] in
+            switch block.content {
+            case .change(let change): return [change]
+            case .tool(let tool): return changes(in: tool.children)
+            default: return []
+            }
+        }
     }
 
     /// "3 files changed +40 −12", "1 file changed +2 −0", or nil when nothing changed.
@@ -129,7 +145,7 @@ public enum ChatPresentation {
         let title = shorten(tool.title, folder: folder, home: home)
         guard title != tool.title else { return tool }
         return ChatTool(callID: tool.callID, title: title, kind: tool.kind, status: tool.status, output: tool.output,
-                        expanded: tool.expanded)
+                        expanded: tool.expanded, children: tool.children)
     }
 
     static func relative(_ change: ChatChange, folder: String?, home: String?) -> ChatChange {

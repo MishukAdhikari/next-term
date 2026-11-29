@@ -50,6 +50,8 @@ public struct ACPSession: Sendable {
         /// The text the tool call shows (its output), joined.
         public var output: String
         public var changes: [FileChange]
+        /// The call (a Task) whose subagent made this one, when the driver says (plan 050 R13).
+        public var parent: String? = nil
     }
 
     public struct PlanEntry: Equatable, Sendable {
@@ -115,8 +117,13 @@ public struct ACPSession: Sendable {
                                     "text": .string(quiet.text)])])
     }
 
+    /// The field of a `tool_call` update Next Term's own drivers name a subagent's Task in (`parentUpdate`): not ACP's.
+    public static let parentKey = "nexttermParentToolCallId"
+
     public private(set) var items: [Item] = []
     public private(set) var tools: [String: ToolCall] = [:]
+    /// The calls each Task's subagent made, by the Task's id, in order: they are its rows, not the conversation's.
+    public private(set) var children: [String: [String]] = [:]
     public private(set) var plan: [PlanEntry] = []
     public private(set) var pending: Permission?
     /// A turn is running: from the prompt until the agent answers it.
@@ -199,7 +206,17 @@ public struct ACPSession: Sendable {
             guard let id = update["toolCallId"]?.string else { return }
             var call = ToolCall(id: id, title: "", kind: "other", status: .pending, output: "", changes: [])
             merge(update, into: &call)
-            if tools[id] == nil { items.append(.tool(id)) }
+            if tools[id] == nil {
+                // A subagent's call under its Task, when the Task is known and is not this call.
+                if let parent = update[Self.parentKey]?.string, parent != id, tools[parent] != nil {
+                    call.parent = parent
+                    children[parent, default: []].append(id)
+                } else {
+                    items.append(.tool(id))
+                }
+            } else {
+                call.parent = tools[id]?.parent
+            }
             tools[id] = call
         case "tool_call_update":
             guard let id = update["toolCallId"]?.string else { return }
@@ -308,9 +325,16 @@ public struct ACPSession: Sendable {
 
     /// Every call of the current turn still waiting or running ends as stopped.
     private mutating func stopOpenCalls() {
+        var calls: [String] = []
         for item in items[turnStart...] {
-            guard case .tool(let callID) = item, tools[callID]?.status.isOpen == true else { continue }
-            settle(callID, as: .stopped)
+            if case .tool(let callID) = item { calls.append(callID) }
+        }
+        // A subagent's calls stop with its Task.
+        var seen: Set<String> = []
+        while let callID = calls.popLast() {
+            guard seen.insert(callID).inserted else { continue }
+            calls += children[callID] ?? []
+            if tools[callID]?.status.isOpen == true { settle(callID, as: .stopped) }
         }
     }
 

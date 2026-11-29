@@ -35,11 +35,14 @@ public struct AgentRecord: Equatable, Sendable {
     public var isSidechain: Bool
     /// The subagent that wrote it, when the record names one.
     public var agentID: String?
+    /// The tool call (a Task) whose subagent wrote it, when the record names it (stream-json's parent_tool_use_id).
+    public var ownerToolID: String?
 
-    public init(_ kind: Kind, isSidechain: Bool = false, agentID: String? = nil) {
+    public init(_ kind: Kind, isSidechain: Bool = false, agentID: String? = nil, ownerToolID: String? = nil) {
         self.kind = kind
         self.isSidechain = isSidechain
         self.agentID = agentID
+        self.ownerToolID = ownerToolID
     }
 
     public enum Kind: Equatable, Sendable {
@@ -172,11 +175,13 @@ public struct AgentRecord: Equatable, Sendable {
         /// A subagent's run: its id, and whether it goes on in the background.
         public var agentID: String?
         public var background: Bool
+        /// A command left running in the background: its task's id (Claude Code's backgroundTaskId).
+        public var backgroundTaskID: String?
         public var images: [Image]
 
         public init(callID: String?, output: String, isError: Bool = false, exitCode: Int? = nil, rejected: Bool = false,
                     interrupted: Bool = false, filePath: String? = nil, fileAction: FileAction? = nil, patch: [Hunk]? = nil,
-                    agentID: String? = nil, background: Bool = false, images: [Image] = []) {
+                    agentID: String? = nil, background: Bool = false, backgroundTaskID: String? = nil, images: [Image] = []) {
             self.callID = callID
             self.output = output
             self.isError = isError
@@ -188,6 +193,7 @@ public struct AgentRecord: Equatable, Sendable {
             self.patch = patch
             self.agentID = agentID
             self.background = background
+            self.backgroundTaskID = backgroundTaskID
             self.images = images
         }
     }
@@ -251,10 +257,35 @@ public struct AgentRecord: Equatable, Sendable {
 
         public var kind: Kind
         public var text: String
+        /// A background task's end, when the notice names one.
+        public var task: TaskNotice?
 
-        public init(_ kind: Kind, _ text: String) {
+        public init(_ kind: Kind, _ text: String, task: TaskNotice? = nil) {
             self.kind = kind
             self.text = text
+            self.task = task
+        }
+    }
+
+    /// A background task's end, as Claude Code's task-notification tells it: which task (a subagent's id, or a
+    /// command's), the call that started it, how it ended, and its usage when given.
+    public struct TaskNotice: Equatable, Sendable {
+        public var taskID: String?
+        public var toolUseID: String?
+        /// completed, failed, killed.
+        public var status: String?
+        public var summary: String
+        public var durationMs: Int?
+        public var toolUses: Int?
+
+        public init(taskID: String?, toolUseID: String? = nil, status: String? = nil, summary: String = "", durationMs: Int? = nil,
+                    toolUses: Int? = nil) {
+            self.taskID = taskID
+            self.toolUseID = toolUseID
+            self.status = status
+            self.summary = summary
+            self.durationMs = durationMs
+            self.toolUses = toolUses
         }
     }
 

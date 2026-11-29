@@ -49,13 +49,17 @@ public enum LiveChat {
         public var summary: String
         public var diffs: [Diff]
         public var plan: [PlanStep]?
+        /// Asked to run on in the background (run_in_background).
+        public var background: Bool
 
-        public init(id: String?, name: String, summary: String, diff: Diff? = nil, diffs: [Diff] = [], plan: [PlanStep]? = nil) {
+        public init(id: String?, name: String, summary: String, diff: Diff? = nil, diffs: [Diff] = [], plan: [PlanStep]? = nil,
+                    background: Bool = false) {
             self.id = id
             self.name = name
             self.summary = summary
             self.diffs = diff.map { [$0] + diffs } ?? diffs
             self.plan = plan
+            self.background = background
         }
 
         /// The first file's change.
@@ -70,6 +74,9 @@ public enum LiveChat {
         case exit(Int)
     }
 
+    /// A background task's end (Claude Code's task-notification): which task, the call that started it, how it ended.
+    public typealias TaskEnd = AgentRecord.TaskNotice
+
     public enum Kind: Equatable, Sendable {
         /// What the user typed.
         case user(String)
@@ -83,6 +90,11 @@ public enum LiveChat {
         case result(callID: String?, output: String, isError: Bool)
         /// How the call with this id ended, told apart from its answer.
         case ended(callID: String?, CallEnd)
+        /// The call with this id started a subagent or a background task (`taskID`: the agent's id, or the command's
+        /// task id), which goes on after its answer when `background`.
+        case launched(callID: String?, taskID: String?, background: Bool)
+        /// A background task ended (plan 050 R13).
+        case taskEnded(TaskEnd)
         /// The user stopped the turn (Esc in Claude Code, Codex's turn_aborted).
         case interrupted
         /// The change a tool's answer says it made (Claude Code's structuredPatch and create or update), for the call
@@ -111,14 +123,55 @@ public enum LiveChat {
     }
 
     /// One item of the chat. Its id is where its line starts in the file and which block of the line it is, the same
-    /// on every read.
+    /// on every read (a subagent's own file's items start with its name). A subagent's item names whose it is: the
+    /// Task call that started it, or its agent's id, which that call's answer names (plan 050 R13).
     public struct Item: Equatable, Sendable {
         public let id: String
         public var kind: Kind
+        /// The call (a Task) whose subagent wrote it.
+        public var ownerCall: String?
+        /// The subagent that wrote it, when its call is not named.
+        public var ownerAgent: String?
 
-        public init(id: String, kind: Kind) {
+        public init(id: String, kind: Kind, ownerCall: String? = nil, ownerAgent: String? = nil) {
             self.id = id
             self.kind = kind
+            self.ownerCall = ownerCall
+            self.ownerAgent = ownerAgent
+        }
+
+        /// The main conversation's, not a subagent's.
+        public var isMain: Bool { ownerCall == nil && ownerAgent == nil }
+    }
+
+    /// A subagent's own file beside a Claude Code session file (`<session>/subagents/agent-<id>.jsonl`), and the Task
+    /// call that started it when its meta file names it.
+    public struct Subagent: Equatable, Hashable, Sendable {
+        public let path: String
+        public let agentID: String
+        public let toolUseID: String?
+
+        public init(path: String, agentID: String, toolUseID: String?) {
+            self.path = path
+            self.agentID = agentID
+            self.toolUseID = toolUseID
+        }
+    }
+
+    /// The subagent files of the Claude Code session file at `sessionPath`, by name: none for another agent's file or
+    /// a session with no subagents.
+    public static func subagents(ofSession sessionPath: String) -> [Subagent] {
+        guard sessionPath.hasSuffix(".jsonl") else { return [] }
+        let folder = (String(sessionPath.dropLast(6)) as NSString).appendingPathComponent("subagents")
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: folder) else { return [] }
+        return files.filter { $0.hasPrefix("agent-") && $0.hasSuffix(".jsonl") }.sorted().compactMap { (file: String) -> Subagent? in
+            let id = String(file.dropFirst(6).dropLast(6))
+            guard !id.isEmpty else { return nil }
+            let meta = (folder as NSString).appendingPathComponent("agent-" + id + ".meta.json")
+            let fields = (try? Data(contentsOf: URL(fileURLWithPath: meta)))
+                .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+            return Subagent(path: (folder as NSString).appendingPathComponent(file), agentID: id,
+                            toolUseID: fields?["toolUseId"] as? String)
         }
     }
 
@@ -136,10 +189,12 @@ public enum LiveChat {
         /// Where the first line read starts: 0 when nothing before it was left unread (AgentFileTail.windowStart).
         public var windowStart: Int? { tail.windowStart }
 
-        /// `start`: the byte the reading starts at (0, or `startBytes` before a long file's end).
-        public init(agent: Agent, start: Int = 0, masks: Bool = true) {
+        /// `start`: the byte the reading starts at (0, or `startBytes` before a long file's end). `subagent`: the file
+        /// is that subagent's own, and its items are its.
+        public init(agent: Agent, start: Int = 0, masks: Bool = true, subagent: Subagent? = nil) {
             self.agent = agent
-            self.tail = AgentFileTail(format: agent, offset: start, projections: [Projection(format: agent, masks: masks)])
+            self.tail = AgentFileTail(format: agent, offset: start,
+                                      projections: [Projection(format: agent, masks: masks, subagent: subagent)])
         }
 
         /// Where a file of `size` bytes is first read from.
@@ -157,12 +212,15 @@ public enum LiveChat {
     public struct Projection: AgentRecordProjection {
         public let format: AgentFormat
         public let masks: Bool
+        /// The subagent whose own file this is, if it is one.
+        public let subagent: Subagent?
         /// The items read since the last `drain`.
         public private(set) var added: [Item] = []
 
-        public init(format: AgentFormat, masks: Bool = true) {
+        public init(format: AgentFormat, masks: Bool = true, subagent: Subagent? = nil) {
             self.format = format
             self.masks = masks
+            self.subagent = subagent
         }
 
         public var markers: [Data]? { nil }
@@ -171,7 +229,7 @@ public enum LiveChat {
         public mutating func take(_ record: AgentRecord) { take([record], at: 0) }
 
         public mutating func take(_ records: [AgentRecord], at offset: Int) {
-            added += LiveChat.items(records, at: offset, format: format, masks: masks)
+            added += LiveChat.items(records, at: offset, format: format, masks: masks, subagent: subagent)
         }
 
         public mutating func reset() { added = [] }
@@ -225,27 +283,46 @@ public enum LiveChat {
         items(AgentRecordDecoder.records(line: line, format: agent), at: offset, format: agent, masks: masks)
     }
 
-    /// The items of one line's records, which starts at `offset` in the file.
-    public static func items(_ records: [AgentRecord], at offset: Int, format: AgentFormat, masks: Bool = true) -> [Item] {
-        kinds(records, format: format).enumerated().map { index, kind in
-            Item(id: "\(offset)#\(index)", kind: masks ? masked(kind) : kind)
+    /// The items of one line's records, which starts at `offset` in the file. A subagent's record is its (by the call
+    /// or the agent it names, or `subagent`'s own file); one that names neither is not kept, as it can't be placed.
+    public static func items(_ records: [AgentRecord], at offset: Int, format: AgentFormat, masks: Bool = true,
+                             subagent: Subagent? = nil) -> [Item] {
+        let prefix = subagent.map { "agent-" + $0.agentID + ":" } ?? ""
+        var out: [Item] = []
+        for record in records {
+            var call: String?
+            var agent: String?
+            if let subagent {
+                call = subagent.toolUseID
+                agent = subagent.agentID
+            } else if record.isSidechain || record.ownerToolID != nil {
+                call = record.ownerToolID
+                agent = record.agentID
+                if call == nil, agent == nil { continue }
+            }
+            for kind in kinds([record], format: format) {
+                out.append(Item(id: prefix + "\(offset)#\(out.count)", kind: masks ? masked(kind) : kind, ownerCall: call, ownerAgent: agent))
+            }
         }
+        return out
     }
 
-    /// What the chat shows of a line's records: the main conversation (never a subagent's), its outputs as the record
+    /// What the chat shows of a line's records: the conversation's, a subagent's among them, its outputs as the record
     /// keeps them (whole, up to the decoder's memory guard), how each call ended and where the user stopped a turn.
     /// What the terminal shows outside the conversation is a quiet row (plan 050 R12), a rate limit's error among them.
     /// Usage and lines that are not records are not shown; nor is a Claude Code system record of a kind not known, or an
     /// image sent alone to Codex or Command Code (Claude Code's shows as "[Image]").
     public static func kinds(_ records: [AgentRecord], format: AgentFormat) -> [Kind] {
         records.flatMap { (record: AgentRecord) -> [Kind] in
-            if record.isSidechain { return [] }
             if case .toolResult(let result) = record.kind {
                 var out: [Kind] = [.result(callID: result.callID, output: result.output, isError: failed(result))]
                 // A call the user said no to changed nothing.
                 if result.rejected { return out + [.ended(callID: result.callID, .rejected)] }
                 if result.interrupted { out.append(.ended(callID: result.callID, .stopped)) }
                 if let change = change(result) { out.append(.change(callID: result.callID, diff: change)) }
+                if result.agentID != nil || result.background {
+                    out.append(.launched(callID: result.callID, taskID: result.agentID ?? result.backgroundTaskID, background: result.background))
+                }
                 return out
             }
             return kind(record, format: format).map { [$0] } ?? []
@@ -288,7 +365,12 @@ public enum LiveChat {
         case .hookError:
             return text.isEmpty ? nil : .quiet(ChatQuiet(.hookError, "Hook error: " + text))
         case .commandOutput: return text.isEmpty ? nil : .quiet(ChatQuiet(.commandOutput, text))
-        case .notification: return text.isEmpty ? nil : .quiet(ChatQuiet(.notification, text))
+        case .notification:
+            if var task = quiet.task {
+                task.summary = text
+                return .taskEnded(task)
+            }
+            return text.isEmpty ? nil : .quiet(ChatQuiet(.notification, text))
         case .recap: return text.isEmpty ? nil : .quiet(ChatQuiet(.recap, text))
         case .info: return text.isEmpty ? nil : .quiet(ChatQuiet(.info, text))
         }
@@ -317,7 +399,7 @@ public enum LiveChat {
     /// A tool call as the chat shows it: one diff per file it changes, in the order it names them.
     static func toolCall(_ call: AgentRecord.ToolCall) -> ToolCall {
         let diffs: [Diff] = call.edits.map { Diff(path: $0.path, lines: $0.lines, action: $0.action) }
-        return ToolCall(id: call.id, name: call.name, summary: call.summary, diffs: diffs, plan: call.plan)
+        return ToolCall(id: call.id, name: call.name, summary: call.summary, diffs: diffs, plan: call.plan, background: call.background)
     }
 
     /// The session file a Command Code tab writes: `id`'s when its line resumed one, else the newest transcript (not its
@@ -369,9 +451,12 @@ public enum LiveChat {
             return .tool(call)
         case .change(let id, let diff): return .change(callID: id, diff: Diff(path: diff.path, lines: diff.lines.map(m), action: diff.action))
         case .quiet(let quiet): return .quiet(ChatQuiet(quiet.kind, m(quiet.text)))
+        case .taskEnded(var task):
+            task.summary = m(task.summary)
+            return .taskEnded(task)
         case .queued(let text, let shown): return .queued(m(text), shown: shown)
         case .unqueued(let text): return .unqueued(text.map(m))
-        case .compacted, .turnEnd, .hidden, .unqueuedAll, .ended, .interrupted: return kind
+        case .compacted, .turnEnd, .hidden, .unqueuedAll, .ended, .interrupted, .launched: return kind
         }
     }
 }

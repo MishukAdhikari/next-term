@@ -252,6 +252,16 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         return blocks.last
     }
 
+    /// Whether `block` is the block `id` names or holds it: a group's member, a tool's child, at any depth.
+    static func holds(_ block: ChatBlock, _ id: String) -> Bool {
+        if block.id == id { return true }
+        switch block.content {
+        case .group(let group): return group.members.contains { holds($0, id) }
+        case .tool(let tool): return tool.children.contains { holds($0, id) }
+        default: return false
+        }
+    }
+
     /// Where block `id` sits in the text.
     func range(of id: String) -> NSRange? {
         var start = 0
@@ -266,7 +276,7 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
     private func activate(_ id: String) {
         guard let block = blocks.first(where: { $0.id == id }) else { return }
         switch block.content {
-        case .tool(let tool) where !tool.output.isEmpty: onLink?(.toggle(id))
+        case .tool(let tool) where !tool.output.isEmpty || !tool.children.isEmpty: onLink?(.toggle(id))
         case .thought, .group: onLink?(.toggle(id))
         case .quiet(let quiet) where quiet.folds: onLink?(.toggle(id))
         case .change: onLink?(.diff(id))
@@ -292,7 +302,9 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         if case .showAll(let id) = chat {
             showAll.insert(id)
             renderer.showAll = showAll
-            if let index = blocks.firstIndex(where: { $0.id == id }), let range = range(of: id), let storage = textView.textStorage {
+            // The row may be a group's member or a subagent's: the block that holds it is drawn again.
+            if let index = blocks.firstIndex(where: { Self.holds($0, id) }), let range = range(of: blocks[index].id),
+               let storage = textView.textStorage {
                 let text = renderer.render(blocks[index], after: index > 0 ? blocks[index - 1] : nil)
                 storage.replaceCharacters(in: range, with: text)
                 lengths[index] = text.length

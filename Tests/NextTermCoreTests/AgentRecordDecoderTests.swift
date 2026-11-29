@@ -92,7 +92,8 @@ import Testing
         #expect(quiet == [
             AgentRecord.Quiet(.commandOutput, "Total cost: $0.12\nTotal duration: 2m 3s"),
             AgentRecord.Quiet(.commandOutput, "README.md\nsrc"),
-            AgentRecord.Quiet(.notification, "Agent \"Watch the build\" completed"),
+            AgentRecord.Quiet(.notification, "Agent \"Watch the build\" completed",
+                              task: AgentRecord.TaskNotice(taskID: "a2", status: "completed", summary: "Agent \"Watch the build\" completed")),
             AgentRecord.Quiet(.recap, "While you were away the flaky test was found."),
             AgentRecord.Quiet(.info, "Auto-update installed version 2.1.91."),
             AgentRecord.Quiet(.hookError, "make lint exited with code 1"),

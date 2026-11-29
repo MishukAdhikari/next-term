@@ -25,7 +25,7 @@ import Testing
         let expected: [(ChatQuiet.Kind, String)] = [
             (.commandOutput, "Total cost: $0.12"),
             (.commandOutput, "README.md"),
-            (.notification, "Agent \"Watch the build\" completed"),
+            (.backgroundSummary, "1 background task ended\nWatch the build"),
             (.recap, "While you were away the flaky test was found."),
             (.info, "Auto-update installed version 2.1.91."),
             (.hookError, "make lint exited with code 1"),

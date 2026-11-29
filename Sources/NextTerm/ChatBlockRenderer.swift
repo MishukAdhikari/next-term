@@ -291,12 +291,26 @@ struct ChatBlockRenderer {
                                                        .foregroundColor: tool.status == .failed ? color : Theme.system(.secondaryLabel)]))
         }
         row.append(NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: titleColor]))
+        // A subagent's tools, and its failures, show on the folded row (plan 050 R13).
+        let count = tool.childTools
+        if count > 0 {
+            let small = NSFont.systemFont(ofSize: secondary)
+            row.append(NSAttributedString(string: "  \u{00B7} " + (count == 1 ? "1 tool" : "\(count) tools"),
+                                          attributes: [.font: small, .foregroundColor: Theme.system(.secondaryLabel)]))
+            let failed = tool.failedChildren
+            if failed > 0 {
+                row.append(NSAttributedString(string: "  \u{00B7} \(failed) failed",
+                                              attributes: [.font: NSFont.systemFont(ofSize: secondary, weight: .medium),
+                                                           .foregroundColor: Theme.system(.red)]))
+            }
+        }
         // One line, the whole command in the tooltip; a click unfolds the output (with the whole command above it).
-        let opens = !tool.output.isEmpty
+        let opens = !tool.output.isEmpty || !tool.children.isEmpty
         let whole = NSRange(location: 0, length: row.length)
         if opens {
             row.addAttribute(.link, value: ChatLink.toggle(id).url, range: whole)
-            row.addAttribute(.toolTip, value: title + "\n\n" + (tool.expanded ? "Click to hide the output" : "Click to show the output"), range: whole)
+            let what = tool.children.isEmpty ? "the output" : "what it did"
+            row.addAttribute(.toolTip, value: title + "\n\n" + (tool.expanded ? "Click to hide " : "Click to show ") + what, range: whole)
         } else {
             row.addAttribute(.toolTip, value: title, range: whole)
         }
@@ -307,6 +321,25 @@ struct ChatBlockRenderer {
         row.addAttribute(.paragraphStyle, value: rowStyle, range: NSRange(location: 0, length: row.length))
         out.append(row)
         guard tool.expanded, opens else { return }
+        if !tool.output.isEmpty { output(tool, id: id, title: title, into: out) }
+        // The subagent's rows, one slot further in, as a group's members are.
+        var previous: ChatBlock?
+        for child in tool.children {
+            let text = NSMutableAttributedString(attributedString: render(child, after: previous))
+            previous = child
+            text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length), options: []) { value, range, _ in
+                guard let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle else { return }
+                style.firstLineHeadIndent += rowIndent
+                style.headIndent += rowIndent
+                style.tabStops = style.tabStops.map { NSTextTab(textAlignment: $0.alignment, location: $0.location + rowIndent) }
+                text.addAttribute(.paragraphStyle, value: style, range: range)
+            }
+            out.append(text)
+        }
+    }
+
+    /// An unfolded tool's output panel.
+    private func output(_ tool: ChatTool, id: String, title: String, into out: NSMutableAttributedString) {
         // Lines, line length and characters are all capped before Show all (ChatTool.shownOutput).
         let shown = tool.shownOutput(all: showAll.contains(id))
         let lines = shown.lines

@@ -129,6 +129,7 @@ extension SelfTest {
               && !quietText.contains("Total duration"),
               "live chat: a quiet row renders as one line, a longer one folded to its first with how much more there is",
               String(quietText.suffix(200)))
+        liveChatSubagentCheck(chat)
         chat.refresh()
         await screenshot(window, suffix: "live-chat")
 
@@ -259,6 +260,47 @@ extension SelfTest {
         pane.setChat(shown: true)
         guard await wait(3, { pane.showsChat }), let shownAgain = pane.liveChat else { return check(false, "live chat: the chat shows again") }
         await liveChatEarlierCheck(shownAgain, folder: (session as NSString).deletingLastPathComponent, project: project)
+    }
+
+    /// A subagent's rows under its Task (plan 050 R13), in the live chat's own view: folded, the Task row says how many
+    /// tools its subagent used and that one failed; unfolded, the failed one shows under it, set in.
+    @MainActor static func liveChatSubagentCheck(_ chat: LiveChatView) {
+        func items(_ records: [[String: Any]], from: Int, subagent: LiveChat.Subagent? = nil) -> [LiveChat.Item] {
+            records.enumerated().flatMap { (index: Int, record: [String: Any]) -> [LiveChat.Item] in
+                let data = (try? JSONSerialization.data(withJSONObject: record)) ?? Data()
+                return LiveChat.items(AgentRecordDecoder.records(line: data, format: .claude), at: from + index * 100, format: .claude,
+                                      masks: false, subagent: subagent)
+            }
+        }
+        func call(_ id: String, _ name: String, _ input: [String: Any]) -> [String: Any] {
+            ["type": "assistant", "isSidechain": true, "agentId": "s1",
+             "message": ["role": "assistant", "content": [["type": "tool_use", "id": id, "name": name, "input": input]]]]
+        }
+        func result(_ id: String, _ output: String, error: Bool) -> [String: Any] {
+            ["type": "user", "isSidechain": true, "agentId": "s1",
+             "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": id, "content": output, "is_error": error]]]]
+        }
+        let subagent = LiveChat.Subagent(path: "/selftest/agent-s1.jsonl", agentID: "s1", toolUseID: "selftest-task")
+        let main = items([["type": "assistant", "message": ["role": "assistant", "content": [
+            ["type": "tool_use", "id": "selftest-task", "name": "Task", "input": ["description": "Check the build"]]]]]], from: 900_000_000)
+        let sub = items([call("st-grep", "Grep", ["pattern": "import"]), result("st-grep", "a.swift:1", error: false),
+                         call("st-bash", "Bash", ["command": "swift build --selftest"]), result("st-bash", "error: no such module", error: true)],
+                        from: 0, subagent: subagent)
+        guard let taskID = main.first?.id else { return check(false, "live chat: a Task row is made") }
+        let base = chat.shownBlocks
+        func text(_ expanded: Set<String>) -> String {
+            let blocks = ChatPresentation.shown(base + LiveChat.blocks(main + sub, expanded: expanded), folder: nil, home: nil,
+                                                expanded: expanded)
+            chat.transcript.show(blocks, sizes: LiveChatView.sizes, offersTerminal: true)
+            return chat.transcript.textView.string
+        }
+        let folded = text([])
+        check(folded.contains("Task(Check the build)") && folded.contains("2 tools") && folded.contains("1 failed")
+              && !folded.contains("swift build --selftest"),
+              "live chat: a folded Task row says how many tools its subagent used and that one failed", String(folded.suffix(200)))
+        let unfolded = text([taskID])
+        check(unfolded.contains("Bash(swift build --selftest)") && unfolded.contains("Failed"),
+              "live chat: unfolded, the subagent's failed call shows under its Task", String(unfolded.suffix(300)))
     }
 
     /// A tool output past the view's caps (plan 050 AE1), its failure on its last line: unfolded it is capped, and

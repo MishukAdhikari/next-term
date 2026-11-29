@@ -38,7 +38,9 @@ public enum AgentRecordDecoder {
     static func claude(_ record: [String: Any]) -> [AgentRecord] {
         let sidechain = record["isSidechain"] as? Bool == true
         let agentID = record["agentId"] as? String
-        return claudeKinds(record).map { AgentRecord($0, isSidechain: sidechain, agentID: agentID) }
+        // stream-json names the Task a subagent's line belongs to; a transcript's sidechain names its agent.
+        let owner = record["parent_tool_use_id"] as? String
+        return claudeKinds(record).map { AgentRecord($0, isSidechain: sidechain, agentID: agentID, ownerToolID: owner) }
     }
 
     static func claudeKinds(_ record: [String: Any]) -> [AgentRecord.Kind] {
@@ -114,7 +116,16 @@ public enum AgentRecordDecoder {
         }
         if text.hasPrefix("<task-notification") {
             let summary = between(text, "<summary>", "</summary>") ?? between(text, "<status>", "</status>") ?? ""
-            return AgentRecord.Quiet(.notification, trim(summary))
+            let field: (String) -> String? = { (name: String) -> String? in
+                between(text, "<" + name + ">", "</" + name + ">").map(trim).flatMap { $0.isEmpty ? nil : $0 }
+            }
+            let usage = field("usage") ?? ""
+            let number: (String) -> Int? = { (name: String) -> Int? in
+                between(usage, "<" + name + ">", "</" + name + ">").flatMap { Int(trim($0)) }
+            }
+            let task = AgentRecord.TaskNotice(taskID: field("task-id"), toolUseID: field("tool-use-id"), status: field("status"),
+                                              summary: trim(summary), durationMs: number("duration_ms"), toolUses: number("tool_uses"))
+            return AgentRecord.Quiet(.notification, trim(summary), task: task)
         }
         return nil
     }
@@ -179,6 +190,7 @@ public enum AgentRecordDecoder {
             result.agentID = details["agentId"] as? String
             result.background = details["status"] as? String == "async_launched" || details["isAsync"] as? Bool == true
                 || details["backgroundTaskId"] is String
+            result.backgroundTaskID = details["backgroundTaskId"] as? String
             if let code = int(details["exitCode"] ?? details["exit_code"]) { result.exitCode = code }
         }
         return result

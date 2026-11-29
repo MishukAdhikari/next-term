@@ -285,7 +285,8 @@ public struct ClaudeStream: Sendable {
                 guard main, !alreadyShown, let text = block["thinking"]?.string else { continue }
                 updates.append(ACPWire.chunk("agent_thought_chunk", text))
             case "tool_use":
-                if let update = toolUse(block) { updates.append(update) }
+                // A subagent's call goes under the Task that started it (plan 050 R13).
+                if let update = toolUse(block, parent: main ? nil : value["parent_tool_use_id"]?.string) { updates.append(update) }
             default:
                 continue
             }
@@ -294,10 +295,15 @@ public struct ClaudeStream: Sendable {
         return updates.isEmpty ? .ignore : .updates(updates)
     }
 
-    /// A `tool_use` block as a `tool_call`, or TodoWrite's list as the plan.
-    private mutating func toolUse(_ block: ACPWire.Value) -> ACPWire.Value? {
+    /// A `tool_use` block as a `tool_call` (under `parent`, a subagent's Task), or TodoWrite's list as the plan.
+    private mutating func toolUse(_ block: ACPWire.Value, parent: String? = nil) -> ACPWire.Value? {
         guard let id = block["id"]?.string, let name = block["name"]?.string else { return nil }
         let input = block["input"] ?? .object([:])
+        if name == "TodoWrite", parent != nil {
+            // A subagent's own to-do list is not the session's plan.
+            hidden.insert(id)
+            return nil
+        }
         if name == "TodoWrite" {
             hidden.insert(id)
             let entries: [ACPWire.Value] = (input["todos"]?.array ?? []).compactMap { todo in
@@ -320,6 +326,7 @@ public struct ClaudeStream: Sendable {
         ]
         let diffs = Self.diffs(tool: name, input: input)
         if !diffs.isEmpty { update["content"] = .array(diffs) }
+        if let parent { update[ACPSession.parentKey] = .string(parent) }
         return .object(["update": .object(update)])
     }
 
@@ -342,8 +349,10 @@ public struct ClaudeStream: Sendable {
                 if !content.isEmpty { update["content"] = .array(content) }
                 updates.append(.object(["update": .object(update)]))
             case "text":
-                // Claude's own note that a stop was asked for.
-                if block["text"]?.string?.hasPrefix("[Request interrupted") == true { interrupting = true }
+                // Claude's own note that a stop was asked for (in the session, not a subagent).
+                if value["parent_tool_use_id"]?.string == nil, block["text"]?.string?.hasPrefix("[Request interrupted") == true {
+                    interrupting = true
+                }
             default:
                 continue
             }

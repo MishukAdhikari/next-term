@@ -250,7 +250,9 @@ final class LiveChatView: NSView {
         var prepended = false
         switch source {
         case .live(let feed):
-            blocks = LiveChat.blocks(feed.items, expanded: expanded, earlier: feed.earlierMarker)
+            // The agent gone: what still ran was stopped with it.
+            blocks = LiveChat.blocks(feed.items, expanded: expanded, earlier: feed.earlierMarker,
+                                     exited: tab.localAgent.flatMap(LiveChat.Agent.init) != feed.agent)
             // Load earlier put items first: the block the user reads stays where it is on screen.
             prepended = feed.earlierLoads != shownEarlierLoads
             shownEarlierLoads = feed.earlierLoads

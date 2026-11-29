@@ -8,7 +8,9 @@ import NextTermCore
 /// moved), read off the main thread from where the last read ended, and handed on as items. A new session in the tab
 /// (/clear, a resume) is a new file: the items start again. Nothing is read until a chat view asks for the feed, and
 /// nothing after it lets the feed go. The file's one tail (AgentFileTail) also folds the usage line and, once the
-/// budget has caught up to it, the budget's total, so each line the agent appends is decoded once (plan 050 R29).
+/// budget has caught up to it, the budget's total, so each line the agent appends is decoded once (plan 050 R29). A
+/// Claude Code session's subagents write files of their own beside it (`<session>/subagents/agent-*.jsonl`): they are
+/// looked for on each look and read the same way, and their items are their Task's (plan 050 R13).
 @MainActor
 final class LiveChatFeed {
     let tabID: UUID
@@ -34,6 +36,9 @@ final class LiveChatFeed {
     private(set) var tail: AgentFileTail?
     /// A budget's total caught up from the file's first byte, to go onto `tail` on the next read (TokenBudgets).
     private var budgetCatchUp: AgentFileTail?
+    /// Each subagent file's tail, by its path, while the session file is the same.
+    private var subagentTails: [String: AgentFileTail] = [:]
+    private var readingSubagents = false
     private var source: DispatchSourceFileSystemObject?
     private var timer: Timer?
     private var reading = false
@@ -126,6 +131,7 @@ final class LiveChatFeed {
             watch(found)
         }
         read()
+        readSubagents()
     }
 
     private func watch(_ path: String) {
@@ -180,6 +186,44 @@ final class LiveChatFeed {
         generation += 1
         earlierStart = nil
         loadingEarlier = false
+        subagentTails = [:]
+    }
+
+    /// Looks for the session's subagent files and reads what each appended, off the main thread: a file new since the
+    /// last look is read from its tail, as the session's is.
+    private func readSubagents() {
+        guard agent == .claude, let path, !readingSubagents else { return }
+        readingSubagents = true
+        let known = subagentTails, generation = self.generation
+        Self.queue.async { [weak self] in
+            var tails = known
+            var added: [LiveChat.Item] = []
+            var restarted: [String] = []
+            for subagent in LiveChat.subagents(ofSession: path) {
+                var tail = tails[subagent.path] ?? AgentFileTail(format: .claude, start: .last(LiveChat.startBytes),
+                                                                 projections: [LiveChat.Projection(format: .claude, subagent: subagent)])
+                if tail.read(path: subagent.path).reset { restarted.append("agent-" + subagent.agentID + ":") }
+                added += tail.update(LiveChat.Projection.self) { $0.drain() } ?? []
+                tails[subagent.path] = tail
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.takeSubagents(added, tails: tails, restarted: restarted, generation: generation, path: path)
+                }
+            }
+        }
+    }
+
+    private func takeSubagents(_ added: [LiveChat.Item], tails: [String: AgentFileTail], restarted: [String], generation: Int,
+                               path: String) {
+        readingSubagents = false
+        guard generation == self.generation, path == self.path else { return }
+        subagentTails = tails
+        // A subagent's file read again from its tail: its items start again.
+        if !restarted.isEmpty { items.removeAll { (item: LiveChat.Item) -> Bool in restarted.contains { item.id.hasPrefix($0) } } }
+        guard !added.isEmpty || !restarted.isEmpty else { return }
+        items += added
+        onChange?(added, false)
     }
 
     /// The tokens the budget counted so far, once it rides on this feed's tail.

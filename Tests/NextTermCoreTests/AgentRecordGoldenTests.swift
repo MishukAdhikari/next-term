@@ -45,6 +45,8 @@ import Testing
         case .unqueued(let text): return "unqueued \(text ?? "oldest")"
         case .unqueuedAll: return "unqueued all"
         case .hidden: return "hidden"
+        case .launched(let id, let task, let background): return "launched \(id ?? "-") \(task ?? "-") background=\(background)"
+        case .taskEnded(let end): return "task ended \(end.taskID ?? "-"): " + end.summary
         }
     }
 
@@ -74,7 +76,7 @@ import Testing
 
     @Test func claudeChatItemsInOrder() throws {
         let items = try items("claude-full.jsonl", .claude)
-        #expect(items.map { Self.render($0.kind) } == [
+        #expect(items.map { ($0.isMain ? "" : "sub \($0.ownerAgent ?? "-") ") + Self.render($0.kind) } == [
             "user: Fix the failing login test",
             "thinking: Read the test before changing it.",
             "text: I'll read the test first.",
@@ -95,15 +97,18 @@ import Testing
             "interrupted",
             "user: Use a subagent to find the flaky test",
             "tool toolu_06 Task(Find the flaky test)",
+            "sub a1 text: Searching the login tests.",
             "result toolu_06: Found it: login.test.ts line 12 races the timer.",
+            "launched toolu_06 a1 background=false",
             "tool toolu_07 Task(Watch the build)",
             "result toolu_07: Async agent launched successfully. agentId: a2",
+            "launched toolu_07 a2 background=true",
             "quiet commandOutput: Total cost: $0.12",
             "user: ! ls",
             "quiet commandOutput: README.md",
             "queued shown=false",
             "unqueued oldest",
-            "quiet notification: Agent \"Watch the build\" completed",
+            "task ended a2: Agent \"Watch the build\" completed",
             "quiet recap: While you were away the flaky test was found.",
             "quiet info: Auto-update installed version 2.1.91.",
             "quiet hookError: Hook error: make lint exited with code 1",
@@ -165,7 +170,7 @@ import Testing
         let quiet: [(what: String, words: String)] = [
             ("a slash command's output", "Total cost: $0.12"),
             ("a ! command's output", "README.md"),
-            ("a background task's notice", "Agent \"Watch the build\" completed"),
+            ("a background task's end", "1 background task ended\nWatch the build"),
             ("a recap", "While you were away the flaky test was found."),
             ("an informational notice", "Auto-update installed version 2.1.91."),
             ("a hook's error", "make lint exited with code 1"),
@@ -176,25 +181,25 @@ import Testing
     }
 
     @Test func claudeSubagentRunsAreShown() throws {
+        // A sidechain record in the session's own file is its Task's.
         let full = Self.shown(try items("claude-full.jsonl", .claude))
-        withKnownIssue("A sidechain record in the session's own file is dropped") {
-            #expect(full.contains("Searching the login tests."))
-        }
+        #expect(full.contains("Searching the login tests."))
         let main = try items(Self.subagentSession + ".jsonl", .claude)
         #expect(main.map { Self.render($0.kind) } == [
             "user: Ask a subagent where the config is read",
             "tool toolu_21 Task(Find the config reader)",
             "result toolu_21: config.json is read in src/config.ts.",
+            "launched toolu_21 a1 background=false",
             "text: The config is read in src/config.ts.",
             "turn end 4000",
         ])
-        withKnownIssue("The subagent's own file (subagents/agent-a1.jsonl) is not read") {
-            #expect(Self.shown(main).contains("Searching for config.json."))
-        }
-        let sub = try items(Self.subagentSession + "/subagents/agent-a1.jsonl", .claude)
-        withKnownIssue("Every record of a subagent's file is a sidechain one, and is dropped") {
-            #expect(!sub.isEmpty)
-        }
+        // The subagent's own file is read beside the session's, its items the Task's.
+        let path = Self.fixtures.appendingPathComponent(Self.subagentSession + ".jsonl").path
+        guard let subagent = LiveChat.subagents(ofSession: path).first else { Issue.record("no subagent file"); return }
+        var reader = LiveChat.Reader(agent: .claude, masks: false, subagent: subagent)
+        let sub = reader.feed(try data(Self.subagentSession + "/subagents/agent-a1.jsonl"))
+        #expect(!sub.isEmpty && sub.allSatisfy { !$0.isMain })
+        #expect(Self.shown(main + sub).contains("Searching for config.json."))
     }
 
     @Test func claudeImagesAreKeptNotWords() throws {
