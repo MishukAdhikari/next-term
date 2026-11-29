@@ -61,6 +61,14 @@ public enum LiveChat {
         public var diff: Diff? { diffs.first }
     }
 
+    /// How a call ended when its answer alone does not say: the user said no, the user stopped it while it ran, or
+    /// the exit code its command ended with (Codex's item_completed).
+    public enum CallEnd: Equatable, Sendable {
+        case rejected
+        case stopped
+        case exit(Int)
+    }
+
     public enum Kind: Equatable, Sendable {
         /// What the user typed.
         case user(String)
@@ -69,8 +77,13 @@ public enum LiveChat {
         /// Its reasoning, shown folded.
         case thinking(String)
         case tool(ToolCall)
-        /// A tool's answer, for the call with this id.
+        /// A tool's answer, for the call with this id. `isError` when the agent marked it so or its command exited
+        /// with a code that is not 0.
         case result(callID: String?, output: String, isError: Bool)
+        /// How the call with this id ended, told apart from its answer.
+        case ended(callID: String?, CallEnd)
+        /// The user stopped the turn (Esc in Claude Code, Codex's turn_aborted).
+        case interrupted
         /// The change a tool's answer says it made (Claude Code's structuredPatch and create or update), for the call
         /// with this id: it stands in for the change the call's input guessed. Empty lines: the answer names how, not
         /// what (a created file's patch is empty).
@@ -175,15 +188,18 @@ public enum LiveChat {
         }
     }
 
-    /// What the chat shows of a line's records: the main conversation (never a subagent's), its outputs as
-    /// the record keeps them (whole, up to the decoder's memory guard). Usage, quiet records, interrupts, exit codes reported apart and lines that are not records are
-    /// not shown; nor is a Claude Code system record of a kind not shown, or an image sent alone to Codex or Command
+    /// What the chat shows of a line's records: the main conversation (never a subagent's), its outputs as the record
+    /// keeps them (whole, up to the decoder's memory guard), how each call ended and where the user stopped a turn.
+    /// Usage, quiet records and lines that are not records are not shown; nor is a Claude Code system record of a kind not shown, or an image sent alone to Codex or Command
     /// Code (Claude Code's shows as "[Image]").
     public static func kinds(_ records: [AgentRecord], format: AgentFormat) -> [Kind] {
         records.flatMap { (record: AgentRecord) -> [Kind] in
             if record.isSidechain { return [] }
             if case .toolResult(let result) = record.kind {
-                var out: [Kind] = [.result(callID: result.callID, output: result.output, isError: result.isError)]
+                var out: [Kind] = [.result(callID: result.callID, output: result.output, isError: failed(result))]
+                // A call the user said no to changed nothing.
+                if result.rejected { return out + [.ended(callID: result.callID, .rejected)] }
+                if result.interrupted { out.append(.ended(callID: result.callID, .stopped)) }
                 if let change = change(result) { out.append(.change(callID: result.callID, diff: change)) }
                 return out
             }
@@ -201,7 +217,9 @@ public enum LiveChat {
         case .thought(let text): return .thinking(text)
         case .toolCall(let call): return .tool(toolCall(call))
         case .toolResult(let result):
-            return .result(callID: result.callID, output: result.output, isError: result.isError)
+            return .result(callID: result.callID, output: result.output, isError: failed(result))
+        case .toolExit(let callID, let code): return .ended(callID: callID, .exit(code))
+        case .interrupt: return .interrupted
         case .compacted: return .compacted
         case .turnEnd(let ms): return .turnEnd(durationMs: ms)
         case .error(let text, _): return .error(text)
@@ -209,8 +227,14 @@ public enum LiveChat {
         case .queue(.dequeued(let text)): return .unqueued(text)
         case .queue(.cleared): return .unqueuedAll
         case .unknown(let type?) where !type.hasPrefix("system:"): return .unknown(type)
-        case .unknown, .usage, .quiet, .interrupt, .toolExit: return nil
+        case .unknown, .usage, .quiet: return nil
         }
+    }
+
+    /// One rule for every agent (plan 050 R5): an answer failed when the agent marked it as an error or its command
+    /// exited with a code that is not 0.
+    static func failed(_ result: AgentRecord.ToolResult) -> Bool {
+        result.isError || (result.exitCode.map { $0 != 0 } ?? false)
     }
 
     /// The change a tool's answer records: its file, how, and the agent's own patch lines when it has them. Nil when
@@ -283,7 +307,7 @@ public enum LiveChat {
         case .change(let id, let diff): return .change(callID: id, diff: Diff(path: diff.path, lines: diff.lines.map(m), action: diff.action))
         case .queued(let text, let shown): return .queued(m(text), shown: shown)
         case .unqueued(let text): return .unqueued(text.map(m))
-        case .compacted, .turnEnd, .unknown, .unqueuedAll: return kind
+        case .compacted, .turnEnd, .unknown, .unqueuedAll, .ended, .interrupted: return kind
         }
     }
 }

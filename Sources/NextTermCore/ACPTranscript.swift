@@ -101,6 +101,8 @@ public enum ACPTranscript {
         case .inProgress: (mark, style, word) = ("\u{25D0}", .cyan, "running")
         case .completed: (mark, style, word) = ("\u{2713}", .green, "done")
         case .failed: (mark, style, word) = ("\u{2717}", .red, "failed")
+        case .rejected: (mark, style, word) = ("\u{2298}", .dim, "rejected")
+        case .stopped: (mark, style, word) = ("\u{25A0}", .yellow, "stopped")
         }
         let title = call.title.isEmpty ? call.kind : call.title
         var lines = [Line(fit(mark + " " + title + " \u{00B7} " + word, width), style)]

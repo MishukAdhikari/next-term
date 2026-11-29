@@ -8,9 +8,14 @@ extension LiveChat {
     ///   counts of the agent's own patch when its answer has one, else of the call's input), then its plan;
     /// - compactions and errors as notes, and a turn's end as a closing line.
     ///
-    /// A result is drawn in its call's row, never alone. A call with no result is running until a later turn end says
-    /// the turn is over. `expanded`: the ids of the rows and reasoning the user opened.
+    /// A result is drawn in its call's row, never alone. A call ends as its answer says (failed when it is an error or
+    /// its command exited with a code that is not 0), rejected when the user said no (a quiet "Rejected" row follows it,
+    /// and it changed nothing), or stopped: by a stop while it ran, or by a new prompt that came before its answer. A
+    /// stopped call's late answer updates its output only. A call with no answer is running until a later turn end says
+    /// the turn is over. A stopped turn ends in one quiet "Stopped" line, not "Done". `expanded`: the ids of the rows
+    /// and reasoning the user opened.
     public static func blocks(_ items: [Item], expanded: Set<String> = []) -> [ChatBlock] {
+        let outcome = Outcomes(items)
         var results: [String: (output: String, isError: Bool)] = [:]
         var answered: [String: Diff] = [:]
         var lastTurnEnd = -1
@@ -27,6 +32,7 @@ extension LiveChat {
         for (index, item) in items.enumerated() {
             switch item.kind {
             case .user(let text):
+                if outcome.stopLines.contains(index) { blocks.append(ChatBlock(id: "stopped:" + item.id, content: .quiet(.stopped))) }
                 blocks.append(ChatBlock(id: item.id, content: .prompt(text: text)))
             case .text(let text):
                 blocks.append(ChatBlock(id: item.id, content: .message(markdown: text, streaming: false)))
@@ -36,15 +42,24 @@ extension LiveChat {
             case .tool(let call):
                 let callID = call.id ?? item.id
                 let result = call.id.flatMap { results[$0] }
+                let exit = call.id.flatMap { outcome.exits[$0] }
                 let status: ACPSession.ToolCall.Status
-                if let result {
-                    status = result.isError ? .failed : .completed
+                if let id = call.id, outcome.rejected.contains(id) {
+                    status = .rejected
+                } else if outcome.stopped.contains(item.id) || call.id.map(outcome.stoppedCalls.contains) == true {
+                    status = .stopped
+                } else if result != nil || exit != nil {
+                    status = result?.isError == true || (exit.map { $0 != 0 } ?? false) ? .failed : .completed
                 } else {
                     status = index < lastTurnEnd ? .completed : .inProgress
                 }
                 let tool = ChatTool(callID: callID, title: title(call), kind: toolKind(call.name), status: status,
                                     output: result?.output ?? "", expanded: expanded.contains(item.id))
                 blocks.append(ChatBlock(id: item.id, content: .tool(tool)))
+                if status == .rejected {
+                    blocks.append(ChatBlock(id: item.id + "#rejected", content: .quiet(.rejected)))
+                    continue
+                }
                 for (number, diff) in changes(call, answered: call.id.flatMap { answered[$0] }).enumerated() {
                     let change = ChatChange(toolID: callID, path: diff.path, added: diff.added, removed: diff.removed,
                                             created: created(diff, tool: call.name))
@@ -62,11 +77,15 @@ extension LiveChat {
                     }
                     blocks.append(ChatBlock(id: item.id + "#plan", content: .plan(entries)))
                 }
-            case .result, .change:
+            case .result, .change, .ended:
                 break
+            case .interrupted:
+                if outcome.stopLines.contains(index) { blocks.append(ChatBlock(id: item.id, content: .quiet(.stopped))) }
             case .compacted:
                 blocks.append(ChatBlock(id: item.id, content: .note(text: "The agent compacted its context here.", tone: .info)))
             case .turnEnd(let durationMs):
+                // A stopped turn already ended in its Stopped line.
+                guard !outcome.quietEnds.contains(index) else { break }
                 blocks.append(ChatBlock(id: item.id, content: .turnEnded(words: turnWords(durationMs), usage: nil, reason: .endTurn)))
             case .error(let text):
                 blocks.append(ChatBlock(id: item.id, content: .note(text: text, tone: .error)))
@@ -92,6 +111,60 @@ extension LiveChat {
             blocks.append(ChatBlock(id: "queued:note:" + (waiting.last?.id ?? ""), content: .note(text: words, tone: .info)))
         }
         return blocks
+    }
+
+    /// How the calls of a chat ended, read in order once: which the user rejected, which a stop or a new prompt ended
+    /// while they ran, the exit codes reported apart, and where a stopped turn's one Stopped line goes.
+    struct Outcomes {
+        /// Calls the user said no to, by call id.
+        var rejected: Set<String> = []
+        /// Calls an answer says were stopped, by call id.
+        var stoppedCalls: Set<String> = []
+        /// Calls still open when the turn was stopped, by item id.
+        var stopped: Set<String> = []
+        var exits: [String: Int] = [:]
+        /// The items a Stopped line goes at: an interrupt, or a prompt that came while calls were open (the line goes
+        /// before it).
+        var stopLines: Set<Int> = []
+        /// Turn ends of stopped turns, which draw nothing.
+        var quietEnds: Set<Int> = []
+
+        init(_ items: [Item]) {
+            var open: [(item: String, call: String?)] = []
+            var turnStopped = false
+            for (index, item) in items.enumerated() {
+                switch item.kind {
+                case .tool(let call):
+                    open.append((item.id, call.id))
+                case .result(let id?, _, _):
+                    open.removeAll { $0.call == id }
+                case .ended(let id?, let end):
+                    switch end {
+                    case .rejected: rejected.insert(id)
+                    case .stopped: stoppedCalls.insert(id)
+                    case .exit(let code): exits[id] = code
+                    }
+                    open.removeAll { $0.call == id }
+                case .interrupted:
+                    stopped.formUnion(open.map(\.item))
+                    open = []
+                    if !turnStopped { stopLines.insert(index) }
+                    turnStopped = true
+                case .user:
+                    if !open.isEmpty, !turnStopped {
+                        stopped.formUnion(open.map(\.item))
+                        stopLines.insert(index)
+                    }
+                    open = []
+                    turnStopped = false
+                case .turnEnd:
+                    if turnStopped { quietEnds.insert(index) }
+                    open = []
+                default:
+                    break
+                }
+            }
+        }
     }
 
     /// The files a call changed, one each: the call's own, with its answer's change standing in for a lone file's (the

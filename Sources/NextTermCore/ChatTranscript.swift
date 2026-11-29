@@ -26,6 +26,9 @@ public struct ChatBlock: Equatable, Sendable {
         case note(text: String, tone: ChatTranscript.Tone)
         /// How a turn ended, and the usage on the last one.
         case turnEnded(words: String, usage: String?, reason: ACPSession.StopReason)
+        /// One dim line of what the agent's own screen shows outside the conversation: a call the user rejected, a
+        /// turn the user stopped (plan 050 KTD7).
+        case quiet(ChatQuiet)
     }
 
     public let id: String
@@ -158,6 +161,8 @@ public struct ChatTool: Equatable, Sendable {
         case .inProgress: return "running"
         case .completed: return "done"
         case .failed: return "failed"
+        case .rejected: return "rejected"
+        case .stopped: return "stopped"
         }
     }
 
@@ -168,6 +173,8 @@ public struct ChatTool: Equatable, Sendable {
         case .inProgress: return "\u{25D0}"
         case .completed: return "\u{2713}"
         case .failed: return "\u{2717}"
+        case .rejected: return "\u{2298}"
+        case .stopped: return "\u{25A0}"
         }
     }
 
@@ -178,8 +185,49 @@ public struct ChatTool: Equatable, Sendable {
         case .inProgress: return "arrow.triangle.2.circlepath"
         case .completed: return "checkmark.circle"
         case .failed: return "xmark.circle"
+        case .rejected: return "hand.raised"
+        case .stopped: return "stop.circle"
         }
     }
+}
+
+/// A quiet row (plan 050 KTD7): one dim line, by its kind.
+public struct ChatQuiet: Equatable, Sendable {
+    public enum Kind: String, Equatable, Sendable {
+        /// A slash command's or a ! command's output.
+        case commandOutput
+        /// A background task's notice.
+        case notification
+        /// What happened while the user was away.
+        case recap
+        /// A notice from the agent itself.
+        case info
+        /// A hook that failed.
+        case hookError
+        /// The agent compacted its context.
+        case compacted
+        /// A rate limit the agent reports.
+        case rateLimit
+        /// The user said no to a call.
+        case rejected
+        /// The user stopped the turn: it ends here, not with "Done".
+        case stopped
+        /// What background tasks did.
+        case backgroundSummary
+    }
+
+    public let kind: Kind
+    public let text: String
+
+    public init(_ kind: Kind, _ text: String) {
+        self.kind = kind
+        self.text = text
+    }
+
+    /// The row the user's No leaves beside its call.
+    public static let rejected = ChatQuiet(.rejected, "Rejected")
+    /// The line a stopped turn ends with.
+    public static let stopped = ChatQuiet(.stopped, "Stopped")
 }
 
 /// A file a tool changed: its path, the lines added and removed, and whether it is new. Open Diff shows it.
@@ -389,6 +437,8 @@ public enum ChatTranscript {
             return text.components(separatedBy: "\n").enumerated().map { ($0.offset == 0 ? "! " : "  ") + $0.element }
         case .turnEnded(let words, let usage, _):
             return [words + (usage.map { " \u{00B7} " + $0 } ?? "")]
+        case .quiet(let quiet):
+            return quiet.text.components(separatedBy: "\n").enumerated().map { ($0.offset == 0 ? "\u{00B7} " : "  ") + $0.element }
         }
     }
 }

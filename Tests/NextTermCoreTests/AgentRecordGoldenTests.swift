@@ -33,6 +33,10 @@ import Testing
         case .result(let id, let output, _):
             return "result \(id ?? "-"): " + (output.components(separatedBy: "\n").first ?? "")
         case .change(let id, let diff): return "change \(id ?? "-") \(diff.action?.rawValue ?? "-") " + diff.path
+        case .ended(let id, .rejected): return "ended \(id ?? "-") rejected"
+        case .ended(let id, .stopped): return "ended \(id ?? "-") stopped"
+        case .ended(let id, .exit(let code)): return "ended \(id ?? "-") exit \(code)"
+        case .interrupted: return "interrupted"
         case .compacted: return "compacted"
         case .turnEnd(let ms): return "turn end \(ms.map(String.init) ?? "-")"
         case .error(let text): return "error: " + text
@@ -86,6 +90,8 @@ import Testing
             "result toolu_04: ok 1 - login case 1 passes",
             "tool toolu_05 Bash(rm -rf build)",
             "result toolu_05: The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.",
+            "ended toolu_05 rejected",
+            "interrupted",
             "user: Use a subagent to find the flaky test",
             "tool toolu_06 Task(Find the flaky test)",
             "result toolu_06: Found it: login.test.ts line 12 races the timer.",
@@ -141,9 +147,7 @@ import Testing
 
     @Test func claudeRejectionIsNotAFailure() throws {
         let blocks = LiveChat.blocks(try items("claude-full.jsonl", .claude))
-        withKnownIssue("The user's own No reads as a broken tool") {
-            #expect(Self.tool(blocks, "toolu_05")?.status != .failed)
-        }
+        #expect(Self.tool(blocks, "toolu_05")?.status == .rejected)
     }
 
     @Test func claudeQuietRecordsReachTheChat() throws {
@@ -279,10 +283,12 @@ import Testing
             "result call_2: {\"output\": \"Success. Updated the following files:\\nM src/a.ts\\nM src/b.ts\\nA src/c.ts\\n\", \"metadata\": {\"exit_code\": 0, \"duration_seconds\": 0.0}}",
             "tool call_3 exec(await shell(\"npm test\"))",
             "result call_3: Script failed",
+            "ended call_3 exit 1",
             "text: The build passes now.",
             "turn end 8000",
             "user: Run the tests again",
             "tool call_4 shell(bash -lc npm test)",
+            "interrupted",
             "compacted",
             "unknown brand_new_type",
         ])
@@ -291,12 +297,8 @@ import Testing
     @Test func codexFailuresShowAsFailed() throws {
         let blocks = LiveChat.blocks(try items("codex-full.jsonl", .codex))
         #expect(Self.tool(blocks, "call_2")?.status == .completed)
-        withKnownIssue("A shell call that exits with code 1 is marked as succeeded") {
-            #expect(Self.tool(blocks, "call_1")?.status == .failed)
-        }
-        withKnownIssue("An exec script that failed (exit code 1 in its item_completed) is marked as succeeded") {
-            #expect(Self.tool(blocks, "call_3")?.status == .failed)
-        }
+        #expect(Self.tool(blocks, "call_1")?.status == .failed)
+        #expect(Self.tool(blocks, "call_3")?.status == .failed)
     }
 
     @Test func codexPatchIsOneRowPerFile() throws {
@@ -307,11 +309,10 @@ import Testing
 
     @Test func codexInterruptStopsTheOpenRow() throws {
         let items = try items("codex-full.jsonl", .codex)
-        // The turn the user stopped: its shell call has no result, and turn_aborted leaves no mark.
+        // The turn the user stopped: its shell call has no result, and turn_aborted ends it.
         let blocks = LiveChat.blocks(items)
-        withKnownIssue("turn_aborted is dropped, so the stopped call keeps running") {
-            #expect(Self.tool(blocks, "call_4")?.status != .inProgress)
-        }
+        #expect(Self.tool(blocks, "call_4")?.status == .stopped)
+        #expect(blocks.filter { $0.content == .quiet(.stopped) }.count == 1)
     }
 
     @Test func codexPeekTurns() throws {

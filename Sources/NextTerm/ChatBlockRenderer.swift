@@ -89,6 +89,7 @@ struct ChatBlockRenderer {
         case .turnEnded: return 12
         case .plan: return 12
         case .note: return before == .row || before == .note ? 4 : 10
+        case .quiet: return before == .row || before == .note ? 4 : 10
         default:
             if Spacing(block) == .row { return before == .row ? 4 : (before == .prompt ? 18 : 10) }
             return 8
@@ -106,7 +107,7 @@ struct ChatBlockRenderer {
             case .thought, .tool, .group, .change, .answered: self = .row
             case .plan: self = .plan
             case .turnEnded: self = .turnEnd
-            case .note: self = .note
+            case .note, .quiet: self = .note
             }
         }
     }
@@ -151,6 +152,7 @@ struct ChatBlockRenderer {
         case .answered(let action, let answer, let outcome): answered(action, answer: answer, outcome: outcome, into: out)
         case .note(let text, let tone): note(text, tone: tone, into: out)
         case .turnEnded(let words, let usage, let reason): turnEnded(words, usage: usage, reason: reason, into: out)
+        case .quiet(let quiet): self.quiet(quiet, into: out)
         }
         if !out.string.hasSuffix("\n") { out.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: secondary)])) }
         Self.setGap(gap(block, after: previous), on: out)
@@ -263,17 +265,27 @@ struct ChatBlockRenderer {
         let font = NSFont.monospacedSystemFont(ofSize: mono, weight: .regular)
         let row = NSMutableAttributedString()
         let color: NSColor
+        let titleColor: NSColor
         switch tool.status {
-        case .pending: color = Theme.system(.tertiaryLabel)
-        case .inProgress: color = Theme.system(.accent)
-        case .completed: color = Theme.system(.secondaryLabel)
-        case .failed: color = Theme.system(.red)
+        case .pending: color = Theme.system(.tertiaryLabel); titleColor = Theme.system(.label)
+        case .inProgress: color = Theme.system(.accent); titleColor = Theme.system(.label)
+        case .completed: color = Theme.system(.secondaryLabel); titleColor = Theme.system(.label)
+        case .failed: color = Theme.system(.red); titleColor = Theme.system(.red)
+        // The user's own No and Stop are not the tool's failure: quiet, never red.
+        case .rejected, .stopped: color = Theme.system(.tertiaryLabel); titleColor = Theme.system(.secondaryLabel)
         }
-        // VoiceOver reads the symbol's description first: "Done, Bash(npm test)".
-        row.append(symbol(tool.symbolName, size: secondary, color: color, label: tool.statusWord.capitalized + ",", on: font))
+        // An end that is not plain done says so in words as well as colour, before the title so a long one never cuts
+        // it off: "Failed  Bash(npm test)". VoiceOver reads the symbol's description first: "Done, Bash(npm test)".
+        let says = ([.failed, .rejected, .stopped] as [ACPSession.ToolCall.Status]).contains(tool.status)
+        row.append(symbol(tool.symbolName, size: secondary, color: color, label: says ? nil : tool.statusWord.capitalized + ",", on: font))
         let title = ChatTool.withoutStyleCodes(tool.shownTitle).replacingOccurrences(of: "\n", with: " ")
-        row.append(NSAttributedString(string: "\t" + title, attributes: [.font: font,
-                                                                        .foregroundColor: tool.status == .failed ? Theme.system(.red) : Theme.system(.label)]))
+        row.append(NSAttributedString(string: "\t", attributes: [.font: font]))
+        if says {
+            row.append(NSAttributedString(string: tool.statusWord.capitalized + "  ",
+                                          attributes: [.font: NSFont.systemFont(ofSize: secondary, weight: .medium),
+                                                       .foregroundColor: tool.status == .failed ? color : Theme.system(.secondaryLabel)]))
+        }
+        row.append(NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: titleColor]))
         // One line, the whole command in the tooltip; a click unfolds the output (with the whole command above it).
         let opens = !tool.output.isEmpty
         let whole = NSRange(location: 0, length: row.length)
@@ -417,6 +429,27 @@ struct ChatBlockRenderer {
             words.addAttributes([.link: ChatLink.openInTerminal.url, .foregroundColor: Theme.system(.link)], range: offer)
         }
         row.append(words)
+        row.addAttribute(.paragraphStyle, value: rowParagraph(), range: NSRange(location: 0, length: row.length))
+        out.append(row)
+    }
+
+    /// A quiet row: one dim line, its symbol by kind.
+    private func quiet(_ quiet: ChatQuiet, into out: NSMutableAttributedString) {
+        let name: String
+        switch quiet.kind {
+        case .rejected: name = "hand.raised"
+        case .stopped: name = "stop.circle"
+        case .hookError: name = "exclamationmark.triangle"
+        case .rateLimit: name = "hourglass"
+        case .compacted: name = "arrow.down.right.and.arrow.up.left"
+        case .commandOutput: name = "chevron.left.forwardslash.chevron.right"
+        case .notification, .backgroundSummary: name = "bell"
+        case .recap, .info: name = "info.circle"
+        }
+        let font = NSFont.systemFont(ofSize: secondary)
+        let row = NSMutableAttributedString()
+        row.append(symbol(name, size: secondary, color: Theme.system(.tertiaryLabel), label: nil, on: font))
+        row.append(NSAttributedString(string: "\t" + quiet.text + "\n", attributes: [.font: font, .foregroundColor: Theme.system(.tertiaryLabel)]))
         row.addAttribute(.paragraphStyle, value: rowParagraph(), range: NSRange(location: 0, length: row.length))
         out.append(row)
     }

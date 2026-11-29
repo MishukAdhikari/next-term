@@ -25,8 +25,14 @@ public struct ACPSession: Sendable {
     }
 
     public struct ToolCall: Equatable, Sendable {
+        /// Where the call stands (plan 050's row lifecycle): waiting for the user, running, then how it ended. The first
+        /// four are ACP's own; `rejected` (the user said no) and `stopped` (a stop ended the turn while it ran) are
+        /// Next Term's, and a later update never changes them.
         public enum Status: String, Sendable {
-            case pending, inProgress = "in_progress", completed, failed
+            case pending, inProgress = "in_progress", completed, failed, rejected, stopped
+
+            /// The call has not ended: it waits for the user or runs.
+            public var isOpen: Bool { self == .pending || self == .inProgress }
         }
 
         public struct FileChange: Equatable, Sendable {
@@ -76,6 +82,8 @@ public struct ACPSession: Sendable {
         /// A question the agent asks (Claude's AskUserQuestion), not a permission: its menu has no "Do you want to
         /// allow" lead, and its options are the answers.
         public var isQuestion = false
+        /// The tool call the request is for, when the agent names it: a Reject ends that call as rejected.
+        public var toolCallID: String?
     }
 
     public enum Item: Equatable, Sendable {
@@ -108,6 +116,8 @@ public struct ACPSession: Sendable {
     public private(set) var usage: String?
     /// The context the last request used and the model's window, when the agent sends them: the chat's usage line.
     public private(set) var contextUsage: AgentUsage?
+    /// The calls that ended as rejected or stopped, by id: what later updates of them can no longer change.
+    private var settled: [String: ToolCall.Status] = [:]
 
     public init() {}
 
@@ -125,6 +135,8 @@ public struct ACPSession: Sendable {
     /// The user sends a prompt: a new turn starts.
     public mutating func prompted(_ text: String) {
         recorder?.record(.prompted(text))
+        // A new prompt while calls are still open: they were stopped.
+        stopOpenCalls()
         turnStart = items.count
         items.append(.prompt(text))
         working = true
@@ -136,6 +148,8 @@ public struct ACPSession: Sendable {
         recorder?.record(.turnEnded(raw))
         let reason = raw.flatMap(StopReason.init(rawValue:)) ?? .endTurn
         if pending != nil { answered("Cancelled") }
+        // A stopped turn's open calls were stopped with it; a turn that ended on its own leaves them as the agent said.
+        if reason == .cancelled { stopOpenCalls() }
         working = false
         lastStop = reason
         items.append(.turnEnded(reason))
@@ -224,7 +238,8 @@ public struct ACPSession: Sendable {
         guard !options.isEmpty else { return nil }
         // Whole (R5, plan 035): the menu wraps it and the tab's question carries it; only a runaway input is cut.
         let action = Self.oneLine(title.isEmpty ? "act" : title, limit: Self.wholeLimit).replacingOccurrences(of: "?", with: "")
-        let permission = Permission(requestID: id, action: action, options: options, highlighted: 0, isQuestion: question)
+        var permission = Permission(requestID: id, action: action, options: options, highlighted: 0, isQuestion: question)
+        permission.toolCallID = call?["toolCallId"]?.string
         pending = permission
         items.append(.permission(action: action, answer: nil))
         return permission
@@ -251,6 +266,7 @@ public struct ACPSession: Sendable {
         guard let permission = pending, permission.options.indices.contains(index) else { return nil }
         let option = permission.options[index]
         answered(option.name)
+        if option.kind.hasPrefix("reject"), let callID = permission.toolCallID { settle(callID, as: .rejected) }
         return (permission.requestID, option.id)
     }
 
@@ -260,6 +276,20 @@ public struct ACPSession: Sendable {
         guard let permission = pending else { return nil }
         answered("Cancelled")
         return permission.requestID
+    }
+
+    /// Ends a call for good as `status`: rejected or stopped, whatever its later updates say.
+    private mutating func settle(_ callID: String, as status: ToolCall.Status) {
+        settled[callID] = status
+        tools[callID]?.status = status
+    }
+
+    /// Every call of the current turn still waiting or running ends as stopped.
+    private mutating func stopOpenCalls() {
+        for item in items[turnStart...] {
+            guard case .tool(let callID) = item, tools[callID]?.status.isOpen == true else { continue }
+            settle(callID, as: .stopped)
+        }
     }
 
     private mutating func answered(_ answer: String) {
@@ -301,6 +331,8 @@ public struct ACPSession: Sendable {
         if let title = update["title"]?.string { call.title = Self.oneLine(title, limit: Self.wholeLimit) }
         if let kind = update["kind"]?.string { call.kind = kind }
         if let status = update["status"]?.string.flatMap(ToolCall.Status.init(rawValue:)) { call.status = status }
+        // A rejected or stopped call keeps its end: a late result updates its output only.
+        if let settled = settled[call.id] { call.status = settled }
         guard let content = update["content"]?.array else { return }
         var output: [String] = []
         var changes: [ToolCall.FileChange] = []
