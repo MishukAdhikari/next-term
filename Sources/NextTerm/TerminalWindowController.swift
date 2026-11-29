@@ -2735,6 +2735,22 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         editorArea.openGitDiff(root: root, path: String(path.dropFirst(root.count + 1)), base: base)
     }
 
+    /// A chat's Changes pill (plan 050 R40): the Git Diff tab's All files page of the changes not committed yet, narrowed
+    /// to the files `scope` changed (absolute paths, from `folder`'s repository), scrolled to `reveal`. Beeps outside a
+    /// repository.
+    func showChatChanges(_ files: [ChatChanges.File], scope: ChatChanges.Scope, reveal: String? = nil, folder: String) {
+        let top = canonicalPath(ProjectRoot.find(from: folder))
+        guard FileManager.default.fileExists(atPath: (top as NSString).appendingPathComponent(".git")) else { return NSSound.beep() }
+        // Spelled as the repository is (/tmp is /private/tmp), the file's own name as it is.
+        func spelled(_ path: String) -> String {
+            (canonicalPath((path as NSString).deletingLastPathComponent) as NSString).appendingPathComponent((path as NSString).lastPathComponent)
+        }
+        let canonical = files.map { ChatChanges.File(path: spelled($0.path), shown: $0.shown, added: $0.added, removed: $0.removed) }
+        let paths = ChatChanges.repositoryPaths(canonical, root: top)
+        let revealed = reveal.flatMap { ChatChanges.repositoryPaths([ChatChanges.File(path: spelled($0), shown: "", added: 0, removed: 0)], root: top).first }
+        editorArea.openGitDiff(root: top, scope: .uncommitted, only: AllFilesView.Only(title: scope.title, paths: paths), reveal: revealed)
+    }
+
     @objc func saveDocument(_ sender: Any?) { editorArea.saveActive() }
     @objc func saveAllDocuments(_ sender: Any?) { editorArea.saveAll() }
 

@@ -70,6 +70,22 @@ final class LiveChatView: NSView {
     /// The tokens the agent itself recorded for its last request, and how full its context is (ChatUsageLine).
     let usageLine = NSTextField(labelWithString: "")
     private var shownUsage: AgentUsage?
+    /// The files the agent changed (plan 050 R40), beside the usage line: "3 files +40 −12" for the last turn that
+    /// changed any; a click lists the last turn's and the session's files, each opening the Git Diff tab narrowed to them.
+    let changesPill = NSButton(title: "", target: nil, action: nil)
+    /// What the pill counts, as the blocks last built say.
+    private(set) var changes = ChatChanges.none
+    /// The pill and the usage line, one row.
+    private lazy var footRow: NSStackView = {
+        let row = NSStackView(views: [changesPill, usageLine])
+        row.orientation = .horizontal
+        row.alignment = .firstBaseline
+        row.spacing = 10
+        row.detachesHiddenViews = true
+        row.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        row.isHidden = true
+        return row
+    }()
     /// The budget's hairline under the usage line, while the user has set one (TokenBudgets).
     let budgetBar = BudgetBar()
     private var shownBudget: (spent: Int?, tokens: Int)?
@@ -175,7 +191,19 @@ final class LiveChatView: NSView {
         usageMenu.addItem(withTitle: "Set Token Budget\u{2026}", action: #selector(setBudget), keyEquivalent: "").target = self
         usageMenu.addItem(withTitle: "Clear Token Budget", action: #selector(clearBudget), keyEquivalent: "").target = self
         usageLine.menu = usageMenu
-        let rows = NSStackView(views: [planRow, workingRow, elsewhereRow, card, composer, usageLine, budgetBar])
+        changesPill.isBordered = false
+        changesPill.setButtonType(.momentaryChange)
+        changesPill.font = .monospacedDigitSystemFont(ofSize: CGFloat(Self.sizes.secondary), weight: .regular)
+        changesPill.contentTintColor = Theme.chat(.dim)
+        changesPill.target = self
+        changesPill.action = #selector(showChangesMenu)
+        changesPill.toolTip = "The files the agent changed: the last turn\u{2019}s and the session\u{2019}s"
+        changesPill.setAccessibilityLabel("Changes")
+        changesPill.setAccessibilityHelp("Lists the files the agent changed in its last turn and in this session")
+        changesPill.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        changesPill.setContentHuggingPriority(.required, for: .horizontal)
+        changesPill.isHidden = true
+        let rows = NSStackView(views: [planRow, workingRow, elsewhereRow, card, composer, footRow, budgetBar])
         rows.orientation = .vertical
         rows.alignment = .leading
         rows.spacing = Self.rowGap
@@ -204,7 +232,7 @@ final class LiveChatView: NSView {
             budgetBar.heightAnchor.constraint(equalToConstant: BudgetBar.height),
             working.widthAnchor.constraint(lessThanOrEqualTo: workingRow.widthAnchor),
             workingTail.widthAnchor.constraint(lessThanOrEqualTo: workingRow.widthAnchor),
-        ] + [planRow, workingRow, elsewhereRow, card, composer, usageLine, budgetBar].map { $0.widthAnchor.constraint(equalTo: rows.widthAnchor) })
+        ] + [planRow, workingRow, elsewhereRow, card, composer, footRow, budgetBar].map { $0.widthAnchor.constraint(equalTo: rows.widthAnchor) })
         self.elsewhereRow = elsewhereRow
 
         transcript.onLink = { [weak self] link in self?.follow(link) }
@@ -391,6 +419,7 @@ final class LiveChatView: NSView {
         // One pass for both kinds of chat (plan 048): short paths, look-ups grouped, each turn's changes on its line.
         var shown = pass.shown(blocks, folder: tab.directory, home: NSHomeDirectory(), expanded: expanded)
         noteRecords(blocks)
+        refreshChanges(blocks)
         // The call the open card asks about reads "Waiting for you" (plan 050 R16): the turn's needs-you state.
         let waits = currentWaits()
         shownWaits = waits
@@ -486,6 +515,82 @@ final class LiveChatView: NSView {
         usageLine.toolTip = tips.isEmpty ? nil : tips.joined(separator: "\n")
         usageLine.setAccessibilityValue(words.joined(separator: ", "))
         usageLine.isHidden = line.length == 0
+        updateFootRow()
+    }
+
+    /// The row hides with nothing in it, so it takes no gap.
+    private func updateFootRow() {
+        let hidden = changesPill.isHidden && usageLine.isHidden
+        if footRow.isHidden != hidden { footRow.isHidden = hidden }
+    }
+
+    /// The Changes pill from the blocks as built (their paths whole), set only when what it counts changes.
+    private func refreshChanges(_ blocks: [ChatBlock]) {
+        let now = ChatChanges.of(blocks, folder: tab.directory)
+        guard now != changes || changesPill.isHidden != (now.session.isEmpty) else { return }
+        changes = now
+        if let words = ChatChanges.pill(now.lastTurn) {
+            let font = NSFont.monospacedDigitSystemFont(ofSize: CGFloat(Self.sizes.secondary), weight: .regular)
+            changesPill.attributedTitle = NSAttributedString(string: words, attributes: [.font: font, .foregroundColor: Theme.chat(.dim)])
+            changesPill.setAccessibilityValue("Last turn: " + words)
+            changesPill.isHidden = false
+        } else {
+            changesPill.isHidden = true
+        }
+        updateFootRow()
+    }
+
+    /// The pill's menu: the last turn's files, then the session's; a scope's row opens all its files, a file's row the
+    /// same page scrolled to it.
+    @objc private func showChangesMenu() {
+        let menu = changesMenu()
+        guard !menu.items.isEmpty else { return NSSound.beep() }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: changesPill.bounds.height + 4), in: changesPill)
+    }
+
+    /// The menu `showChangesMenu` shows (and the self-test reads).
+    func changesMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for scope in ChatChanges.Scope.allCases {
+            let files = changes.files(scope)
+            guard let words = ChatChanges.pill(files) else { continue }
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            let head = menu.addItem(withTitle: scope.title + " \u{00B7} " + words, action: #selector(openChanges(_:)), keyEquivalent: "")
+            head.target = self
+            head.representedObject = ChangesPick(scope: scope, reveal: nil)
+            head.toolTip = "Show these files\u{2019} changes not committed yet in the Git Diff tab"
+            for file in files {
+                let item = menu.addItem(withTitle: ChatChanges.row(file), action: #selector(openChanges(_:)), keyEquivalent: "")
+                item.target = self
+                item.indentationLevel = 1
+                item.representedObject = ChangesPick(scope: scope, reveal: file.path)
+                item.toolTip = file.path
+            }
+        }
+        return menu
+    }
+
+    /// What a row of the pill's menu opens.
+    final class ChangesPick: NSObject {
+        let scope: ChatChanges.Scope
+        let reveal: String?
+        init(scope: ChatChanges.Scope, reveal: String?) {
+            self.scope = scope
+            self.reveal = reveal
+        }
+    }
+
+    @objc private func openChanges(_ sender: NSMenuItem) {
+        guard let pick = sender.representedObject as? ChangesPick else { return }
+        openChanges(pick.scope, reveal: pick.reveal)
+    }
+
+    /// The Git Diff tab's All files page narrowed to `scope`'s files, scrolled to `reveal`.
+    func openChanges(_ scope: ChatChanges.Scope, reveal: String? = nil) {
+        let files = changes.files(scope)
+        guard !files.isEmpty, let controller = window?.windowController as? TerminalWindowController else { return NSSound.beep() }
+        controller.showChatChanges(files, scope: scope, reveal: reveal, folder: tab.directory)
     }
 
     /// The usage line's menu: Set Token Budget…, as an agent's set_token_budget sets it.

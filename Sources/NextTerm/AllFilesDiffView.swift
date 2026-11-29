@@ -50,6 +50,10 @@ final class AllFilesView: NSView, DiffSelectionHost {
     private let titleLabel = NSTextField(labelWithString: "All files")
     private let counts = NSTextField(labelWithString: "")
     private let foldAll = NSButton(title: "Collapse All", target: nil, action: nil)
+    /// "Show All Files", while the page is narrowed to a chat's files.
+    private let showAll = NSButton(title: "Show All Files", target: nil, action: nil)
+    /// Show All Files: every changed file again.
+    var onShowAll: (() -> Void)?
     let scroll = NSScrollView()
     private let page = AllFilesPage()
     private let message = NSTextField(wrappingLabelWithString: "")
@@ -68,6 +72,17 @@ final class AllFilesView: NSView, DiffSelectionHost {
     /// yet: which lines are not committed, and whether the file on disk is the new side.
     var scope: ChangeScope = .all
     var untracked: Set<String> = []
+    /// The files a chat's Changes pill asked for (plan 050 R40): the page shows only these, under the scope's name.
+    struct Only: Equatable {
+        /// "Last turn", "Session": the page's title in place of "All files".
+        var title: String
+        /// Relative to the repository, in the chat's order.
+        var paths: [String]
+    }
+    /// The page's files narrowed to a chat's (nil: every changed file).
+    var only: Only?
+    /// The narrowed files that have no changes here (changed and changed back): named in the header.
+    private(set) var unchanged: [String] = []
     /// The header's free space, where "⌥⌘K Ask Claude Code" shows while lines are selected.
     let askRoom = AskAgentRoom()
     /// The file whose selection counts (each file's column keeps its selection drawn): the one whose column took
@@ -88,8 +103,24 @@ final class AllFilesView: NSView, DiffSelectionHost {
     /// The files in the list's order with their diffs (a large file's left out), and the rows of those that
     /// changed, made off the main thread (`rows(for:known:)`). What is folded, opened and scrolled to stays; a
     /// file whose diff is the same keeps its rows as they are, so nothing flashes.
-    func show(files: [ChangedFile], diffs: [String: FileDiff], rows made: [String: [UnifiedRow]] = [:], root: String, message text: String?) {
+    func show(files all: [ChangedFile], diffs: [String: FileDiff], rows made: [String: [UnifiedRow]] = [:], root: String, message given: String?) {
         self.root = root
+        var files = all
+        var text = given
+        if let only {
+            let wanted = Set(only.paths)
+            files = all.filter { wanted.contains($0.path) }
+            let listed = Set(files.map(\.path))
+            unchanged = only.paths.filter { !listed.contains($0) }
+            if text == nil, files.isEmpty {
+                text = only.paths.isEmpty ? "None of these files is in this repository." : "None of these files has changes that are not committed."
+            }
+        } else {
+            unchanged = []
+        }
+        titleLabel.stringValue = only?.title ?? "All files"
+        showAll.isHidden = only == nil
+        setAccessibilityLabel(only?.title ?? "All files")
         let anchor = topEntry()
         let old = Dictionary(entries.map { ($0.file.path, $0) }, uniquingKeysWith: { first, _ in first })
         var rereads: [Entry] = []
@@ -128,7 +159,14 @@ final class AllFilesView: NSView, DiffSelectionHost {
             .font: NSFont.systemFont(ofSize: 12), .foregroundColor: Theme.textDim,
         ])
         numbers.append(GitDiffFileCell.numbers(added: totals.added, removed: totals.removed, binary: false))
+        // A file the agent changed and changed back: listed by the chat, with nothing to show here.
+        if !unchanged.isEmpty {
+            numbers.append(NSAttributedString(string: "  \u{00B7}  \(unchanged.count) unchanged", attributes: [
+                .font: NSFont.systemFont(ofSize: 12), .foregroundColor: Theme.textDim,
+            ]))
+        }
         counts.attributedStringValue = numbers
+        counts.toolTip = unchanged.isEmpty ? nil : "No changes now:\n" + unchanged.joined(separator: "\n")
         message.stringValue = text ?? ""
         message.isHidden = text == nil
         scroll.isHidden = text != nil
@@ -235,6 +273,8 @@ final class AllFilesView: NSView, DiffSelectionHost {
         refresh(entry)
         updateFoldAllTitle()
     }
+
+    @objc private func showAllClicked() { onShowAll?() }
 
     @objc private func foldAllClicked() {
         let collapse = entries.contains { !$0.collapsed }
@@ -456,7 +496,15 @@ final class AllFilesView: NSView, DiffSelectionHost {
         foldAll.target = self
         foldAll.action = #selector(foldAllClicked)
         foldAll.toolTip = "Fold every file away, or open them all"
-        header.setViews([titleLabel, counts, askRoom, foldAll], in: .leading)
+        showAll.bezelStyle = .rounded
+        showAll.controlSize = .small
+        showAll.font = .systemFont(ofSize: 11)
+        showAll.target = self
+        showAll.action = #selector(showAllClicked)
+        showAll.toolTip = "Every changed file, not only the chat\u{2019}s"
+        showAll.isHidden = true
+        header.setViews([titleLabel, counts, askRoom, showAll, foldAll], in: .leading)
+        header.detachesHiddenViews = true
         header.spacing = 10
         header.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
         header.wantsLayer = true

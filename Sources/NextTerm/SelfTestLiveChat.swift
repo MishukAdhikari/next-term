@@ -209,6 +209,7 @@ extension SelfTest {
               "chat top \(chat.frame.maxY), content top \(pane.header.frame.minY)")
 
         await liveChatShowAllCheck(chat, session: session)
+        await liveChatChangesCheck(chat, session: session, project: project)
         await liveChatPictureCheck(chat, session: session)
 
         // The composer types into the agent's own prompt: one paste, then Return.
@@ -1117,5 +1118,58 @@ extension SelfTest {
         check(settled && median < 4 && p95 < 16,
               "live chat: 300 rows with pictures scroll in under 4 ms a step (median), 95% inside a frame", words)
         try? FileManager.default.removeItem(atPath: folder + "/pictures")
+    }
+}
+
+extension SelfTest {
+    /// Changes by turn and session (plan 050 U27, R40): a second turn edits notes.txt; the pill counts that turn, its
+    /// menu lists the turn's and the session's files, and Last turn opens the Git Diff tab's page showing only notes.txt,
+    /// though the repository has another uncommitted file. Session shows both of the agent's files; Show All Files all.
+    @MainActor static func liveChatChangesCheck(_ chat: LiveChatView, session: String, project: String) async {
+        guard let git = GitRunner.locateGit(), let controller = chat.window?.windowController as? TerminalWindowController else {
+            return check(false, "live chat changes: git and the window are there")
+        }
+        let fm = FileManager.default
+        for name in ["README.md", "notes.txt", "other.txt"] { try? "one\ntwo\n".write(toFile: project + "/" + name, atomically: true, encoding: .utf8) }
+        gitOutput(git, project, ["init", "-q"])
+        gitOutput(git, project, ["add", "-A"])
+        gitOutput(git, project, ["commit", "-q", "-m", "start"])
+        defer { try? fm.removeItem(atPath: project + "/.git") }
+        for name in ["README.md", "notes.txt", "other.txt"] { try? "one\nthree\n".write(toFile: project + "/" + name, atomically: true, encoding: .utf8) }
+        func line(_ object: [String: Any]) -> String {
+            String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self) + "\n"
+        }
+        if let handle = FileHandle(forWritingAtPath: session) {
+            handle.seekToEndOfFile()
+            handle.write(Data((line(["type": "message", "message": ["role": "user", "content": [["type": "text", "text": "Now the notes"]]]])
+                + line(["type": "message", "message": ["role": "assistant", "content": [
+                    ["type": "tool_use", "id": "n1", "name": "edit_file", "input": ["file_path": "notes.txt", "old_string": "two", "new_string": "three"]]]]])
+                + line(["type": "message", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "n1", "content": "Edited."]]]])).utf8))
+            try? handle.close()
+        }
+        let counted = await wait(3) { chat.changes.lastTurn.map(\.shown) == ["notes.txt"] }
+        check(counted && chat.changes.session.map(\.shown) == ["README.md", "notes.txt"] && !chat.changesPill.isHidden
+              && chat.changesPill.title.hasPrefix("1 file +"),
+              "live chat changes: the pill counts the last turn's files; the session has both",
+              "pill \(chat.changesPill.title), last \(chat.changes.lastTurn.map(\.shown)), session \(chat.changes.session.map(\.shown))")
+        let titles = chat.changesMenu().items.filter { !$0.isSeparatorItem }.map(\.title)
+        check(titles.count == 5 && titles[0].hasPrefix("Last turn \u{00B7} 1 file") && titles[1].hasPrefix("notes.txt")
+              && titles[2].hasPrefix("Session \u{00B7} 2 files") && titles[3].hasPrefix("README.md") && titles[4].hasPrefix("notes.txt"),
+              "live chat changes: the menu lists the last turn's files, then the session's", titles.joined(separator: " | "))
+
+        chat.openChanges(.lastTurn)
+        func page() -> AllFilesView? { controller.editorArea.activeGitDiff?.allFiles }
+        let turnShown = await wait(8) { page().map { !$0.isHidden && $0.paths == ["notes.txt"] } == true }
+        check(turnShown && controller.editorArea.activeGitDiff?.effectiveScope == .uncommitted && page()?.only?.title == "Last turn",
+              "live chat changes: Last turn opens the Git Diff page showing only the turn's files",
+              page().map { "\($0.only?.title ?? "no title"): \($0.paths)" } ?? "no page")
+        chat.openChanges(.session, reveal: project + "/notes.txt")
+        let sessionShown = await wait(8) { page().map { Set($0.paths) == ["README.md", "notes.txt"] && $0.only?.title == "Session" } == true }
+        check(sessionShown, "live chat changes: Session shows the session's files, not the other uncommitted one", page().map { "\($0.paths)" } ?? "no page")
+        controller.editorArea.activeGitDiff?.showOverview()
+        let allShown = await wait(8) { page().map { Set($0.paths) == ["README.md", "notes.txt", "other.txt"] && $0.only == nil } == true }
+        check(allShown, "live chat changes: Show All Files shows every changed file again", page().map { "\($0.paths)" } ?? "no page")
+        if let tab = controller.editorArea.activeGitDiff { controller.editorArea.close(tab) }
+        chat.window?.makeFirstResponder(chat.composer.textView)
     }
 }
