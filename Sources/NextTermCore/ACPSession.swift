@@ -276,7 +276,8 @@ public struct ACPSession: Sendable {
         }
         guard !options.isEmpty else { return nil }
         // Whole (R5, plan 035): the menu wraps it and the tab's question carries it; only a runaway input is cut.
-        let action = Self.oneLine(title.isEmpty ? "act" : title, limit: Self.wholeLimit).replacingOccurrences(of: "?", with: "")
+        // Its question marks kept (plan 050 R16): the card shows the request as the agent wrote it.
+        let action = Self.oneLine(title.isEmpty ? "act" : title, limit: Self.wholeLimit)
         var permission = Permission(requestID: id, action: action, options: options, highlighted: 0, isQuestion: question)
         permission.toolCallID = call?["toolCallId"]?.string
         pending = permission

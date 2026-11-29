@@ -76,6 +76,15 @@ final class LiveChatView: NSView {
     private var timer: Timer?
     /// The window and app notifications that change whether the chat can be seen.
     private var visibilityObservers: [NSObjectProtocol] = []
+    /// What the open card asks about, as the transcript last marked it: its call's row reads "Waiting for you".
+    private struct Waits: Equatable {
+        /// The request names its call (a session's), else the last call still open is the one.
+        var callID: String?
+    }
+    private var shownWaits: Waits?
+    private var waitingTool: ChatTool?
+    /// The question the card last took the keyboard for: once a question.
+    private var focusedQuestion: String?
     /// The terminal button: the pane goes back to the agent's own screen.
     var onShowTerminal: (() -> Void)?
 
@@ -173,6 +182,15 @@ final class LiveChatView: NSView {
 
         transcript.onLink = { [weak self] link in self?.follow(link) }
         card.onChoose = { [weak self] index in self?.answer(index) }
+        // Tab moves between a draft in the composer and the card (plan 050 R17); the draft stays.
+        card.onTabBack = { [weak self] in
+            guard let self else { return }
+            self.window?.makeFirstResponder(self.composer.textView)
+        }
+        composer.onTab = { [weak self] in
+            guard let self, !self.card.isHidden else { return false }
+            return self.window?.makeFirstResponder(self.card) ?? false
+        }
         switch source {
         case .live(let feed): feed.onChange = { [weak self] _ in self?.feedChanged() }
         case .session(let feed): feed.onChange = { [weak self] _ in self?.feedChanged() }
@@ -227,6 +245,11 @@ final class LiveChatView: NSView {
                 MainActor.assumeIsolated { self?.updateLook() }
             }
         }
+        // A card that came while the window was behind is said, and takes the keyboard, once the window is key (R18).
+        visibilityObservers.append(NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window,
+                                                                          queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshState() }
+        })
         updateLook(catchUp: false)
         refresh()
     }
@@ -339,7 +362,12 @@ final class LiveChatView: NSView {
             blocks = sessionBuilder.blocks(from: feed.session, expanded: expanded, thoughtTimes: feed.thoughtTimes)
         }
         // One pass for both kinds of chat (plan 048): short paths, look-ups grouped, each turn's changes on its line.
-        let shown = pass.shown(blocks, folder: tab.directory, home: NSHomeDirectory(), expanded: expanded)
+        var shown = pass.shown(blocks, folder: tab.directory, home: NSHomeDirectory(), expanded: expanded)
+        // The call the open card asks about reads "Waiting for you" (plan 050 R16).
+        let waits = currentWaits()
+        shownWaits = waits
+        waitingTool = waits.flatMap { ChatDecision.waitingTool(in: shown, callID: $0.callID) }
+        if let waitingTool { shown = ChatDecision.markWaiting(shown, tool: waitingTool) }
         transcript.show(shown, sizes: Self.sizes, offersTerminal: true, keepsPlace: prepended)
         let plan = ChatPresentation.planLine(shown)
         if planRow.stringValue != (plan ?? "") { planRow.stringValue = plan ?? "" }
@@ -354,17 +382,29 @@ final class LiveChatView: NSView {
         return TerminalWindowController.agentName(of: tab)
     }
 
-    /// What the session waits on now: its own request (a session), or what the agent's screen asks (a live chat).
+    /// Whether a card is open, and the call it names: a session's request, or what the agent's screen asks.
+    private func currentWaits() -> Waits? {
+        if case .session(let feed) = source { return feed.session.pending.map { Waits(callID: $0.toolCallID) } }
+        return tab.status.question == nil ? nil : Waits(callID: nil)
+    }
+
+    /// What the session waits on now: its own request (a session), or what the agent's screen asks (a live chat), with
+    /// the call it asks about, its risk and preview, and whether it was rejected before (plan 050 R16–R19).
     private func decision() -> (decision: ChatDecision?, asksElsewhere: Bool, question: String?) {
+        let earlier = ChatTool.tools(in: transcript.blocks)
         if case .session(let feed) = source {
             guard let pending = feed.session.pending else { return (nil, false, nil) }
             let decision = ChatDecision.from(permission: pending, agent: agentName)
+                .about(waitingTool, folder: tab.directory, earlier: earlier, confirming: AgentSessionSocket.confirming.contains(tab.id))
             return (decision, false, decision.question)
         }
         guard let question = tab.status.question else { return (nil, false, nil) }
         guard let menu = MCPControl.fieldMenu(tab, question: question), !menu.choices.isEmpty else { return (nil, true, question) }
-        return (ChatDecision.from(question: question, choices: menu.choices, highlighted: menu.highlighted ?? 0, escape: menu.escape),
-                false, question)
+        var diffs: [LiveChat.Diff] = []
+        if case .live(let feed) = source, let waitingTool { diffs = LiveChat.proposedDiffs(of: waitingTool.callID, in: feed.items) }
+        let decision = ChatDecision.from(question: question, choices: menu.choices, highlighted: menu.highlighted ?? 0, escape: menu.escape)
+            .about(waitingTool, diffs: diffs, folder: tab.directory, earlier: earlier, confirming: false)
+        return (decision, false, question)
     }
 
     /// What the agent recorded: its transcript's last request (the context gauge's reader), or a session's usage_update.
@@ -458,6 +498,8 @@ final class LiveChatView: NSView {
 
     /// The working row, the card, and the note when the screen asks something the card can't show.
     private func refreshState() {
+        // A card opened or closed since the transcript was drawn: drawn again, its waiting row marked (this runs again).
+        if currentWaits() != shownWaits { return refresh() }
         refreshUsage()
         let blocks = transcript.blocks
         let agent = agentName
@@ -474,32 +516,57 @@ final class LiveChatView: NSView {
             working.isHidden = true
         }
         let asked = decision()
+        let draft = !composer.textView.string.isEmpty
         if let question = asked.question {
             if let decision = asked.decision {
                 if card.decision != decision || card.isHidden {
-                    card.show(decision, agent: agent, sizes: Self.sizes, draftWaits: false)
+                    card.show(decision, agent: agent, sizes: Self.sizes, draftWaits: draft)
+                } else {
+                    card.setDraftWaits(draft)
                 }
                 if card.isHidden { card.isHidden = false }
                 if elsewhereRow?.isHidden == false { elsewhereRow?.isHidden = true }
-                // Said once a question, whether it came while the chat showed or while the terminal did.
-                if state.announcedQuestion != question {
-                    card.announceOnce(agent: agent)
+                takeKeyboard(for: question, draft: draft)
+                // Said once a question, whether it came while the chat showed or while the terminal did; a window
+                // behind says it when it next becomes key (R18).
+                if state.announcedQuestion != question, card.announceOnce(agent: agent) {
+                    state.announcedQuestion = question
                     #if DEBUG
                     Self.announced.append(question)
                     #endif
                 }
             } else {
-                if !card.isHidden { card.isHidden = true }
+                hideCard()
                 let words = "\(agent) asks something in its own screen."
                 if elsewhere.stringValue != words { elsewhere.stringValue = words }
                 if elsewhereRow?.isHidden == true { elsewhereRow?.isHidden = false }
+                state.announcedQuestion = question
             }
-            state.announcedQuestion = question
         } else {
-            if !card.isHidden { card.isHidden = true }
+            hideCard()
             if elsewhereRow?.isHidden == false { elsewhereRow?.isHidden = true }
             state.announcedQuestion = nil
+            focusedQuestion = nil
         }
+    }
+
+    /// The card takes the keyboard when it appears, once a question, only while the composer is empty, the window is
+    /// key and the keyboard is in this chat (R17): a draft keeps it, and Tab reaches the card.
+    private func takeKeyboard(for question: String, draft: Bool) {
+        guard focusedQuestion != question, !draft, let window, window.isKeyWindow, !card.hasKeyboard else { return }
+        let responder = window.firstResponder
+        let inChat = responder == nil || responder === window || (responder as? NSView).map { $0.isDescendant(of: self) } == true
+        guard inChat else { return }
+        focusedQuestion = question
+        window.makeFirstResponder(card)
+    }
+
+    /// The card goes; the keyboard it had goes back to the composer.
+    private func hideCard() {
+        guard !card.isHidden else { return }
+        let had = card.hasKeyboard
+        card.isHidden = true
+        if had { window?.makeFirstResponder(composer.textView) }
     }
 
     /// A choice on the card: answered as answer_agent answers, if the question is still the one shown.

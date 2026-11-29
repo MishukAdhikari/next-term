@@ -343,15 +343,20 @@ struct ChatBlockRenderer {
         case .rejected, .stopped: color = Theme.system(.tertiaryLabel); titleColor = Theme.system(.secondaryLabel)
         }
         // An end that is not plain done says so in words as well as colour, before the title so a long one never cuts
-        // it off: "Failed  Bash(npm test)". VoiceOver reads the symbol's description first: "Done, Bash(npm test)".
-        let says = ([.failed, .rejected, .stopped] as [ACPSession.ToolCall.Status]).contains(tool.status)
-        row.append(symbol(tool.symbolName, size: secondary, color: color, label: says ? nil : tool.statusWord.capitalized + ",", on: font))
+        // it off: "Failed  Bash(npm test)". VoiceOver reads the symbol's description first: "Done, Bash(npm test)". The
+        // call the card asks about reads "Waiting for you" until the answer arrives (plan 050 R16).
+        let says = tool.waiting || ([.failed, .rejected, .stopped] as [ACPSession.ToolCall.Status]).contains(tool.status)
+        let symbolName = tool.waiting ? "hand.raised" : tool.symbolName
+        let symbolColor = tool.waiting ? Theme.attention : color
+        row.append(symbol(symbolName, size: secondary, color: symbolColor, label: says ? nil : tool.statusWord.capitalized + ",", on: font))
         let title = ChatTool.withoutStyleCodes(tool.shownTitle).replacingOccurrences(of: "\n", with: " ")
         row.append(NSAttributedString(string: "\t", attributes: [.font: font]))
         if says {
-            row.append(NSAttributedString(string: tool.statusWord.capitalized + "  ",
+            let words = tool.waiting ? "Waiting for you" : tool.statusWord.capitalized
+            let wordColor = tool.waiting ? Theme.attention : (tool.status == .failed ? color : Theme.system(.secondaryLabel))
+            row.append(NSAttributedString(string: words + "  ",
                                           attributes: [.font: NSFont.systemFont(ofSize: secondary, weight: .medium),
-                                                       .foregroundColor: tool.status == .failed ? color : Theme.system(.secondaryLabel)]))
+                                                       .foregroundColor: wordColor]))
         }
         row.append(NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: titleColor]))
         // A subagent's tools, and its failures, show on the folded row (plan 050 R13).

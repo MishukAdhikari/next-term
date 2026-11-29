@@ -75,6 +75,9 @@ public struct ChatTool: Equatable, Sendable {
     public let expanded: Bool
     /// The rows of the subagent it started (a Task's, plan 050 R13): they show when the row unfolds, as a group's do.
     public let children: [ChatBlock]
+    /// The call the open card asks about (plan 050 R16): its row reads "Waiting for you" until the answer arrives. Set
+    /// only by the chat view, from the card (ChatDecision.markWaiting).
+    public var waiting = false
 
     public init(callID: String, title: String, kind: String, status: ACPSession.ToolCall.Status, output: String, expanded: Bool,
                 children: [ChatBlock] = []) {

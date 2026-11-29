@@ -502,6 +502,16 @@ extension LiveChat {
         return number < diffs.count ? diffs[number].path : nil
     }
 
+    /// The change the call with `callID` (a tool row's id) asks to make, as its input says: what the approval card
+    /// previews before the call runs (plan 050 R16).
+    public static func proposedDiffs(of callID: String, in items: [Item]) -> [Diff] {
+        for item in items.reversed() {
+            guard case .tool(let call) = item.kind, (call.id ?? item.id) == callID else { continue }
+            return call.diffs
+        }
+        return []
+    }
+
     /// Whether a change created its file: the agent says so, or (when it does not) a write tool added every line.
     static func created(_ diff: Diff, tool: String) -> Bool {
         if let action = diff.action { return action == .add }

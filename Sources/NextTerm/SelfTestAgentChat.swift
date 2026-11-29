@@ -128,11 +128,32 @@ extension SelfTest {
         let asking = await wait(3) { tab.status.state == TabState.attention }
         check(asking, "agent chat: the tab asks, as answer_agent and notifications see it",
               tab.status.state.rawValue)
+        // What "Yes" runs, its risk in words, and its row waiting for the user (plan 050 R16, R19).
+        let words = chat.card.shownWords
+        check(words.preview == ["rm -rf build"] && words.risk == "Deletes files \u{00B7} can't undo" && words.stale.isEmpty,
+              "agent chat: the card shows the whole command and its risk in words", "\(words)")
+        let waitingRow = await wait(3) { chat.transcript.textView.string.contains("Waiting for you") }
+        check(waitingRow, "agent chat: the call the card asks about reads Waiting for you")
+        // With the composer empty and the window key, the card has the keyboard (R17).
+        let keyed = await wait(2) { chat.card.hasKeyboard }
+        check(keyed || !window.isKeyWindow, "agent chat: the card takes the keyboard when the composer is empty",
+              "key window \(window.isKeyWindow), keyWindow \(NSApp.keyWindow?.title ?? "none"), active \(NSApp.isActive)")
         await screenshot(window, suffix: "agent-chat-card")
-        chat.card.onChoose?(2)
+        // ↓ moves the selection, ↑ back, and Return answers the selected choice (Reject, the third).
+        await pause(ChatDecisionCard.guardInterval + 0.1)
+        chat.card.press(keyCode: 125)
+        chat.card.press(keyCode: 125)
+        chat.card.press(keyCode: 125)
+        let movedDown = chat.card.selected
+        chat.card.press(keyCode: 126)
+        chat.card.press(keyCode: 125)
+        check(movedDown == 2 && chat.card.selected == 2, "agent chat: the arrows move the card's selection, round neither end",
+              "\(movedDown), \(chat.card.selected)")
+        chat.card.press(keyCode: 36, characters: "\r")
         let rejected = await wait(8) { says("Permission answer: no") && !chat.showsCard }
-        check(rejected && tab.status.state != TabState.attention, "agent chat: Reject on the card answers the session's menu",
+        check(rejected && tab.status.state != TabState.attention, "agent chat: Return answers the card's selected choice, Reject here",
               chat.shownBlocks.suffix(3).map { "\($0.content)" }.joined(separator: " | "))
+        check(!chat.transcript.textView.string.contains("Waiting for you"), "agent chat: once answered, no row waits")
 
         // A card that comes while the terminal shows is said once when the chat shows again, and not again on the next
         // switch (plan 050 R24): the chat is built again each time, the card's announcement is the tab's.
@@ -154,7 +175,21 @@ extension SelfTest {
         let twice = LiveChatView.announced.count - said
         check(askedAway && cardBack && once == 1 && twice == 1,
               "agent chat: a card that came while the terminal showed is announced once, and not again after another switch",
-              "asked \(askedAway), card \(cardBack), announced \(once) then \(twice)")
+              "asked \(askedAway), card \(cardBack), announced \(once) then \(twice), key \(window.isKeyWindow), "
+              + "keyWindow \(NSApp.keyWindow?.title ?? "none"), active \(NSApp.isActive)")
+        // The same command asked again after a No says so (AE3).
+        let again = pane.liveChat?.card.shownWords.stale ?? ""
+        check(again.contains("Asked again"), "agent chat: the same command asked again after a No says Asked again", again)
+        // With a draft, Tab moves the keyboard to the card and the draft stays (R17).
+        if let live = pane.liveChat {
+            window.makeFirstResponder(live.composer.textView)
+            live.composer.textView.string = "a draft"
+            live.refresh()
+            let took = live.composer.onTab?() == true
+            check(took && live.card.hasKeyboard && live.composer.textView.string == "a draft",
+                  "agent chat: with a draft, Tab moves to the card and the draft is kept")
+            live.composer.textView.string = ""
+        }
         pane.liveChat?.card.onChoose?(2)
         _ = await wait(8) { pane.liveChat?.showsCard == false && tab.status.state != TabState.attention }
 

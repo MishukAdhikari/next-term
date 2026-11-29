@@ -23,6 +23,9 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     var sessionCommands: (() -> [String])?
     /// After a send: the text, and the command it named when it was one of the menu's.
     var onSent: ((String, ChatCommand?) -> Void)?
+    /// Tab with no "/" menu open: true when the chat took it (an open card takes the keyboard, plan 050 R17), else the
+    /// box types a tab as before.
+    var onTab: (() -> Bool)?
     /// The user's and the project's commands, read off the main thread, and for which agent and folder.
     private var custom: [ChatCommand] = []
     private var customKey = ""
@@ -305,6 +308,8 @@ final class PromptTextView: NSTextView {
             }
         }
         switch selector {
+        case #selector(insertTab(_:)) where owner?.onTab?() == true:
+            return
         case #selector(insertNewline(_:)):
             let flags = NSApp.currentEvent?.modifierFlags ?? []
             if flags.contains(.shift) || flags.contains(.option) { return insertNewlineIgnoringFieldEditor(nil) }

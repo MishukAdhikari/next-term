@@ -16,6 +16,8 @@ extension SelfTest {
     def send(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
     def upd(u): send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":u}})
     pending = None
+    asks = 0
+    call = "t2"
     for line in sys.stdin:
         m = json.loads(line)
         meth = m.get("method")
@@ -31,8 +33,11 @@ extension SelfTest {
             upd({"sessionUpdate":"tool_call","toolCallId":"t1","title":"Read README.md","kind":"read","status":"completed"})
             if "rm" in text:
                 pending = m["id"]
-                upd({"sessionUpdate":"tool_call","toolCallId":"t2","title":"Run rm -rf build","kind":"execute","status":"pending"})
-                send({"jsonrpc":"2.0","id":"perm1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t2"},"options":[{"optionId":"ok","name":"Allow once","kind":"allow_once"},{"optionId":"always","name":"Always allow","kind":"allow_always"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}})
+                # Each request its own call, as an agent's are: the same command asked again is a new call.
+                call = "t2" if asks == 0 else "t2-" + str(asks)
+                asks += 1
+                upd({"sessionUpdate":"tool_call","toolCallId":call,"title":"Run rm -rf build","kind":"execute","status":"pending"})
+                send({"jsonrpc":"2.0","id":"perm1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":call},"options":[{"optionId":"ok","name":"Allow once","kind":"allow_once"},{"optionId":"always","name":"Always allow","kind":"allow_always"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}})
                 continue
             if "patch" in text:
                 # An edit whose result sends its output alone: the change row must stay.
@@ -44,7 +49,7 @@ extension SelfTest {
             send({"jsonrpc":"2.0","id":m["id"],"result":{"stopReason":"end_turn"}})
         elif m.get("id") == "perm1":
             choice = m["result"]["outcome"].get("optionId", "cancelled")
-            upd({"sessionUpdate":"tool_call_update","toolCallId":"t2","status":"completed" if choice == "ok" else "failed"})
+            upd({"sessionUpdate":"tool_call_update","toolCallId":call,"status":"completed" if choice == "ok" else "failed"})
             upd({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Permission answer: " + choice}})
             send({"jsonrpc":"2.0","id":pending,"result":{"stopReason":"end_turn"}})
         elif meth == "session/cancel":

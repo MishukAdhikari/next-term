@@ -30,6 +30,118 @@ public struct ChatDecision: Equatable, Sendable {
     public let isQuestion: Bool
     /// The words the tab reports for it (TabStatus.question), as the session tab's menu words them.
     public let question: String
+    /// What "Yes" risks and whether it can be undone, in words (plan 050 R19): from the call it asks about, when known.
+    public var risk: ChatRisk.Assessment? = nil
+    /// What "Yes" runs: the whole command, or the first lines of the change (plan 050 R16).
+    public var preview: Preview? = nil
+    /// The same call was rejected before in this session and the agent asks for it again (plan 050 R17).
+    public var askedAgain = false
+    /// An Allow always is being asked on the Mac: the card takes no key or click meanwhile (plan 050 R17).
+    public var confirming = false
+
+    /// What the card shows "Yes" does.
+    public struct Preview: Equatable, Sendable {
+        public enum Kind: Equatable, Sendable {
+            /// The whole command, wrapped in a mono box.
+            case command
+            /// A file change's lines ("+", "-", " "), each file's path first.
+            case diff
+        }
+
+        public let kind: Kind
+        /// The lines the card shows.
+        public let lines: [String]
+        /// Every line: a diff's rest shows on Open Diff.
+        public let all: [String]
+
+        public init(kind: Kind, lines: [String], all: [String]) {
+            self.kind = kind
+            self.lines = lines
+            self.all = all
+        }
+
+        /// The diff lines the card leaves out until Open Diff.
+        public var leftOut: Int { all.count - lines.count }
+
+        /// A command's preview: the whole of it.
+        public static func command(_ text: String) -> Preview {
+            let lines = text.components(separatedBy: "\n")
+            return Preview(kind: .command, lines: lines, all: lines)
+        }
+
+        /// A change's preview: its first `ChatDecision.previewLines` lines, each file's path before its own.
+        public static func diff(_ diffs: [LiveChat.Diff]) -> Preview? {
+            let all: [String] = diffs.flatMap { (diff: LiveChat.Diff) -> [String] in [diff.path] + diff.lines }
+            guard diffs.contains(where: { !$0.lines.isEmpty }) else { return nil }
+            return Preview(kind: .diff, lines: Array(all.prefix(ChatDecision.previewLines)), all: all)
+        }
+    }
+
+    /// The lines of a change the card shows before Open Diff.
+    public static let previewLines = 20
+
+    /// The card with what it asks about: `tool` (the call, when known), the change it would make, the calls before it
+    /// (a rejected one with the same name and input makes this "Asked again"), and whether an Allow always waits on the
+    /// Mac. A question gets no risk or preview: its answers are its own.
+    public func about(_ tool: ChatTool?, diffs: [LiveChat.Diff] = [], folder: String?, earlier: [ChatTool],
+                      confirming: Bool) -> ChatDecision {
+        var card = self
+        card.confirming = confirming
+        guard !isQuestion, let tool else { return card }
+        card.risk = ChatRisk.assess(title: tool.title, kind: tool.kind, folder: folder)
+        if let diff = Preview.diff(diffs) {
+            card.preview = diff
+        } else {
+            let parts = ChatRisk.split(title: tool.title)
+            let command = parts.name != nil ? parts.input : ChatRisk.commandWords(tool.shownTitle, kind: tool.kind)
+            card.preview = .command(command.isEmpty ? tool.shownTitle : command)
+        }
+        card.askedAgain = Self.askedAgain(tool, earlier: earlier)
+        return card
+    }
+
+    /// Whether a call like `tool` (the same name and input: its title) was rejected among `earlier`.
+    public static func askedAgain(_ tool: ChatTool, earlier: [ChatTool]) -> Bool {
+        let key = actionKey(tool.title)
+        return earlier.contains { $0.callID != tool.callID && $0.status == .rejected && actionKey($0.title) == key }
+    }
+
+    /// A call's name and input, for telling the same call asked again from another: a changed command is a new one.
+    static func actionKey(_ title: String) -> String {
+        let parts = ChatRisk.split(title: title)
+        return (parts.name ?? "") + "\u{0}" + parts.input.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The call the open card asks about in `blocks`: the one with `callID` when the request names it, else the last
+    /// call still open (a terminal agent's screen asks about the call it is about to run).
+    public static func waitingTool(in blocks: [ChatBlock], callID: String?) -> ChatTool? {
+        let tools = ChatTool.tools(in: blocks)
+        if let callID { return tools.last { $0.callID == callID } }
+        return tools.last { $0.status.isOpen }
+    }
+
+    /// `blocks` with `tool`'s row marked as waiting for the user, at whatever depth it is.
+    public static func markWaiting(_ blocks: [ChatBlock], tool: ChatTool) -> [ChatBlock] {
+        blocks.map { (block: ChatBlock) -> ChatBlock in
+            guard case .tool(let row) = block.content else { return block }
+            if row.callID == tool.callID, row.status.isOpen {
+                var marked = row
+                marked.waiting = true
+                return ChatBlock(id: block.id, content: .tool(marked))
+            }
+            guard !row.children.isEmpty else { return block }
+            var marked = row.with(children: markWaiting(row.children, tool: tool))
+            marked.waiting = row.waiting
+            return ChatBlock(id: block.id, content: .tool(marked))
+        }
+    }
+
+    /// The words the card shows over its choices: why it is stale, then the risk.
+    public var stateWords: String? {
+        if confirming { return "Confirm on the Mac" }
+        if askedAgain { return "Asked again" }
+        return nil
+    }
 
     /// The card for what an agent's own screen asks (the question and choices answer_agent reads, plan 041 D4). A
     /// choice that reads as "always" or "don't ask again" is the allow_always kind; one that
@@ -56,7 +168,7 @@ public struct ChatDecision: Equatable, Sendable {
         let reject = choices.firstIndex { $0.kind.hasPrefix("reject") }
         let preferred = choices.firstIndex { $0.kind == "allow_once" } ?? 0
         let shown = choices.isEmpty ? 0 : min(max(permission.highlighted, 0), choices.count - 1)
-        return ChatDecision(title: permission.isQuestion ? permission.action + "?" : permission.action,
+        return ChatDecision(title: permission.isQuestion ? ACPTranscript.asked(permission.action) : permission.action,
                             lead: permission.isQuestion ? nil : "\(agent) asks to:", choices: choices, highlighted: shown,
                             rejectIndex: reject, defaultIndex: preferred, isQuestion: permission.isQuestion,
                             question: ACPTranscript.question(permission))

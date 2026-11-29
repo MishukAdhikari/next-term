@@ -111,7 +111,7 @@ import Testing
         let asked = session.requested(permission: .string("p1"), params: value(permission))
         #expect(asked?.options.map(\.name) == ["Allow once", "Always allow", "Reject", "Always reject"])
         #expect(session.option(at: 1)?.kind == "allow_always")
-        #expect(asked?.action == "Run `rm -rf build`")
+        #expect(asked?.action == "Run `rm -rf build`?") // as the agent wrote it (plan 050 R16)
         session.moveHighlight(1)
         session.moveHighlight(5)
         #expect(session.pending?.highlighted == 3)
@@ -119,7 +119,7 @@ import Testing
         #expect(picked?.requestID == .string("p1"))
         #expect(picked?.optionID == "r1")
         #expect(session.pending == nil)
-        #expect(session.items.last == .permission(action: "Run `rm -rf build`", answer: "Reject"))
+        #expect(session.items.last == .permission(action: "Run `rm -rf build`?", answer: "Reject"))
         // No options: nothing opens.
         let none = value(#"{"sessionId":"s1","toolCall":{"toolCallId":"t1"},"options":[]}"#)
         #expect(session.requested(permission: .number(4), params: none) == nil)
@@ -131,7 +131,7 @@ import Testing
         session.prompted("clean up")
         session.requested(permission: .number(9), params: value(permission))
         #expect(session.cancelPending() == .number(9))
-        #expect(session.items.last == .permission(action: "Run `rm -rf build`", answer: "Cancelled"))
+        #expect(session.items.last == .permission(action: "Run `rm -rf build`?", answer: "Cancelled"))
         session.turnEnded("cancelled")
         #expect(session.items.last == .turnEnded(.cancelled))
     }

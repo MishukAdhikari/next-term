@@ -39,7 +39,12 @@ public enum ACPTranscript {
     /// The menu's question line, and the words the tab reports for it: a permission's starts with `questionLead`, a
     /// question the agent asks is its own words.
     public static func question(_ permission: ACPSession.Permission) -> String {
-        (permission.isQuestion ? "" : questionLead) + permission.action + "?"
+        (permission.isQuestion ? "" : questionLead) + asked(permission.action)
+    }
+
+    /// `text` as a question: with its own question mark, or one added (plan 050 R16: the agent's "?" is kept).
+    public static func asked(_ text: String) -> String {
+        text.hasSuffix("?") ? text : text + "?"
     }
 
     /// The lead of the menu question's later rows, when it wraps.

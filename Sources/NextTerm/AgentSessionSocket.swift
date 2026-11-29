@@ -45,6 +45,9 @@ enum AgentSessionSocket {
     /// Each session tab's last report, by tab id. Main thread.
     nonisolated(unsafe) static var reports: [UUID: Report] = [:]
 
+    /// The session tabs whose Allow always is asked on the Mac now. Main thread.
+    nonisolated(unsafe) static var confirming: Set<UUID> = []
+
     /// The longest last message kept.
     static let messageLimit = 64 * 1024
 
@@ -85,7 +88,12 @@ enum AgentSessionSocket {
                     if let previous = record(arguments, for: tab) { reply["previous_version"] = previous }
                     done.signal()
                 case "confirm_always":
+                    // The chat's card says so and takes no answer meanwhile (plan 050 R17), until the Mac answers or
+                    // the wait runs out.
+                    confirming.insert(tab.id)
+                    gate.confirmingTab = tab.id
                     confirm(arguments, tab: tab, gate: gate) { approved in
+                        confirming.remove(tab.id)
                         reply = ["approved": approved]
                         done.signal()
                     }
@@ -148,8 +156,12 @@ enum AgentSessionSocket {
             return true
         }
 
+        /// The tab whose Allow always this asks on the Mac.
+        @MainActor var confirmingTab: UUID?
+
         /// The window closes unanswered: its decline finds the gate settled and does nothing more.
         @MainActor func closeWindow() {
+            if let confirmingTab { AgentSessionSocket.confirming.remove(confirmingTab) }
             window?.close()
         }
     }
