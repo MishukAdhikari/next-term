@@ -123,9 +123,7 @@ import Testing
             return nil
         }.first ?? ""
         #expect(output.hasPrefix("ok 1 - login case 1 passes"))
-        withKnownIssue("Tool output is cut to its first 4,000 characters; the failures at its end are lost") {
-            #expect(output.hasSuffix("FAIL: 1 of 3001 tests failed"))
-        }
+        #expect(output.hasSuffix("FAIL: 1 of 3001 tests failed"))
     }
 
     @Test func claudeChangeCountsComeFromTheStructuredPatch() throws {

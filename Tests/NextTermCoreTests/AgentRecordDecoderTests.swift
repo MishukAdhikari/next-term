@@ -73,7 +73,7 @@ import Testing
         #expect(write.fileAction == .update && write.patch?.first.map { [$0.added, $0.removed] } == [1, 1])
         // The whole output, not cut.
         let long = try #require(results.first { $0.callID == "toolu_04" })
-        #expect(long.isError && long.output.count > LiveChat.outputLimit && long.output.hasSuffix("FAIL: 1 of 3001 tests failed"))
+        #expect(long.isError && long.output.count > 4_000 && long.output.hasSuffix("FAIL: 1 of 3001 tests failed"))
         #expect(!long.rejected && !long.interrupted)
         let rejected = try #require(results.first { $0.callID == "toolu_05" })
         #expect(rejected.rejected && rejected.isError)

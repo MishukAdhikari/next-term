@@ -155,7 +155,7 @@ public struct AgentRecord: Equatable, Sendable {
         public enum FileAction: String, Equatable, Sendable { case create, update }
 
         public var callID: String?
-        /// The whole output, as the agent recorded it.
+        /// The output as the agent recorded it: whole, up to the memory guard (`AgentRecordDecoder.kept`).
         public var output: String
         /// The agent marked it as an error.
         public var isError: Bool

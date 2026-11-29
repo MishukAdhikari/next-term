@@ -170,6 +170,8 @@ extension SelfTest {
               "live chat: the floating terminal and chat buttons take no room; the chat starts at the pane's top",
               "chat top \(chat.frame.maxY), content top \(pane.header.frame.minY)")
 
+        await liveChatShowAllCheck(chat, session: session)
+
         // The composer types into the agent's own prompt: one paste, then Return.
         chat.composer.text = "Also fix the title"
         chat.composer.submit()
@@ -239,6 +241,41 @@ extension SelfTest {
             check(refused.isError, "live chat: switch_view refuses a tab with no chat view", refused.text)
         }
         await liveChatQuietAndSmooth(pane: pane, tab: tab, window: window, tickFlag: base + "/tick")
+    }
+
+    /// A tool output past the view's caps (plan 050 AE1), its failure on its last line: unfolded it is capped, and
+    /// Show all draws that last line. Folded again after, so the timing that follows lays out what it did before.
+    @MainActor static func liveChatShowAllCheck(_ chat: LiveChatView, session: String) async {
+        func line(_ object: [String: Any]) -> String {
+            String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self) + "\n"
+        }
+        let last = "FAIL: 1 of 3001 tests failed"
+        let rows: [String] = (1...3_000).map { "ok \($0) - case \($0) passes" } + [last]
+        if let handle = FileHandle(forWritingAtPath: session) {
+            handle.seekToEndOfFile()
+            handle.write(Data((line(["type": "message", "message": ["role": "assistant", "content": [
+                ["type": "tool_use", "id": "long1", "name": "run_command", "input": ["command": "swift test"]]]]])
+                + line(["type": "message", "message": ["role": "user", "content": [
+                    ["type": "tool_result", "tool_use_id": "long1", "content": rows.joined(separator: "\n")]]]])).utf8))
+            try? handle.close()
+        }
+        func toolBlock() -> (id: String, tool: ChatTool)? {
+            for block in chat.shownBlocks { if case .tool(let tool) = block.content, tool.callID == "long1" { return (block.id, tool) } }
+            return nil
+        }
+        guard await wait(3, { toolBlock()?.tool.output.isEmpty == false }), let found = toolBlock() else {
+            return check(false, "live chat: a long tool output shows as a row")
+        }
+        check(found.tool.output.hasSuffix(last), "live chat: a 90 KB tool output is kept whole, its last line too",
+              "\(found.tool.output.utf8.count) bytes")
+        chat.transcript.onLink?(.toggle(found.id))
+        _ = await wait(2) { toolBlock()?.tool.expanded == true }
+        let text = chat.transcript.textView
+        check(!text.string.contains(last), "live chat: unfolded, a long output is capped before Show all")
+        _ = chat.transcript.textView(text, clickedOnLink: ChatLink.showAll(found.id).url, at: 0)
+        check(text.string.contains(last), "live chat: Show all draws a long output's last line")
+        chat.transcript.onLink?(.toggle(found.id))
+        _ = await wait(2) { toolBlock()?.tool.expanded == false }
     }
 
     /// Small scroll steps over the chat's transcript, up from the end and back: each step's main-thread time (the

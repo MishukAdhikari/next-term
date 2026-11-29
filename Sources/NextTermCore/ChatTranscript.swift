@@ -62,7 +62,8 @@ public struct ChatTool: Equatable, Sendable {
     /// ACP's tool kind: execute, edit, read, search, fetch, think, other.
     public let kind: String
     public let status: ACPSession.ToolCall.Status
-    /// The tool's output, whole: the view caps what it draws, MCP gets it all.
+    /// The tool's output, whole up to the decoder's memory guard (`AgentRecordDecoder.kept`, plan 050 KTD6): the view
+    /// caps what it draws until Show all, MCP gets it all.
     public let output: String
     public let expanded: Bool
 
@@ -97,7 +98,7 @@ public struct ChatTool: Equatable, Sendable {
 
     /// The output's lines as the view draws them; `all` (Show all) gives them whole.
     public func shownOutput(all: Bool) -> ShownOutput {
-        var lines = Self.withoutStyleCodes(output).components(separatedBy: "\n")
+        var lines = Self.cleaned(output).components(separatedBy: "\n")
         while lines.count > 1, lines.last?.isEmpty == true { lines.removeLast() }
         let total = lines.count
         guard !all else { return ShownOutput(lines: lines, totalLines: total, capped: false) }
@@ -120,6 +121,25 @@ public struct ChatTool: Equatable, Sendable {
             }
         }
         return ShownOutput(lines: shown, totalLines: total, capped: capped)
+    }
+
+    /// `text` as a terminal would leave it on screen (plan 050 R9): without OSC sequences (`ESC ]` up to `BEL` or
+    /// `ESC \\`: links, titles), each line only as last rewritten after a carriage return (a progress bar's `10%\r100%`
+    /// is `100%`; a CRLF ending is only an ending), then without style codes.
+    public static func cleaned(_ text: String) -> String {
+        var out = text
+        if out.contains("\u{1B}]") {
+            out = out.replacingOccurrences(of: "\u{1B}\\][^\u{07}\u{1B}]*(\u{07}|\u{1B}\\\\)", with: "", options: .regularExpression)
+        }
+        if out.utf8.contains(UInt8(ascii: "\r")) {
+            out = out.components(separatedBy: "\n").map { (line: String) -> String in
+                var line = line
+                while line.hasSuffix("\r") { line.removeLast() }
+                guard let last = line.range(of: "\r", options: .backwards) else { return line }
+                return String(line[last.upperBound...])
+            }.joined(separator: "\n")
+        }
+        return withoutStyleCodes(out)
     }
 
     /// `text` without terminal style codes: whole escape sequences (ESC [ ... letter), and the colour codes an agent's

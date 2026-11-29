@@ -314,4 +314,15 @@ import Testing
         #expect(claude.resumesSessions && ACPAgent.named("codex")!.resumesSessions)
         #expect(!ACPAgent.named("gemini")!.resumesSessions)
     }
+
+    /// An error or a plan step is kept whole, not cut at 300 or 200 characters (plan 050 R8).
+    @Test func errorsAndPlanStepsAreKeptWhole() {
+        var session = ACPSession()
+        let step = String(repeating: "s", count: 499) + "E"
+        session.apply(update: update(#"{"sessionUpdate":"plan","entries":[{"content":""# + step + #"","status":"pending"}]}"#))
+        #expect(session.plan.map(\.content) == [step])
+        let error = String(repeating: "e", count: 999) + "Z"
+        session.turnFailed(error)
+        #expect(session.items.last == .note("The agent answered with an error: " + error))
+    }
 }

@@ -158,7 +158,7 @@ public enum AgentRecordDecoder {
     /// A tool_result block, with what the record's toolUseResult adds: the change made, a rejection, a subagent's run.
     static func claudeResult(_ block: [String: Any], details: Any?) -> AgentRecord.ToolResult {
         let content = block["content"]
-        var result = AgentRecord.ToolResult(callID: block["tool_use_id"] as? String, output: blockText(content) ?? "",
+        var result = AgentRecord.ToolResult(callID: block["tool_use_id"] as? String, output: kept(blockText(content) ?? ""),
                                             isError: block["is_error"] as? Bool == true,
                                             images: (content as? [[String: Any]] ?? []).compactMap(image))
         if result.isError, result.output.hasPrefix("The user doesn't want to proceed with this tool use") {
@@ -419,7 +419,7 @@ public enum AgentRecordDecoder {
             return [.toolCall(AgentRecord.ToolCall(id: item["call_id"] as? String, name: "shell", summary: oneLine(command)))]
         case "custom_tool_call_output", "function_call_output", "local_shell_call_output":
             let output = item["output"] as? String ?? blockText(item["output"]) ?? ""
-            return [.toolResult(AgentRecord.ToolResult(callID: item["call_id"] as? String, output: output,
+            return [.toolResult(AgentRecord.ToolResult(callID: item["call_id"] as? String, output: kept(output),
                                                        exitCode: codexExitCode(output),
                                                        images: (item["output"] as? [[String: Any]] ?? []).compactMap(image)))]
         case "additional_tools":
@@ -492,6 +492,30 @@ public enum AgentRecordDecoder {
     }
 
     // MARK: Helpers
+
+    /// An output longer than this many UTF-8 bytes is not kept whole (plan 050 KTD6): a memory guard, not a display cap.
+    public static let outputKeptBytes = 512 * 1024
+    /// What a longer output keeps of its start and of its end, where failures are.
+    public static let outputHeadBytes = 64 * 1024
+    public static let outputTailBytes = 448 * 1024
+
+    /// A tool's output as a record keeps it: whole up to `outputKeptBytes`; past that its first `outputHeadBytes` and
+    /// last `outputTailBytes`, cut at line breaks where there are any, with "… N lines not kept …" between them.
+    public static func kept(_ output: String) -> String {
+        let bytes = output.utf8
+        guard bytes.count > outputKeptBytes else { return output }
+        let newline = UInt8(ascii: "\n")
+        var headEnd = bytes.index(bytes.startIndex, offsetBy: outputHeadBytes)
+        if let lastBreak = bytes[..<headEnd].lastIndex(of: newline) { headEnd = bytes.index(after: lastBreak) }
+        var tailStart = bytes.index(bytes.endIndex, offsetBy: -outputTailBytes)
+        if let firstBreak = bytes[tailStart...].firstIndex(of: newline) { tailStart = bytes.index(after: firstBreak) }
+        let head = String(decoding: Array(bytes[..<headEnd]) as [UInt8], as: UTF8.self)
+        let tail = String(decoding: Array(bytes[tailStart...]) as [UInt8], as: UTF8.self)
+        var dropped = bytes[headEnd..<tailStart].reduce(0) { (count: Int, byte: UInt8) -> Int in byte == newline ? count + 1 : count }
+        if bytes[..<tailStart].last != newline { dropped += 1 }
+        let gap = "\u{2026} \(dropped) \(dropped == 1 ? "line" : "lines") not kept \u{2026}"
+        return head + (head.hasSuffix("\n") ? "" : "\n") + gap + "\n" + tail
+    }
 
     /// The text of content that is a string or a list of text blocks, the blocks' joined by newlines.
     static func blockText(_ content: Any?) -> String? {

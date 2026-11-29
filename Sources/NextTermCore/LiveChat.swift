@@ -93,8 +93,6 @@ public enum LiveChat {
         }
     }
 
-    /// A tool's output is cut to this many characters before it is masked and shown.
-    public static let outputLimit = 4_000
     /// A long transcript is read from this many bytes before its end at first, not from its start.
     public static let startBytes = 1_048_576
 
@@ -166,8 +164,8 @@ public enum LiveChat {
         }
     }
 
-    /// What the chat shows of a line's records: the main conversation (never a subagent's), its outputs cut to
-    /// `outputLimit`. Usage, quiet records, interrupts, exit codes reported apart and lines that are not records are
+    /// What the chat shows of a line's records: the main conversation (never a subagent's), its outputs as
+    /// the record keeps them (whole, up to the decoder's memory guard). Usage, quiet records, interrupts, exit codes reported apart and lines that are not records are
     /// not shown; nor is a Claude Code system record of a kind not shown, or an image sent alone to Codex or Command
     /// Code (Claude Code's shows as "[Image]").
     public static func kinds(_ records: [AgentRecord], format: AgentFormat) -> [Kind] {
@@ -181,7 +179,7 @@ public enum LiveChat {
             case .thought(let text): return .thinking(text)
             case .toolCall(let call): return .tool(toolCall(call))
             case .toolResult(let result):
-                return .result(callID: result.callID, output: cut(result.output), isError: result.isError)
+                return .result(callID: result.callID, output: result.output, isError: result.isError)
             case .compacted: return .compacted
             case .turnEnd(let ms): return .turnEnd(durationMs: ms)
             case .error(let text, _): return .error(text)
@@ -202,10 +200,6 @@ public enum LiveChat {
             diff = Diff(path: first.path, lines: lines)
         }
         return ToolCall(id: call.id, name: call.name, summary: call.summary, diff: diff, plan: call.plan)
-    }
-
-    static func cut(_ text: String) -> String {
-        text.count > outputLimit ? String(text.prefix(outputLimit)) + "\n…" : text
     }
 
     /// The session file a Command Code tab writes: `id`'s when its line resumed one, else the newest transcript (not its

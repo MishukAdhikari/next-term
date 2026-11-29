@@ -147,11 +147,42 @@ import Testing
         #expect(!shown.contains(token) && shown.contains(MCPRedaction.mask))
     }
 
-    @Test func longOutputsAreCut() {
+    private func result(_ output: String) -> String? {
         let kinds = read([line(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "t",
-                                                                          "content": String(repeating: "x", count: 9_000)]]]])], .claude)
-        guard case .result(_, let output, _) = kinds.first else { Issue.record("\(kinds)"); return }
-        #expect(output.count == LiveChat.outputLimit + 2)
+                                                                          "content": output]]]])], .claude)
+        guard case .result(_, let kept, _) = kinds.first else { return nil }
+        return kept
+    }
+
+    /// AE1: a 90 KB output keeps its last line, and Show all draws it.
+    @Test func longOutputsAreKeptWhole() throws {
+        let lines: [String] = (1...3_000).map { "ok \($0) - case \($0) passes in 0.01s" } + ["FAIL: 1 of 3001 tests failed"]
+        let output = lines.joined(separator: "\n")
+        #expect(output.utf8.count > 90_000)
+        let kept = try #require(result(output))
+        #expect(kept == output)
+        let tool = ChatTool(callID: "t", title: "Bash(swift test)", kind: "execute", status: .failed, output: kept, expanded: true)
+        #expect(tool.shownOutput(all: false).capped)
+        #expect(tool.shownOutput(all: true).lines.last == "FAIL: 1 of 3001 tests failed")
+    }
+
+    /// Past the memory guard (KTD6) an output keeps 64 KiB of its start and 448 KiB of its end, at line breaks, and
+    /// says how many lines were not kept.
+    @Test func hugeOutputsKeepTheirHeadAndTail() throws {
+        let row = String(repeating: "x", count: 99) // 100 bytes with its line break
+        let count = 20_000 // 2 MB
+        let output = (1...count).map { (n: Int) -> String in String(format: "%07d", n) + row.dropFirst(7) }.joined(separator: "\n")
+        let kept = try #require(result(output))
+        let parts = kept.components(separatedBy: "\n")
+        let gap = try #require(parts.firstIndex { $0.hasPrefix("\u{2026}") })
+        let head = parts[..<gap], tail = parts[(gap + 1)...]
+        #expect(head.count == 64 * 1024 / 100 && tail.count == 448 * 1024 / 100)
+        #expect(head.first == String(format: "%07d", 1) + row.dropFirst(7) && tail.last == String(format: "%07d", count) + row.dropFirst(7))
+        #expect(parts[gap] == "\u{2026} \(count - head.count - tail.count) lines not kept \u{2026}")
+        #expect(kept.utf8.count <= AgentRecordDecoder.outputKeptBytes + 100)
+        // Up to the guard, whole.
+        let edge = String(repeating: "y", count: AgentRecordDecoder.outputKeptBytes)
+        #expect(AgentRecordDecoder.kept(edge) == edge)
     }
 
     /// A Command Code tab's file: the resumed id's, else the newest written since the agent started in that folder.

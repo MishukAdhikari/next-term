@@ -147,7 +147,7 @@ public struct ACPSession: Sendable {
         if pending != nil { answered("Cancelled") }
         working = false
         lastStop = nil
-        items.append(.note("The agent answered with an error: " + Self.oneLine(message, limit: 300)))
+        items.append(.note("The agent answered with an error: " + Self.oneLine(message, limit: Self.wholeLimit)))
     }
 
     public mutating func note(_ text: String) {
@@ -187,7 +187,7 @@ public struct ACPSession: Sendable {
         case "plan":
             plan = (update["entries"]?.array ?? []).compactMap { entry in
                 guard let content = entry["content"]?.string else { return nil }
-                return PlanEntry(content: Self.oneLine(content, limit: 200),
+                return PlanEntry(content: Self.oneLine(content, limit: Self.wholeLimit),
                                  status: entry["status"]?.string.flatMap(PlanEntry.Status.init(rawValue:)) ?? .pending)
             }
             if !items[turnStart...].contains(.plan) { items.append(.plan) }
