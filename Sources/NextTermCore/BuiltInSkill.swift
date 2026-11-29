@@ -197,6 +197,8 @@ public struct BuiltInSkill: Sendable, Equatable {
 
         `list_shortcuts` gives the keys as the user has them now: the shortcut set (Next Term, VS Code or JetBrains), each command's menu path and key, and whether the user changed it. Take every key from it, with `query` to narrow it to what you need, never from memory: keys differ with the set and with the user's own changes. When a command has no key, say so, and that Settings › Keyboard Shortcuts gives it one.
 
+        In the terminal the Mac's text-editing keys work as in any Mac text field: ⌘⌫ deletes to the line's start, ⌥⌫ a word, ⌘← and ⌘→ go to the line's start and end, ⌥← and ⌥→ a word, ⌥⌦ deletes the word after (`list_shortcuts` `query` "Terminal" gives them as the user has them; Delete to Line End and Undo Typing have no key until the user gives one). When the user wants ⌥ to be Alt for a shell or a program's Alt keys, `settings_set` `terminal_option_as_meta` true; the word keys keep working either way.
+
         ## How to answer
 
         1. Say what you are about to change, then change what you can, in as few asks as you can. Count a change as made only when Next Term's answer says so; when the user declines or doesn't answer, say that.

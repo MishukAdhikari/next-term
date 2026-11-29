@@ -426,7 +426,13 @@ final class GhostSession {
             return !goesOn
         }
         let terminal = view.getTerminal()
-        let bytes = GhostKeys.bytes(key, applicationCursor: terminal.applicationCursor, optionAsMeta: view.optionAsMetaKey)
+        var bytes = GhostKeys.bytes(key, applicationCursor: terminal.applicationCursor, optionAsMeta: view.optionAsMetaKey)
+        // ⌥→ without Option as Meta: what the terminal's text-editing key on it sends (Move Word Right's Esc f).
+        if key == .optionRight, !view.optionAsMetaKey,
+           let id = KeyboardShortcuts.shared.terminalEditingCommand(on: KeyChord(key: "\u{F703}", option: true), optionAsMeta: false),
+           let sent = TerminalTextEditing.bytes(for: id) {
+            bytes = sent
+        }
         guard let frame = state.accept(key, bytes: bytes) else { return false }
         placing = nil
         hideOverlay()

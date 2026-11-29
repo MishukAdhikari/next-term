@@ -24,6 +24,19 @@ extension KeyboardShortcuts {
         return KeyBindings.partCommands.first { $0.part == part && chord(for: $0.id) == pressed }?.id
     }
 
+    /// The terminal's text-editing command on `chord` (⌘⌫ Delete to Line Start…), if it has one and the terminal sends
+    /// it itself: a key with ⌥ alone is Meta's while Option is Meta (TerminalTextEditing.answers).
+    func terminalEditingCommand(on chord: KeyChord, optionAsMeta: Bool) -> String? {
+        guard let id = terminalEditingKeys[chord], TerminalTextEditing.answers(chord, optionAsMeta: optionAsMeta) else { return nil }
+        return id
+    }
+
+    /// The terminal's text-editing command `event` presses, as `terminalEditingCommand(on:optionAsMeta:)`.
+    func terminalEditingCommand(for event: NSEvent, optionAsMeta: Bool) -> String? {
+        guard event.type == .keyDown, !terminalEditingKeys.isEmpty, let chord = Self.chord(from: event) else { return nil }
+        return terminalEditingCommand(on: chord, optionAsMeta: optionAsMeta)
+    }
+
     /// "Fetch from all remotes (⌘R)": the words with the key a command outside the menus has now, or alone.
     func hint(_ words: String, command id: String) -> String {
         guard let chord = chord(for: id) else { return words }
