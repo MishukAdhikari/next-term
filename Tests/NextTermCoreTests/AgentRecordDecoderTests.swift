@@ -248,9 +248,9 @@ import Testing
         // Peek joined a message's parts with nothing between; the chat with a newline, which keeps their words apart.
         let line = #"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"First."},{"type":"output_text","text":"Second."}]}}"#
         #expect(AgentRecordDecoder.records(line: Data(line.utf8), format: .codex).map(\.kind) == [.text("First.\nSecond.")])
-        let record = try #require((try JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any])
-        let old = AgentTranscript.codex(record)
-        #expect(old == [.agent("First.Second.")])
+        // Peek reads the decoder's records now, so it keeps them apart too.
+        #expect(AgentTranscript.turns(tail: Data(("cut\n" + line + "\n").utf8), kind: .codex)
+            == [AgentTranscript.Turn(role: .agent, text: "First.\nSecond.")])
     }
 
     // MARK: Speed
