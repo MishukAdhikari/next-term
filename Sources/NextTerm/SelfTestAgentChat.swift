@@ -134,6 +134,30 @@ extension SelfTest {
         check(rejected && tab.status.state != TabState.attention, "agent chat: Reject on the card answers the session's menu",
               chat.shownBlocks.suffix(3).map { "\($0.content)" }.joined(separator: " | "))
 
+        // A card that comes while the terminal shows is said once when the chat shows again, and not again on the next
+        // switch (plan 050 R24): the chat is built again each time, the card's announcement is the tab's.
+        let said = LiveChatView.announced.count
+        chat.composer.textView.string = "rm it again"
+        chat.composer.submit()
+        pane.chatStrip.onPick?(false)
+        _ = await wait(3) { !pane.showsChat }
+        let askedAway = await wait(8) { tab.status.state == TabState.attention }
+        pane.chatStrip.onPick?(true)
+        let cardBack = await wait(3) { pane.liveChat?.showsCard == true }
+        await pause(0.6)
+        let once = LiveChatView.announced.count - said
+        pane.chatStrip.onPick?(false)
+        _ = await wait(3) { !pane.showsChat }
+        pane.chatStrip.onPick?(true)
+        _ = await wait(3) { pane.liveChat?.showsCard == true }
+        await pause(0.6)
+        let twice = LiveChatView.announced.count - said
+        check(askedAway && cardBack && once == 1 && twice == 1,
+              "agent chat: a card that came while the terminal showed is announced once, and not again after another switch",
+              "asked \(askedAway), card \(cardBack), announced \(once) then \(twice)")
+        pane.liveChat?.card.onChoose?(2)
+        _ = await wait(8) { pane.liveChat?.showsCard == false && tab.status.state != TabState.attention }
+
         // Next Term's windows are dark (TerminalWindowController): one appearance to see.
         await screenshot(window, suffix: "agent-chat")
 

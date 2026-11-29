@@ -6,7 +6,8 @@ import NextTermCore
 /// its own range. The text sits in the reading column (ChatColumn): the pane's width less a calm margin either side, as
 /// the terminal fills it. Lines wrap, code and paths by character, so nothing is ever wider than the view and it
 /// never scrolls sideways. It stays at the bottom while the user hasn't scrolled up; scrolled up, a Jump to Latest pill
-/// shows. Main thread.
+/// shows, and the block at the top stays where it is on screen when blocks above it change height. A row the user folds
+/// or unfolds stays where it is, and never raises the pill (plan 050 R24). Main thread.
 final class ChatTranscriptView: NSView, NSTextViewDelegate {
     static var sideMargin: CGFloat { CGFloat(ChatColumn.margin) }
     /// The room above the first block and below the last.
@@ -26,6 +27,10 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
     private var renderer: ChatBlockRenderer
     /// Tools whose whole output is drawn.
     private var showAll: Set<String> = []
+    /// The block the user just folded or unfolded: the next update keeps it where it is on screen.
+    private var held: String?
+    /// The reading place to take once the view is laid out at its width (a chat built again: ChatViewState).
+    private var pendingPlace: (anchor: (id: String, offset: CGFloat)?, follows: Bool)?
 
     /// A link on Next Term's own scheme was clicked (or Space or Return on a row).
     var onLink: ((ChatLink) -> Void)?
@@ -121,6 +126,17 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         // edge with a scroller along the bottom.
         let visible = scrollView.contentSize.width
         if visible > 0, textView.frame.width != visible { textView.setFrameSize(NSSize(width: visible, height: textView.frame.height)) }
+        // A chat built again: back to where the user was reading, now that the text has its width.
+        if let place = pendingPlace, window != nil, visible > 0 {
+            pendingPlace = nil
+            if !place.follows, let anchor = place.anchor, top(of: anchor.id) != nil {
+                followsEnd = false
+                restore(anchor)
+            } else {
+                followsEnd = true
+                scrollToEnd()
+            }
+        }
         // The view got shorter (a row showed under it, the window shrank): a user at the end stays at it. One who
         // scrolled up stays where they are.
         if followsEnd, !userScrolling, !isAtBottom { scrollToEnd() }
@@ -134,7 +150,11 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
     func show(_ new: [ChatBlock], sizes: ChatTextSizes, offersTerminal: Bool, keepsPlace: Bool = false) {
         // Follows the end only while the user is at it and not scrolling: never pulled back mid-gesture.
         let pinned = isAtBottom && !userScrolling
-        let anchor = keepsPlace ? topBlock() : nil
+        // The place to keep: the row the user folded or unfolded; the top block after Load earlier, or whenever the
+        // user reads above the end, so a block above that grows or shrinks moves nothing they see.
+        let own = held.flatMap(anchor(of:))
+        held = nil
+        let anchor = own ?? (keepsPlace || !pinned ? topBlock() : nil)
         let restyled = sizes != renderer.sizes || offersTerminal != renderer.offersTerminal
         if restyled {
             renderer = ChatBlockRenderer(sizes: sizes, showAll: showAll, offersTerminal: offersTerminal)
@@ -143,8 +163,14 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         let change = ChatTranscript.diff(old: blocks, new: new)
         guard !change.isEmpty else { return }
         apply(change, new: new)
-        if let anchor {
+        if let own {
+            // The user's own fold: the row stays put, and the pill never shows for it.
+            restore(own, raisesJump: false)
+        } else if let anchor, keepsPlace {
             restore(anchor)
+        } else if let anchor {
+            restore(anchor, raisesJump: false)
+            jump.isHidden = false
         } else if pinned {
             scrollToEnd()
         } else {
@@ -164,13 +190,51 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         textView.textStorage?.setAttributedString(NSAttributedString())
     }
 
-    /// Block `anchor.id` back where it was on screen.
-    private func restore(_ anchor: (id: String, offset: CGFloat)) {
-        guard let top = top(of: anchor.id) else { return }
+    /// Block `anchor.id` back where it was on screen; nothing when it is there already. The pill then shows while the
+    /// view is above the end, or, with `raisesJump` false, is only hidden at the end.
+    private func restore(_ anchor: (id: String, offset: CGFloat), raisesJump: Bool = true) {
         let clip = scrollView.contentView
-        clip.scroll(to: NSPoint(x: 0, y: top - anchor.offset))
-        scrollView.reflectScrolledClipView(clip)
-        jump.isHidden = isAtBottom
+        if let now = lineTop(of: anchor.id), abs(now - clip.bounds.minY - anchor.offset) < 0.5 {
+            // Already in place: no scroll.
+        } else if let top = top(of: anchor.id) {
+            clip.scroll(to: NSPoint(x: 0, y: top - anchor.offset))
+            scrollView.reflectScrolledClipView(clip)
+        }
+        if raisesJump || isAtBottom { jump.isHidden = isAtBottom }
+    }
+
+    /// Block `id` (or the block holding it, for a group's member or a subagent's row) and its first line's distance
+    /// below the view's top.
+    private func anchor(of id: String) -> (id: String, offset: CGFloat)? {
+        guard let index = places[id] ?? blocks.firstIndex(where: { Self.holds($0, id) }) else { return nil }
+        let block = blocks[index].id
+        guard let top = lineTop(of: block) else { return nil }
+        return (block, top - scrollView.contentView.bounds.minY)
+    }
+
+    /// The next update keeps block `id` where it is on screen: the user folds or unfolds it.
+    func holdPlace(of id: String) { held = id }
+
+    /// Where the user reads: at the end (following), or the block at the top and its offset.
+    func place() -> (anchor: (id: String, offset: CGFloat)?, follows: Bool) {
+        if let pendingPlace { return pendingPlace }
+        if isAtBottom { return (nil, true) }
+        return (topBlock(), false)
+    }
+
+    /// Back to `place` once the view is laid out at its width (a chat built again).
+    func restorePlace(_ anchor: (id: String, offset: CGFloat)?, follows: Bool) {
+        pendingPlace = (anchor, follows)
+        needsLayout = true
+    }
+
+    /// The tools whose whole output is drawn, to keep and to give back (ChatViewState).
+    var showAllIDs: Set<String> {
+        get { showAll }
+        set {
+            showAll = newValue
+            renderer.showAll = newValue
+        }
     }
 
     /// The block at the top of the visible part (past the earlier-messages marker, which stays first whatever comes in
@@ -184,17 +248,23 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         guard let atTop = block(at: layout.characterIndexForGlyph(at: glyph))?.id, var index = places[atTop] else { return nil }
         if case .marker(let marker) = blocks[index].content, case .earlier = marker.kind, index + 1 < blocks.count { index += 1 }
         let id = blocks[index].id
-        guard let top = top(of: id) else { return nil }
+        guard let top = lineTop(of: id) else { return nil }
         return (id, top - clip.minY)
     }
 
-    /// Where block `id`'s first line starts, in the text view.
+    /// Where block `id`'s first line starts, in the text view, with the view tall enough for a scroll to reach it.
     func top(of id: String) -> CGFloat? {
+        guard let top = lineTop(of: id) else { return nil }
+        // The view's height follows the text laid out so far: up to here at least, so the scroll can reach it.
+        textView.sizeToFit()
+        return top
+    }
+
+    /// Where block `id`'s first line starts, in the text view.
+    private func lineTop(of id: String) -> CGFloat? {
         guard let range = range(of: id), range.length > 0, let layout = textView.layoutManager else { return nil }
         let glyph = layout.glyphIndexForCharacter(at: range.location)
         let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        // The view's height follows the text laid out so far: up to here at least, so the scroll can reach it.
-        textView.sizeToFit()
         return line.minY + textView.textContainerOrigin.y
     }
 
@@ -349,6 +419,9 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         showAll.insert(id)
         renderer.showAll = showAll
         guard let index = places[id] ?? blocks.firstIndex(where: { Self.holds($0, id) }), let storage = textView.textStorage else { return }
+        // The row the user clicked stays where it is; its output grows below it.
+        let kept = anchor(of: blocks[index].id)
+        defer { if let kept { restore(kept, raisesJump: false) } }
         let range = NSRange(location: starts[index], length: lengths[index])
         let text = renderer.render(blocks[index], after: index > 0 ? blocks[index - 1] : nil)
         storage.replaceCharacters(in: range, with: text)
@@ -412,6 +485,8 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
     #if DEBUG
     /// For the self-test and the snapshot: the text as shown.
     var shownText: String { textView.string }
+    /// For the self-test: whether Jump to Latest shows.
+    var showsJump: Bool { !jump.isHidden }
     /// For the self-test: how many updates changed what shows, and how many times everything was drawn again.
     var shows = 0
     var redraws = 0

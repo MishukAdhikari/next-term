@@ -13,7 +13,8 @@ import SwiftTerm
 ///   unbroken line; the conversation and the composer share their leading edge; hidden rows leave no gap above the
 ///   composer; the floating terminal and chat buttons take no room;
 /// - screenshots of the chat, narrow and wide, and of the terminal with the floating buttons;
-/// - a 3 MB transcript opens with the earlier-messages marker, and Load earlier keeps the top visible block in place.
+/// - a 3 MB transcript opens with the earlier-messages marker, and Load earlier keeps the top visible block in place;
+/// - what the user set in the chat survives a switch to the terminal and back (liveChatViewStateCheck).
 extension SelfTest {
     static func liveChatChecks() async {
         guard let app = AppDelegate.shared else { return }
@@ -262,6 +263,7 @@ extension SelfTest {
         } else {
             check(false, "live chat: the chat shows for the live path's timing")
         }
+        await liveChatViewStateCheck(pane: pane, tab: tab, window: window, session: session)
         // Last, so its 3 MB stays out of the timing above.
         pane.setChat(shown: true)
         guard await wait(3, { pane.showsChat }), let shownAgain = pane.liveChat else { return check(false, "live chat: the chat shows again") }
@@ -362,7 +364,8 @@ extension SelfTest {
         }
         let path = folder + "/s2.jsonl"
         FileManager.default.createFile(atPath: path, contents: Data(text.utf8))
-        guard await wait(5, { feed.path == path && chat.shownBlocks.count > 10 }) else {
+        // A found file's feed looks for a moved one every 5 s (its clock restarts each time the chat shows): one look's wait.
+        guard await wait(7, { feed.path == path && chat.shownBlocks.count > 10 }) else {
             return check(false, "live chat: a 3 MB transcript the agent moves to shows", feed.path ?? "no file")
         }
         let first = chat.shownBlocks.first
@@ -760,5 +763,194 @@ extension SelfTest {
         check(!menu.isShown && box.text == "/m", "live chat: Esc closes the menu and keeps the text", box.text.debugDescription)
         box.text = "tell me /co"
         check(!menu.isShown, "live chat: a “/” inside a message opens no menu")
+    }
+}
+
+extension SelfTest {
+    /// What the user set in the chat survives a switch to the terminal and back (plan 050 R24, KTD9):
+    /// - two rows unfolded, one of them shown whole, the view scrolled to the middle: shown again, the same rows are
+    ///   unfolded, the whole output is drawn, the same block is at the top within 1 pt, and the feed read nothing again;
+    /// - lines the agent writes while the terminal shows: back at the end, the chat follows the latest; back in the
+    ///   middle, it stays on the block that was at the top;
+    /// - unfolding a row at the end raises no Jump to Latest;
+    /// - a block above the view growing by about 200 pt moves nothing that shows;
+    /// - 20 switches free each view built, and memory stays about flat.
+    @MainActor static func liveChatViewStateCheck(pane: PaneView, tab: TerminalTab, window: NSWindow, session: String) async {
+        func line(_ object: [String: Any]) -> String {
+            String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self) + "\n"
+        }
+        func append(_ text: String) {
+            guard let handle = FileHandle(forWritingAtPath: session) else { return }
+            handle.seekToEndOfFile()
+            handle.write(Data(text.utf8))
+            try? handle.close()
+        }
+        func tool(_ id: String, _ command: String, lines: Int, last: String) -> String {
+            let rows: [String] = (1...lines).map { "\(command): line \($0)" } + [last]
+            return line(["type": "message", "message": ["role": "assistant", "content": [
+                ["type": "tool_use", "id": id, "name": "run_command", "input": ["command": command]]]]])
+                + line(["type": "message", "message": ["role": "user", "content": [
+                    ["type": "tool_result", "tool_use_id": id, "content": rows.joined(separator: "\n")]]]])
+        }
+        func message(_ text: String) -> String {
+            line(["type": "message", "message": ["role": "assistant", "content": [["type": "text", "text": text]]]])
+        }
+        /// Off the terminal and back: the chat built again, laid out and drawn.
+        func switchBack() async -> LiveChatView? {
+            pane.setChat(shown: false)
+            _ = await wait(3) { !pane.showsChat }
+            pane.setChat(shown: true)
+            guard await wait(3, { pane.showsChat }), let chat = pane.liveChat else { return nil }
+            await pause(0.4)
+            window.displayIfNeeded()
+            return chat
+        }
+        pane.setChat(shown: true)
+        guard await wait(3, { pane.showsChat }), let first = pane.liveChat, case .live(let feed) = first.source else {
+            return check(false, "chat view state: the chat shows")
+        }
+        // Three rows in the middle of the conversation: two to unfold (one shown whole), one left folded; then enough
+        // after them to scroll past.
+        let wholeLast = "END: the whole output of the third row"
+        append(tool("vs1", "make one", lines: 30, last: "done one") + tool("vs2", "make two", lines: 30, last: "done two")
+               + tool("vs3", "make three", lines: 3_000, last: wholeLast)
+               + (0..<40).map { message("After the rows, reply \($0): the build passed and the tests ran in about a minute.") }.joined())
+        func toolID(_ chat: LiveChatView, _ call: String) -> (id: String, tool: ChatTool)? {
+            for block in chat.shownBlocks {
+                if case .tool(let tool) = block.content, tool.callID == call { return (block.id, tool) }
+                if case .group(let group) = block.content {
+                    for member in group.members { if case .tool(let tool) = member.content, tool.callID == call { return (member.id, tool) } }
+                }
+            }
+            return nil
+        }
+        guard await wait(5, { toolID(first, "vs3")?.tool.output.isEmpty == false && first.shownBlocks.count > 40 }),
+              let one = toolID(first, "vs1"), let three = toolID(first, "vs3") else {
+            return check(false, "chat view state: the rows show")
+        }
+        first.transcript.onLink?(.toggle(one.id))
+        first.transcript.onLink?(.toggle(three.id))
+        _ = first.transcript.textView(first.transcript.textView, clickedOnLink: ChatLink.showAll(three.id).url, at: 0)
+        let clip = first.transcript.scrollView.contentView
+        clip.scroll(to: NSPoint(x: 0, y: max(0, first.transcript.textView.frame.height / 2)))
+        first.transcript.scrollView.reflectScrolledClipView(clip)
+        window.displayIfNeeded()
+        let saved = first.transcript.topBlock()
+        let opens = feed.opens
+        weak var gone = first
+        guard let again = await switchBack() else { return check(false, "chat view state: the chat shows again") }
+        let now = again.transcript.topBlock()
+        let unfolded: [Bool?] = ["vs1", "vs2", "vs3"].map { toolID(again, $0)?.tool.expanded }
+        check(again !== gone && unfolded == [true, false, true] && again.transcript.textView.string.contains(wholeLast),
+              "chat view state: shown again, the same rows are unfolded and the row shown whole is drawn whole",
+              "\(unfolded), whole drawn \(again.transcript.textView.string.contains(wholeLast))")
+        check(saved != nil && now?.id == saved?.id && abs((now?.offset ?? 0) - (saved?.offset ?? 99)) <= 1,
+              "chat view state: shown again, the same block is at the top within 1 pt",
+              "\(String(describing: saved)) → \(String(describing: now))")
+        check(feed.opens == opens && (again.source.object === feed), "chat view state: shown again, the feed read nothing again",
+              "opens \(feed.opens - opens)")
+
+        // The agent writes while the terminal shows: at the end, the chat follows; in the middle, it stays.
+        again.transcript.scrollToEnd()
+        window.displayIfNeeded()
+        pane.setChat(shown: false)
+        _ = await wait(3) { !pane.showsChat }
+        append(message("Written while the terminal showed, at the end."))
+        await pause(0.4)
+        pane.setChat(shown: true)
+        _ = await wait(3) { pane.showsChat }
+        await pause(0.4)
+        window.displayIfNeeded()
+        if let chat = pane.liveChat {
+            let end = chat.transcript.place()
+            let latest = chat.transcript.textView.string.hasSuffix("Written while the terminal showed, at the end.")
+                || chat.transcript.textView.string.contains("Written while the terminal showed, at the end.")
+            check(end.follows && latest && !chat.transcript.showsJump,
+                  "chat view state: shown again at the end, the chat follows what the agent wrote meanwhile",
+                  "follows \(end.follows), latest \(latest), jump \(chat.transcript.showsJump)")
+            let middle = chat.transcript.scrollView.contentView
+            middle.scroll(to: NSPoint(x: 0, y: max(0, chat.transcript.textView.frame.height / 3)))
+            chat.transcript.scrollView.reflectScrolledClipView(middle)
+            window.displayIfNeeded()
+        }
+        let reading = pane.liveChat?.transcript.topBlock()
+        pane.setChat(shown: false)
+        _ = await wait(3) { !pane.showsChat }
+        append(message("Written while the terminal showed, read from the middle."))
+        await pause(0.4)
+        pane.setChat(shown: true)
+        _ = await wait(3) { pane.showsChat }
+        await pause(0.4)
+        window.displayIfNeeded()
+        let stayed = pane.liveChat?.transcript.topBlock()
+        check(reading != nil && stayed?.id == reading?.id && abs((stayed?.offset ?? 0) - (reading?.offset ?? 99)) <= 1,
+              "chat view state: shown again in the middle, the chat stays on the block that was at the top",
+              "\(String(describing: reading)) → \(String(describing: stayed))")
+
+        // Unfolding a row at the end raises no Jump to Latest.
+        append(tool("vs4", "make four", lines: 40, last: "done four"))
+        guard let chat = pane.liveChat, await wait(3, { toolID(chat, "vs4")?.tool.output.isEmpty == false }),
+              let four = toolID(chat, "vs4") else { return check(false, "chat view state: the last row shows") }
+        chat.transcript.scrollToEnd()
+        window.displayIfNeeded()
+        chat.transcript.onLink?(.toggle(four.id))
+        await pause(0.2)
+        window.displayIfNeeded()
+        check(toolID(chat, "vs4")?.tool.expanded == true && !chat.transcript.showsJump,
+              "chat view state: unfolding a row at the end raises no Jump to Latest")
+        chat.transcript.onLink?(.toggle(four.id))
+        await pause(0.2)
+
+        // A block above the view grows by about 200 pt: what shows stays where it is.
+        let transcript = chat.transcript
+        let view = transcript.scrollView.contentView
+        view.scroll(to: NSPoint(x: 0, y: max(0, transcript.textView.frame.height / 2)))
+        transcript.scrollView.reflectScrolledClipView(view)
+        window.displayIfNeeded()
+        guard let top = transcript.topBlock(), let topIndex = transcript.blocks.firstIndex(where: { $0.id == top.id }),
+              let above = transcript.blocks[..<max(0, topIndex - 2)].lastIndex(where: { block in
+                  if case .message = block.content { return true } else { return false }
+              }), case .message(let markdown, let streaming) = transcript.blocks[above].content else {
+            return check(false, "chat view state: a message above the view to grow")
+        }
+        guard case .live(let liveFeed) = chat.source else { return }
+        liveFeed.onChange = nil
+        var grown = transcript.blocks
+        let more = (0..<12).map { "Another paragraph \($0) added above the view." }.joined(separator: "\n\n")
+        grown[above] = ChatBlock(id: grown[above].id, content: .message(markdown: markdown + "\n\n" + more, streaming: streaming))
+        let before = transcript.top(of: top.id) ?? 0
+        transcript.show(grown, sizes: LiveChatView.sizes, offersTerminal: true)
+        window.displayIfNeeded()
+        let growth = (transcript.top(of: top.id) ?? 0) - before
+        let still = transcript.topBlock()
+        check(growth >= 150 && still?.id == top.id && abs((still?.offset ?? 0) - top.offset) <= 1,
+              "chat view state: a block above the view grows by about 200 pt, and the block that shows does not move",
+              String(format: "grew %.0f pt, ", growth) + "\(top) → \(String(describing: still))")
+        liveFeed.onChange = { [weak chat] _ in chat?.feedChanged() }
+        chat.refresh()
+
+        // Twenty switches: each view built is freed, and memory stays about flat.
+        func footprint() -> Double {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+            let result = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+            }
+            return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+        }
+        _ = await switchBack()
+        await pause(0.5)
+        let startMB = footprint()
+        var freed = 0
+        for _ in 0..<20 {
+            weak var built = pane.liveChat
+            _ = await switchBack()
+            await pause(0.3)
+            if built == nil { freed += 1 }
+        }
+        let endMB = footprint()
+        note(String(format: "chat view state: 20 switches, memory %.1f MB → %.1f MB", startMB, endMB))
+        check(freed == 20 && endMB - startMB < 40, "chat view state: 20 switches free each view built, and memory stays about flat",
+              String(format: "freed %d of 20, memory %.1f MB → %.1f MB", freed, startMB, endMB))
     }
 }

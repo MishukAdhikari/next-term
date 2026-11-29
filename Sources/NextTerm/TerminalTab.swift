@@ -971,7 +971,12 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         runEnded(exit: nil)
         SecretRequests.tabRunChanged(id, tab: nil) // the tab goes: its agent's session grants end
         MCPControl.forget(self)
-        MainActor.assumeIsolated { AgentChatWatch.closed(id) } // plan 047: its session's journal goes with it
+        MainActor.assumeIsolated {
+            AgentChatWatch.closed(id) // plan 047: its session's journal goes with it
+            // Plan 050 R24: the chat's feed and what the user set in it lived as long as the tab.
+            LiveChatWatch.closed(id)
+            ChatViewState.forget(id)
+        }
         AppDelegate.shared?.withdrawHerdrNotices(of: self)
         if localHerdr != nil { LocalHerdrWatch.shared.follow(self, false) }
         guard !exited else { return [] }

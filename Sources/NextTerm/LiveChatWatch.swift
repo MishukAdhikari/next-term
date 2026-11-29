@@ -6,8 +6,8 @@ import NextTermCore
 /// (AgentUsageWatch.transcriptPath) or, for Command Code, in its projects folder (LiveChat.commandCodeFile); watched
 /// for what is appended (a file event, and a look every second until it is found, then every five for a file that
 /// moved, and at once after the chat's composer sends, as /clear or a resume moves it), read off the main thread from where the last read ended, and handed on as items. A new session in the tab
-/// (/clear, a resume) is a new file: the items start again. Nothing is read until a chat view asks for the feed, and
-/// nothing after it lets the feed go. The file's one tail (AgentFileTail) also folds the usage line and, once the
+/// (/clear, a resume) is a new file: the items start again. Nothing is read until a chat view asks for the feed; then
+/// the feed lives as long as its tab (plan 050 R24), so a chat shown again after the terminal reads nothing again. The file's one tail (AgentFileTail) also folds the usage line and, once the
 /// budget has caught up to it, the budget's total, so each line the agent appends is decoded once (plan 050 R29). A
 /// Claude Code session's subagents write files of their own beside it (`<session>/subagents/agent-*.jsonl`): they are
 /// looked for on each look and read the same way, and their items are their Task's (plan 050 R13).
@@ -74,6 +74,13 @@ final class LiveChatFeed {
         timer.tolerance = interval / 4
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+    }
+
+    /// The chat shows again: a look now, and the clock from now, as when the feed started.
+    func lookAgain() {
+        guard let timer else { return }
+        schedule(every: timer.timeInterval)
+        look()
     }
 
     func stop() {
@@ -271,6 +278,9 @@ final class LiveChatFeed {
         let current = tail
         let catchUp = budgetCatchUp
         budgetCatchUp = nil
+        #if DEBUG
+        if current == nil { opens += 1 }
+        #endif
         Self.queue.async { [weak self] in
             var tail = current ?? Self.tail(agent)
             let read = tail.read(path: path)
@@ -291,6 +301,11 @@ final class LiveChatFeed {
             }
         }
     }
+
+    #if DEBUG
+    /// For the self-test: how many times the file was read from its tail rather than from where the last read ended.
+    private(set) var opens = 0
+    #endif
 
     /// A new tail: from `LiveChat.startBytes` before the file's end, with the usage line where it is read.
     nonisolated private static func tail(_ agent: LiveChat.Agent) -> AgentFileTail {
@@ -322,7 +337,7 @@ final class LiveChatFeed {
     }
 }
 
-/// The feeds of the tabs whose chat view is open, by tab id.
+/// The feeds of the tabs whose chat view has shown, by tab id.
 @MainActor
 enum LiveChatWatch {
     private static var feeds: [UUID: LiveChatFeed] = [:]
@@ -337,7 +352,11 @@ enum LiveChatWatch {
     /// The feed of `tab`, started when first asked for; nil for a tab that offers none.
     static func feed(for tab: TerminalTab) -> LiveChatFeed? {
         guard let agent = tab.localAgent.flatMap(LiveChat.Agent.init) else { return nil }
-        if let feed = feeds[tab.id], feed.agent == agent { return feed }
+        if let feed = feeds[tab.id], feed.agent == agent {
+            // Kept while the terminal showed (plan 050 R24): it looks for a moved file at once.
+            feed.lookAgain()
+            return feed
+        }
         feeds[tab.id]?.stop()
         let feed = LiveChatFeed(tab: tab, agent: agent)
         feeds[tab.id] = feed
@@ -348,11 +367,23 @@ enum LiveChatWatch {
     /// The tab's feed, if a chat view started one; never starts one.
     static func existingFeed(_ tabID: UUID) -> LiveChatFeed? { feeds[tabID] }
 
-    /// The tab's chat view closed: its feed stops.
+    /// The tab's chat view closed. Its feed goes on while the tab still offers the chat, so showing it again reads
+    /// nothing again (plan 050 R24); with the agent gone, it stops.
     static func release(_ tab: TerminalTab) {
-        guard let feed = feeds.removeValue(forKey: tab.id) else { return }
+        guard let feed = feeds[tab.id], tab.localAgent.flatMap(LiveChat.Agent.init) != feed.agent else { return }
+        stop(tab.id)
+    }
+
+    /// The tab closed: its feed stops.
+    static func closed(_ tabID: UUID) {
+        stop(tabID)
+    }
+
+    private static func stop(_ tabID: UUID) {
+        guard let feed = feeds.removeValue(forKey: tabID) else { return }
         feed.stop()
+        feed.onChange = nil
         // The budget's total goes on from where the feed read it, when the chat shows again.
-        if let path = feed.path, let budget = feed.budgetTail { TokenBudgets.keep(tab.id, path: path, tail: budget) }
+        if let path = feed.path, let budget = feed.budgetTail { TokenBudgets.keep(tabID, path: path, tail: budget) }
     }
 }

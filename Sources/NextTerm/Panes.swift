@@ -232,6 +232,8 @@ final class PaneView: NSView {
             guard let chat = liveChat else { return }
             let had = chat.window != nil && !chat.isHidden
             liveChat = nil
+            // What the user set in it is kept for the chat built again (plan 050 R24).
+            chat.saveState()
             LiveChatView.release(tab)
             // The terminal first, drawn as its screen is now, then the chat fades away above it.
             tab.view.isHidden = false

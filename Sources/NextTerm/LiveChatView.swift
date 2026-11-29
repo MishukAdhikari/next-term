@@ -16,6 +16,10 @@ import NextTermCore
 /// ChatTranscript.SessionBuilder), the presentation pass runs from the changed turn (ChatPresentation.Pass), and the
 /// transcript redraws the changed blocks. A chat nobody can see builds nothing: it builds once when it shows again.
 ///
+/// The view goes when the terminal shows and is built again when the chat does (plan 050 KTD9); what the user set in it
+/// (unfolded rows, Show all, the reading place, the card already announced) is the tab's ChatViewState, so a switch to
+/// the terminal and back loses none of it, and the feed, kept with the tab, reads nothing again.
+///
 /// An agent session Next Term runs itself (`nxtrm agent`, plan 047) is drawn from its journal instead (AgentChatFeed):
 /// its replies stream, its permission is the card from the session's own request, and a choice is the digit (or the
 /// arrows and Return) its menu takes in the tab. Its terminal is Next Term's text view of the same session.
@@ -53,7 +57,12 @@ final class LiveChatView: NSView {
     /// The budget's hairline under the usage line, while the user has set one (TokenBudgets).
     let budgetBar = BudgetBar()
     private var shownBudget: (spent: Int?, tokens: Int)?
-    private var expanded: Set<String> = []
+    /// What the user set, kept with the tab across switches to the terminal.
+    let state: ChatViewState
+    private var expanded: Set<String> {
+        get { state.expanded }
+        set { state.expanded = newValue }
+    }
     /// The feed's Load earlier count the transcript last showed.
     private var shownEarlierLoads = 0
     /// The builders and the pass kept between updates, so each builds only what changed.
@@ -67,7 +76,6 @@ final class LiveChatView: NSView {
     private var timer: Timer?
     /// The window and app notifications that change whether the chat can be seen.
     private var visibilityObservers: [NSObjectProtocol] = []
-    private var shownQuestion: String?
     /// The terminal button: the pane goes back to the agent's own screen.
     var onShowTerminal: (() -> Void)?
 
@@ -76,7 +84,9 @@ final class LiveChatView: NSView {
         self.source = source
         transcript = ChatTranscriptView(sizes: Self.sizes)
         composer = AgentPromptBox(tab: tab)
+        state = ChatViewState.of(tab.id)
         super.init(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        transcript.showAllIDs = state.showAll
         wantsLayer = true
         // The "/" menu: an agent session's own commands; a command whose screen the chat can't draw shows the terminal.
         if case .session(let feed) = source { composer.sessionCommands = { [weak feed] in feed?.session.commands ?? [] } }
@@ -168,6 +178,16 @@ final class LiveChatView: NSView {
         case .session(let feed): feed.onChange = { [weak self] _ in self?.feedChanged() }
         }
         refresh()
+        // Back where the user was reading, once laid out at its width.
+        transcript.restorePlace(state.anchor, follows: state.follows)
+    }
+
+    /// Keeps where the user reads and what they asked to see whole, for the chat built again (Panes.setChat).
+    func saveState() {
+        let place = transcript.place()
+        state.anchor = place.anchor
+        state.follows = place.follows
+        state.showAll = transcript.showAllIDs
     }
 
     private var elsewhereRow: NSStackView?
@@ -461,18 +481,24 @@ final class LiveChatView: NSView {
                 }
                 if card.isHidden { card.isHidden = false }
                 if elsewhereRow?.isHidden == false { elsewhereRow?.isHidden = true }
-                if shownQuestion != question { card.announceOnce(agent: agent) }
+                // Said once a question, whether it came while the chat showed or while the terminal did.
+                if state.announcedQuestion != question {
+                    card.announceOnce(agent: agent)
+                    #if DEBUG
+                    Self.announced.append(question)
+                    #endif
+                }
             } else {
                 if !card.isHidden { card.isHidden = true }
                 let words = "\(agent) asks something in its own screen."
                 if elsewhere.stringValue != words { elsewhere.stringValue = words }
                 if elsewhereRow?.isHidden == true { elsewhereRow?.isHidden = false }
             }
-            shownQuestion = question
+            state.announcedQuestion = question
         } else {
             if !card.isHidden { card.isHidden = true }
             if elsewhereRow?.isHidden == false { elsewhereRow?.isHidden = true }
-            shownQuestion = nil
+            state.announcedQuestion = nil
         }
     }
 
@@ -516,6 +542,8 @@ final class LiveChatView: NSView {
         switch link {
         case .toggle(let id):
             if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
+            // The row the user folded or unfolded stays where it is, and raises no Jump to Latest.
+            transcript.holdPlace(of: id)
             refresh()
         case .diff(let id):
             // The row's block id names its file: "<item>#change#<n>" live, "change:<call>:<n>" in a session.
@@ -531,6 +559,7 @@ final class LiveChatView: NSView {
             (window?.windowController as? TerminalWindowController)?.showChanges(of: url)
         case .showAll(let id):
             transcript.showWhole(id)
+            state.showAll = transcript.showAllIDs
         case .openInTerminal:
             showTerminal()
         case .loadEarlier:
@@ -539,6 +568,11 @@ final class LiveChatView: NSView {
     }
 
     @objc private func showTerminal() { onShowTerminal?() }
+
+    #if DEBUG
+    /// For the self-test: each question the chat said to VoiceOver (when its window is key), in order.
+    static var announced: [String] = []
+    #endif
 
     /// For the self-test: the blocks shown, and whether the card shows.
     var shownBlocks: [ChatBlock] { transcript.blocks }
