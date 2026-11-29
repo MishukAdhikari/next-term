@@ -146,8 +146,8 @@ final class AgentUsageWatch {
                 }
             }
             return (nil, nil)
-        case .commandCode:
-            // Found by its folder instead (LiveChat.commandCodeFile).
+        case .commandCode, .opencode:
+            // Found by its folder instead (LiveChat.commandCodeFile, LiveChat.Opencode.locate).
             return (nil, nil)
         }
     }

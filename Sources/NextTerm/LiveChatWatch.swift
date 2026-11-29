@@ -10,7 +10,10 @@ import NextTermCore
 /// the feed lives as long as its tab (plan 050 R24), so a chat shown again after the terminal reads nothing again. The file's one tail (AgentFileTail) also folds the usage line and, once the
 /// budget has caught up to it, the budget's total, so each line the agent appends is decoded once (plan 050 R29). A
 /// Claude Code session's subagents write files of their own beside it (`<session>/subagents/agent-*.jsonl`): they are
-/// looked for on each look and read the same way, and their items are their Task's (plan 050 R13).
+/// looked for on each look and read the same way, and their items are their Task's (plan 050 R13). OpenCode keeps its
+/// session in its store, not a file (plan 050 U24, KTD14): the session is found as the session list finds it (the one
+/// the agent's line resumed or its title names, else the folder's newest written since the agent started), and the
+/// store is read again every second while the chat shows and every five while it does not (LiveChat.Opencode).
 @MainActor
 final class LiveChatFeed {
     let tabID: UUID
@@ -43,6 +46,14 @@ final class LiveChatFeed {
     private var timer: Timer?
     private var reading = false
     private var again = false
+    /// OpenCode's session as read so far, and the clock that reads it again.
+    private var opencode: LiveChat.Opencode?
+    private var pollTimer: Timer?
+    private var polling = false
+    /// Whether a chat view shows the feed: OpenCode's store is read more often then.
+    var isShown = true {
+        didSet { if isShown != oldValue, opencode != nil { schedulePoll() } }
+    }
     private static let queue = DispatchQueue(label: "nt.live-chat", qos: .utility)
 
     init(tab: TerminalTab, agent: LiveChat.Agent) {
@@ -86,6 +97,8 @@ final class LiveChatFeed {
     func stop() {
         timer?.invalidate()
         timer = nil
+        pollTimer?.invalidate()
+        pollTimer = nil
         source?.cancel()
         source = nil
     }
@@ -105,6 +118,7 @@ final class LiveChatFeed {
         guard pid > 0 else { return }
         let agent = self.agent, kind = tab.localAgent, resumed = tab.localAgent?.resumedID(in: tab.status.command)
         let folder = tab.directory, home = LiveChatWatch.home
+        if agent == .opencode { return lookOpencode(tab, pid: pid, named: tab.shownSessionID ?? resumed, folder: folder, home: home) }
         Self.queue.async { [weak self] in
             // A session written to since the agent started (its process's start, a little before): not an older one.
             let since = (ProcessInspector.startTime(of: pid) ?? .distantPast).addingTimeInterval(-5)
@@ -126,7 +140,81 @@ final class LiveChatFeed {
             return AgentUsageWatch.transcriptPath(kind: .codex, agent: kind, pid: pid, resumed: resumed, home: home).path
         case .commandCode:
             return LiveChat.commandCodeFile(folder: folder, since: since, id: resumed, home: home)
+        case .opencode:
+            return nil // a store, not a file: lookOpencode
         }
+    }
+
+    // MARK: OpenCode
+
+    /// Finds the session OpenCode shows (`named`: the one its title names or its line resumed) off the main thread.
+    private func lookOpencode(_ tab: TerminalTab, pid: Int32, named: String?, folder: String, home: String) {
+        Self.queue.async { [weak self] in
+            let since = (ProcessInspector.startTime(of: pid) ?? .distantPast).addingTimeInterval(-5)
+            let found = LiveChat.Opencode.locate(folder: folder, since: since, named: named, home: home)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.followOpencode(found) }
+            }
+        }
+    }
+
+    private func followOpencode(_ found: LiveChat.Opencode.Source?) {
+        guard let timer else { return }
+        let interval = found == nil && opencode == nil ? Self.finding : Self.following
+        if timer.timeInterval != interval { schedule(every: interval) }
+        guard let found else { return }
+        if found != opencode?.source {
+            path = Self.name(found)
+            opencode = LiveChat.Opencode(source: found)
+            generation += 1
+            let had = !items.isEmpty
+            items = []
+            if had { onChange?(true) }
+            schedulePoll()
+        }
+        poll()
+    }
+
+    /// A name for the session read, which tells one apart from another (what `path` is for a file).
+    private static func name(_ source: LiveChat.Opencode.Source) -> String {
+        switch source {
+        case .database(let path, let session): return path + "#" + session
+        case .storage(let folder, let session): return folder + "#" + session
+        }
+    }
+
+    /// How often OpenCode's store is read: every second while the chat shows, every five while it does not.
+    private func schedulePoll() {
+        pollTimer?.invalidate()
+        let interval: TimeInterval = isShown ? 1 : 5
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.poll() }
+        }
+        timer.tolerance = interval / 4
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+    }
+
+    /// Reads what OpenCode wrote since the last read, off the main thread.
+    private func poll() {
+        guard var reader = opencode, !polling, self.timer != nil else { return }
+        polling = true
+        let generation = self.generation
+        Self.queue.async { [weak self] in
+            let changed = reader.poll()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.tookOpencode(reader, changed: !changed.isEmpty, generation: generation) }
+            }
+        }
+    }
+
+    private func tookOpencode(_ reader: LiveChat.Opencode, changed: Bool, generation: Int) {
+        polling = false
+        guard generation == self.generation, reader.source == opencode?.source else { return }
+        opencode = reader
+        guard changed else { return }
+        items = reader.items
+        onChange?(false)
     }
 
     private func follow(_ found: String?) {
@@ -344,7 +432,7 @@ enum LiveChatWatch {
     /// Whose agent folders are read: the self-test's own home instead of the user's.
     static var home = NSHomeDirectory()
 
-    /// Whether `tab` can show a live chat: a local tab running Claude Code, Codex or Command Code.
+    /// Whether `tab` can show a live chat: a local tab running Claude Code, Codex, Command Code or OpenCode.
     static func offers(_ tab: TerminalTab) -> Bool {
         tab.localAgent.flatMap(LiveChat.Agent.init) != nil
     }
@@ -354,6 +442,7 @@ enum LiveChatWatch {
         guard let agent = tab.localAgent.flatMap(LiveChat.Agent.init) else { return nil }
         if let feed = feeds[tab.id], feed.agent == agent {
             // Kept while the terminal showed (plan 050 R24): it looks for a moved file at once.
+            feed.isShown = true
             feed.lookAgain()
             return feed
         }
@@ -370,7 +459,11 @@ enum LiveChatWatch {
     /// The tab's chat view closed. Its feed goes on while the tab still offers the chat, so showing it again reads
     /// nothing again (plan 050 R24); with the agent gone, it stops.
     static func release(_ tab: TerminalTab) {
-        guard let feed = feeds[tab.id], tab.localAgent.flatMap(LiveChat.Agent.init) != feed.agent else { return }
+        guard let feed = feeds[tab.id] else { return }
+        guard tab.localAgent.flatMap(LiveChat.Agent.init) != feed.agent else {
+            feed.isShown = false
+            return
+        }
         stop(tab.id)
     }
 

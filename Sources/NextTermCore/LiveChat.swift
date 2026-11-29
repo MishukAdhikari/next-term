@@ -348,7 +348,7 @@ public enum LiveChat {
     /// keeps them (whole, up to the decoder's memory guard), how each call ended and where the user stopped a turn.
     /// What the terminal shows outside the conversation is a quiet row (plan 050 R12), a rate limit's error among them.
     /// Usage and lines that are not records are not shown; nor is a Claude Code system record of a kind not known, or an
-    /// image sent alone to Codex or Command Code (Claude Code's shows as "[Image]").
+    /// image sent alone to Codex or Command Code (Claude Code's and OpenCode's show as "[Image]").
     public static func kinds(_ records: [AgentRecord], format: AgentFormat) -> [Kind] {
         records.flatMap { (record: AgentRecord) -> [Kind] in
             if case .toolResult(let result) = record.kind {
@@ -371,7 +371,7 @@ public enum LiveChat {
         switch record.kind {
         case .prompt(let prompt):
             if !prompt.text.isEmpty { return .user(prompt.text) }
-            return format == .claude && !prompt.images.isEmpty ? .user("[Image]") : nil
+            return (format == .claude || format == .opencode) && !prompt.images.isEmpty ? .user("[Image]") : nil
         case .text(let text): return .text(text)
         case .thought(let text): return .thinking(text)
         case .toolCall(let call):
@@ -497,6 +497,127 @@ public enum LiveChat {
         case .queued(let text, let shown): return .queued(m(text), shown: shown)
         case .unqueued(let text): return .unqueued(text.map(m))
         case .compacted, .turnEnd, .hidden, .unqueuedAll, .ended, .interrupted, .launched: return kind
+        }
+    }
+}
+
+// MARK: - OpenCode
+
+extension LiveChat {
+    /// The live chat of an OpenCode session (plan 050 U24, KTD14): OpenCode keeps it in its store, not in a file, and
+    /// writes a part again each time it changes, so the store is read, not followed. Each read takes the parts written
+    /// since the last read's newest (`poll`), decodes each one whole (AgentRecordDecoder.opencode) and puts its items in
+    /// its place: a part read again replaces its own items, so a tool that completed gives its answer once, not its row
+    /// twice. Items are named by their part's id and which of its items each is, the same on every read.
+    public struct Opencode: Sendable {
+        /// Where the session is: in one of OpenCode's databases, or in its older storage of JSON files.
+        public enum Source: Equatable, Hashable, Sendable {
+            case database(path: String, session: String)
+            case storage(folder: String, session: String)
+
+            public var session: String {
+                switch self {
+                case .database(_, let session), .storage(_, let session): return session
+                }
+            }
+        }
+
+        public let source: Source
+        public let masks: Bool
+        /// Every item read, in the conversation's order.
+        public private(set) var items: [Item] = []
+
+        private struct Part: Sendable {
+            var key: Key
+            var items: [Item]
+            var updated: Int
+        }
+
+        /// A part's place: its message's start and id, then its own id (OpenCode's ids grow with time).
+        private struct Key: Comparable, Sendable {
+            var messageTime: Int
+            var messageID: String
+            var partID: String
+
+            static func < (a: Key, b: Key) -> Bool {
+                if a.messageTime != b.messageTime { return a.messageTime < b.messageTime }
+                if a.messageID != b.messageID { return a.messageID < b.messageID }
+                return a.partID < b.partID
+            }
+        }
+
+        private var parts: [String: Part] = [:]
+        private var order: [String] = []
+        /// The newest part write read, in ms: the next read starts there (a part written in the same ms is read again
+        /// and, unchanged, skipped).
+        private var cursor = 0
+
+        public init(source: Source, masks: Bool = true) {
+            self.source = source
+            self.masks = masks
+        }
+
+        /// Where an OpenCode tab's session is, as the session list finds it (OpencodeSessions.chatSource): `named`'s
+        /// (resumed by the agent's line, or named by its title), else the folder's newest written since `since`.
+        /// Never on the main thread.
+        public static func locate(folder: String, since: Date, named: String?, home: String) -> Source? {
+            OpencodeSessions.chatSource(folder: folder, since: since, named: named, home: home)
+        }
+
+        /// Reads what was written since the last read and gives the items it added or changed. Off the main thread.
+        public mutating func poll() -> [Item] {
+            switch source {
+            case .database(let path, let session):
+                return take(OpencodeSessions.parts(path, session: session, since: cursor))
+            case .storage(let folder, let session):
+                let seen = parts.mapValues(\.updated)
+                return take(OpencodeSessions.storageParts(folder, session: session, seen: seen))
+            }
+        }
+
+        /// Takes `rows`, parts read from the store: each one's items replace the ones it gave before. Gives the items
+        /// that are new or changed.
+        mutating func take(_ rows: [OpencodeSessions.PartRow]) -> [Item] {
+            var changed: [Item] = []
+            var moved = false
+            for row in rows {
+                cursor = max(cursor, row.updated)
+                if let had = parts[row.id], had.updated == row.updated, row.updated != 0 { continue }
+                guard let part = (try? JSONSerialization.jsonObject(with: Data(row.data.utf8))) as? [String: Any] else { continue }
+                let made = items(of: part, row: row)
+                let key = Key(messageTime: row.messageTime, messageID: row.messageID, partID: row.id)
+                let before = parts[row.id]?.items ?? []
+                for item in made where !before.contains(item) { changed.append(item) }
+                if parts[row.id] == nil { insert(row.id, key: key) }
+                if before != made { moved = true }
+                parts[row.id] = Part(key: key, items: made, updated: row.updated)
+            }
+            if moved { items = order.flatMap { parts[$0]?.items ?? [] } }
+            return changed
+        }
+
+        private mutating func insert(_ id: String, key: Key) {
+            // Almost always the last: found from the end.
+            var index = order.count
+            while index > 0, let previous = parts[order[index - 1]], key < previous.key { index -= 1 }
+            order.insert(id, at: index)
+        }
+
+        /// One part's items, named by the part, a thought timed from its own start and end.
+        private func items(of part: [String: Any], row: OpencodeSessions.PartRow) -> [Item] {
+            let records = AgentRecordDecoder.opencode(part: part, role: row.role)
+            let found = LiveChat.items(records, at: 0, format: .opencode, masks: masks)
+            let time = part["time"] as? [String: Any]
+            let seconds: Int? = {
+                guard let start = AgentRecordDecoder.int(time?["start"]), let end = AgentRecordDecoder.int(time?["end"]) else { return nil }
+                let whole = (end - start) / 1000
+                return whole >= 1 && whole < 86_400 ? whole : nil
+            }()
+            return found.enumerated().map { (index: Int, item: Item) -> Item in
+                var kind = item.kind
+                if case .thinking(let text, nil) = kind, let seconds { kind = .thinking(text, seconds: seconds) }
+                return Item(id: row.id + "#\(index)", kind: kind)
+            }
         }
     }
 }

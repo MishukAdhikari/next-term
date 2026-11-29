@@ -254,9 +254,10 @@ import Testing
         #expect(pick.isQuestion && pick.highlighted == 2)
     }
 
-    @Test func onlyClaudeCodexAndCommandCodeHaveALiveChat() {
+    @Test func onlyClaudeCodexCommandCodeAndOpencodeHaveALiveChat() {
         #expect(LiveChat.Agent(.claude) == .claude && LiveChat.Agent(.codex) == .codex && LiveChat.Agent(.commandCode) == .commandCode)
-        #expect(LiveChat.Agent(.gemini) == nil && LiveChat.Agent(.opencode) == nil)
+        #expect(LiveChat.Agent(.opencode) == .opencode) // plan 050 U24
+        #expect(LiveChat.Agent(.gemini) == nil)
     }
 
     // MARK: One tail for the chat, the usage line and the budget (plan 050 U5)

@@ -26,7 +26,7 @@ enum TokenBudgets {
         switch agent {
         case .claude: kind = .claude
         case .codex: kind = .codex
-        case .commandCode: return nil
+        case .commandCode, .opencode: return nil
         }
         return (LiveChatWatch.existingFeed(tab.id)?.path, kind)
     }

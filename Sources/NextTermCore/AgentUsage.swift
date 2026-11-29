@@ -149,7 +149,7 @@ public struct AgentUsage: Equatable, Sendable {
             let used = usage.lastTotal > 0 ? usage.lastTotal : last.input + last.cacheRead + last.output
             guard used > 0, let window = usage.window, window > 0 else { return nil }
             self.init(used: used, window: window, limits: usage.limits, breakdown: breakdown)
-        case .commandCode:
+        case .commandCode, .opencode:
             return nil
         }
     }
@@ -165,7 +165,7 @@ public struct AgentUsage: Equatable, Sendable {
             switch format {
             case .claude: return [Data("\"usage\"".utf8)]
             case .codex: return [Data("\"token_count\"".utf8)]
-            case .commandCode: return []
+            case .commandCode, .opencode: return []
             }
         }
 

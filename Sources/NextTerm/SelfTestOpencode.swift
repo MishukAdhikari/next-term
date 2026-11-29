@@ -1,5 +1,6 @@
 import AppKit
 import NextTermCore
+import SQLite3
 import UserNotifications
 
 /// OpenCode in a tab, Next Term's part: a stand-in `opencode`, on a PATH of the self-test's own, draws OpenCode's
@@ -68,6 +69,7 @@ extension SelfTest {
         tab.view.send(txt: "\u{03}")
         _ = await wait(4) { !tab.status.running }
         await opencodeTitleChecks(c, dir: dir)
+        await opencodeLiveChatChecks()
         await opencodeAnswerChecks(c, dir: dir)
         #if DEBUG
         await opencodeNoticeChecks(c, dir: dir)
@@ -485,5 +487,84 @@ extension SelfTest {
         key.flags = [.maskCommand, .maskAlternate]
         guard let event = NSEvent(cgEvent: key) else { return }
         NSApp.sendEvent(event)
+    }
+}
+
+/// OpenCode's live chat (plan 050 U24): a stand-in `opencode` runs in a project, with a store of the test's own home
+/// (LiveChatWatch.home) holding the project's session. With OpenCode's Opens as set to Chat its tab opens as the chat,
+/// which shows the prompt from the store, then a reply written to the store while the chat shows.
+extension SelfTest {
+    static func opencodeLiveChatChecks() async {
+        guard let app = AppDelegate.shared else { return }
+        let fm = FileManager.default
+        let base = canonicalPath(NSTemporaryDirectory()) + "/nt-opencode-chat-\(getpid())"
+        let home = base + "/home", project = base + "/project", bin = base + "/bin"
+        try? fm.removeItem(atPath: base)
+        for folder in [home + "/.local/share/opencode", project, bin] {
+            try? fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        }
+        defer { try? fm.removeItem(atPath: base) }
+        let standIn = "#!/bin/sh\nprintf '\\033[?1049h\\033]2;OpenCode\\007\\033[2J\\033[H  ┃  Ask anything\\r\\n'\nread answer\nprintf '\\033[?1049l'\n"
+        try? standIn.write(toFile: bin + "/opencode", atomically: true, encoding: .utf8)
+        chmod(bin + "/opencode", 0o755)
+
+        let path = home + "/.local/share/opencode/opencode.db"
+        func json(_ object: [String: Any]) -> String {
+            let text = String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self)
+            return "'" + text.replacingOccurrences(of: "'", with: "''") + "'"
+        }
+        @discardableResult func run(_ sql: String) -> Bool {
+            var db: OpaquePointer?
+            guard sqlite3_open(path, &db) == SQLITE_OK else { return false }
+            defer { sqlite3_close(db) }
+            return sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK
+        }
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        let made = run("""
+            CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, model TEXT, time_created INTEGER,
+              time_updated INTEGER, time_archived INTEGER);
+            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+            CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+            INSERT INTO session VALUES ('ses_selftest', NULL, '\(project)', 'Stand-in session', NULL, \(now), \(now), NULL);
+            INSERT INTO message VALUES ('msg_1', 'ses_selftest', \(now), \(now), \(json(["role": "user"])));
+            INSERT INTO part VALUES ('prt_1', 'msg_1', 'ses_selftest', \(now), \(now), \(json(["type": "text", "text": "Tidy the readme"])));
+            """)
+        guard made else { return check(false, "OpenCode chat: the stand-in's store is made") }
+
+        let savedHome = LiveChatWatch.home, savedSetting = LiveChatView.isOn, savedFirst = ChatFirst.opensAsChat("opencode")
+        LiveChatWatch.home = home
+        LiveChatView.isOn = true
+        ChatFirst.set("opencode", asChat: true)
+        let holder = app.openWindow(directory: project)
+        guard let tab = holder.tabs.first, let window = holder.window,
+              let group = holder.groups.first(where: { $0.contains(tab) }) else { return check(false, "OpenCode chat: the window has a tab") }
+        let pane = group.paneView(tab)
+        defer {
+            pane.setChat(shown: false)
+            tab.view.send(txt: "\u{03}")
+            LiveChatWatch.home = savedHome
+            LiveChatView.isOn = savedSetting
+            ChatFirst.set("opencode", asChat: savedFirst)
+            window.close()
+        }
+        window.makeKeyAndOrderFront(nil)
+        guard await wait(20, { tab.status.integrated }) else { return check(false, "OpenCode chat: the tab starts its shell") }
+        tab.view.send(txt: "PATH=\(ShellQuote.quote(bin)):$PATH opencode\r")
+        check(await wait(10) { holder.refreshPaneHeaders(); return pane.showsChat && pane.liveChat != nil },
+              "OpenCode chat: with OpenCode's Opens as set to Chat, its tab opens as the chat",
+              "agent \(String(describing: tab.localAgent)), program \(tab.status.program)")
+        guard let chat = pane.liveChat else { return }
+        func says(_ words: String) -> Bool { chat.shownBlocks.contains { "\($0.content)".contains(words) } }
+        check(await wait(5) { says("Tidy the readme") }, "OpenCode chat: the chat shows the session's prompt from OpenCode's store",
+              chat.shownBlocks.map { "\($0.content)" }.joined(separator: " | "))
+
+        let later = now + 1000
+        run("""
+            INSERT INTO message VALUES ('msg_2', 'ses_selftest', \(later), \(later), \(json(["role": "assistant"])));
+            INSERT INTO part VALUES ('prt_2', 'msg_2', 'ses_selftest', \(later), \(later), \(json(["type": "text", "text": "Reply from the store."])));
+            UPDATE session SET time_updated = \(later) WHERE id = 'ses_selftest';
+            """)
+        check(await wait(4) { says("Reply from the store.") }, "OpenCode chat: a reply written to OpenCode's store shows within a second or two",
+              chat.shownBlocks.map { "\($0.content)" }.joined(separator: " | "))
     }
 }

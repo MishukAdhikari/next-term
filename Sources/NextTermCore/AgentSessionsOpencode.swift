@@ -271,3 +271,155 @@ public struct OpencodeShownSession: Sendable {
         OpencodeSessions(home: home).shown(title: ask.title, in: folder, since: ask.start, named: named)
     }
 }
+
+// MARK: - A session's parts, for its live chat
+
+extension OpencodeSessions {
+    /// One part of a session's message as its store keeps it, for the live chat (LiveChat.Opencode): its id, its
+    /// message's id, role and start (which order the messages), when the part was last written (ms, or the file's
+    /// date for the older storage), and its data as JSON.
+    public struct PartRow: Equatable, Sendable {
+        public var id: String
+        public var messageID: String
+        public var role: String?
+        public var messageTime: Int
+        public var updated: Int
+        public var data: String
+
+        public init(id: String, messageID: String, role: String?, messageTime: Int, updated: Int, data: String) {
+            self.id = id
+            self.messageID = messageID
+            self.role = role
+            self.messageTime = messageTime
+            self.updated = updated
+            self.data = data
+        }
+    }
+
+    /// The most rows one read gives: a session read for the first time comes over a few reads.
+    static let partLimit = 2000
+
+    /// The parts of session `id` in the store at `path` written at or after `since` (ms), oldest written first: from
+    /// `message`/`part`, or from the newer runner's `session_message` (one text part per message). Empty when the store
+    /// can't be read or has neither.
+    public static func parts(_ path: String, session id: String, since: Int) -> [PartRow] {
+        guard let db = try? AgentStoreDatabase(path) else { return [] }
+        var found: [PartRow] = []
+        let part = db.columns("part"), message = db.columns("message")
+        if ["id", "message_id", "time_updated", "data"].allSatisfy(part.contains),
+           ["id", "session_id", "data"].allSatisfy(message.contains) {
+            let created = message.contains("time_created") ? "m.time_created" : "0"
+            let sql = """
+                SELECT p.id, p.message_id, json_extract(m.data, '$.role'), \(created), p.time_updated, p.data
+                FROM part p JOIN message m ON m.id = p.message_id
+                WHERE m.session_id = ?1 AND p.time_updated >= ?2 ORDER BY p.time_updated, p.id LIMIT \(partLimit)
+                """
+            found += db.rows(sql, [id, since]).compactMap(partRow)
+        }
+        let newer = db.columns("session_message")
+        if ["id", "session_id", "type", "seq", "time_updated", "data"].allSatisfy(newer.contains) {
+            let sql = """
+                SELECT id, id, type, seq, time_updated, json_object('type', 'text', 'text', json_extract(data, '$.text'))
+                FROM session_message WHERE session_id = ?1 AND type IN ('user', 'assistant') AND time_updated >= ?2
+                ORDER BY time_updated, id LIMIT \(partLimit)
+                """
+            found += db.rows(sql, [id, since]).compactMap(partRow)
+        }
+        return found
+    }
+
+    private static func partRow(_ row: [String?]) -> PartRow? {
+        guard row.count == 6, let id = row[0], let message = row[1], let data = row[5] else { return nil }
+        return PartRow(id: id, messageID: message, role: row[2], messageTime: Int(row[3] ?? "") ?? 0,
+                       updated: Int(row[4] ?? "") ?? 0, data: data)
+    }
+
+    /// Whether the store at `path` holds session `id`.
+    static func holds(_ path: String, session id: String) -> Bool {
+        guard let db = try? AgentStoreDatabase(path) else { return false }
+        for table in ["session_v2", "session"] where db.columns(table).contains("id") {
+            if !db.rows("SELECT 1 FROM \(table) WHERE id = ?1 LIMIT 1", [id]).isEmpty { return true }
+        }
+        return false
+    }
+
+    /// The parts of session `id` in the older storage at `folder` whose file changed since it was last read (`seen`,
+    /// a part's file date in ms by its id): read keyed by message id and the file's date.
+    public static func storageParts(_ folder: String, session id: String, seen: [String: Int]) -> [PartRow] {
+        guard plainName(id) else { return [] }
+        let fm = FileManager.default
+        let messages = (folder as NSString).appendingPathComponent("message/" + id)
+        var found: [PartRow] = []
+        for file in ((try? fm.contentsOfDirectory(atPath: messages)) ?? []).sorted() where file.hasSuffix(".json") {
+            let messageID = String(file.dropLast(5))
+            guard plainName(messageID), let message = json(messages + "/" + file) else { continue }
+            let started = AgentRecordDecoder.int((message["time"] as? [String: Any])?["created"]) ?? 0
+            let parts = (folder as NSString).appendingPathComponent("part/" + messageID)
+            for name in ((try? fm.contentsOfDirectory(atPath: parts)) ?? []).sorted() where name.hasSuffix(".json") {
+                let path = parts + "/" + name, partID = String(name.dropLast(5))
+                let date = (try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+                let written = Int((date?.timeIntervalSince1970 ?? 0) * 1000)
+                guard seen[partID] != written, let data = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
+                found.append(PartRow(id: partID, messageID: messageID, role: message["role"] as? String, messageTime: started,
+                                     updated: written, data: data))
+            }
+        }
+        return found
+    }
+
+    /// The newest session in `folder` in the older storage written at or after `since`, with when it was; or `named`'s
+    /// when the storage has it.
+    static func storageSession(_ folder: String, in directory: String, since: Date, named: String?) -> (id: String, updated: Date)? {
+        let fm = FileManager.default
+        let sessions = (folder as NSString).appendingPathComponent("session")
+        var best: (id: String, updated: Date)?
+        for project in (try? fm.contentsOfDirectory(atPath: sessions)) ?? [] where !project.hasPrefix(".") {
+            let projectFolder = sessions + "/" + project
+            for file in (try? fm.contentsOfDirectory(atPath: projectFolder)) ?? [] where file.hasSuffix(".json") {
+                let id = String(file.dropLast(5))
+                if let named, id != named { continue }
+                guard let session = json(projectFolder + "/" + file), session["parentID"] == nil,
+                      let cwd = session["directory"] as? String, canonicalPath(cwd) == directory else { continue }
+                let ms = AgentRecordDecoder.int((session["time"] as? [String: Any])?["updated"]) ?? 0
+                let updated = Date(timeIntervalSince1970: Double(ms) / 1000)
+                if named == nil, updated < since { continue }
+                if updated > (best?.updated ?? .distantPast) { best = (id, updated) }
+            }
+        }
+        return best
+    }
+
+    /// Where the live chat of an OpenCode tab in `folder` reads its session, as the session list finds it: `named`'s
+    /// (the session the agent's line resumed, or the one its title names) in the first store that holds it, else the
+    /// newest session in the folder written since `since`, when the agent started, across the stores and the older
+    /// storage. Never on the main thread.
+    public static func chatSource(folder: String, since: Date, named: String?, home: String,
+                                  environment: [String: String]? = nil) -> LiveChat.Opencode.Source? {
+        let environment = environment ?? OpencodePaths.environment(home: home)
+        let directory = canonicalPath(folder)
+        let stores = OpencodePaths.databases(home: home, environment: environment)
+        let storage = OpencodePaths.storageFolder(home: home, environment: environment)
+        if let named, RestoreAgent.opencode.isSessionID(named) {
+            if let path = stores.first(where: { holds($0, session: named) }) { return .database(path: path, session: named) }
+            if storageSession(storage, in: directory, since: since, named: named) != nil { return .storage(folder: storage, session: named) }
+        }
+        var best: (source: LiveChat.Opencode.Source, updated: Date)?
+        for path in stores {
+            guard let newest = (try? sessions(path, in: directory, subfolders: false, since: since))?.first else { continue }
+            if newest.updatedAt > (best?.updated ?? .distantPast) { best = (.database(path: path, session: newest.id), newest.updatedAt) }
+        }
+        if let old = storageSession(storage, in: directory, since: since, named: nil), old.updated > (best?.updated ?? .distantPast) {
+            best = (.storage(folder: storage, session: old.id), old.updated)
+        }
+        return best?.source
+    }
+
+    private static func plainName(_ name: String) -> Bool {
+        !name.isEmpty && name.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil
+    }
+
+    private static func json(_ path: String) -> [String: Any]? {
+        guard let data = FileManager.default.contents(atPath: path) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+}

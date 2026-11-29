@@ -21,6 +21,7 @@ public enum AgentRecordDecoder {
         case .claude: records = claude(record)
         case .codex: records = codex(record).map { AgentRecord($0) }
         case .commandCode: records = commandCode(record).map { AgentRecord($0) }
+        case .opencode: return opencode(record)
         }
         if let time = record["timestamp"] as? String {
             for index in records.indices { records[index].time = time }

@@ -1,10 +1,10 @@
 import Foundation
 
 /// The file formats agents write their sessions in, read by `AgentRecordDecoder` (plan 050 KTD5): Claude Code's
-/// transcript, Codex's rollout and Command Code's session file, each JSON lines. `LiveChat.Agent` and
-/// `AgentTranscript.Kind` are its older names.
+/// transcript, Codex's rollout and Command Code's session file, each JSON lines, and OpenCode's store, read a part at a
+/// time (plan 050 U24). `LiveChat.Agent` and `AgentTranscript.Kind` are its older names.
 public enum AgentFormat: String, Equatable, Hashable, Sendable, CaseIterable {
-    case claude, codex, commandCode
+    case claude, codex, commandCode, opencode
 
     /// The format an agent of this kind writes; nil for the agents whose sessions are not read.
     public init?(_ kind: AgentKind) {
@@ -12,6 +12,7 @@ public enum AgentFormat: String, Equatable, Hashable, Sendable, CaseIterable {
         case .claude: self = .claude
         case .codex: self = .codex
         case .commandCode: self = .commandCode
+        case .opencode: self = .opencode
         default: return nil
         }
     }

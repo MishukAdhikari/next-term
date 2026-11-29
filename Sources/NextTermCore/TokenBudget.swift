@@ -51,7 +51,7 @@ public struct TokenSpend: AgentRecordProjection {
         switch kind {
         case .claude: return messages.values.reduce(unnamed, +)
         case .codex: return codexTotal
-        case .commandCode: return 0
+        case .commandCode, .opencode: return 0
         }
     }
 
@@ -60,7 +60,7 @@ public struct TokenSpend: AgentRecordProjection {
         switch kind {
         case .claude: return [Data("\"usage\"".utf8)]
         case .codex: return [Data("\"token_count\"".utf8)]
-        case .commandCode: return []
+        case .commandCode, .opencode: return []
         }
     }
 
@@ -82,7 +82,7 @@ public struct TokenSpend: AgentRecordProjection {
         case .codex:
             guard let total = usage.total else { return }
             codexTotal = total.input + total.output
-        case .commandCode:
+        case .commandCode, .opencode:
             return
         }
     }
