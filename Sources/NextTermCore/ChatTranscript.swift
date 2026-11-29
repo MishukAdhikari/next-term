@@ -191,7 +191,13 @@ public struct ChatTool: Equatable, Sendable {
     }
 
     /// The status in words, as the session tab's transcript and VoiceOver say it.
-    public var statusWord: String {
+    public var statusWord: String { Self.statusWord(status) }
+
+    /// The status glyph of the session tab's transcript (`ACPTranscript`).
+    public var glyph: String { Self.glyph(status) }
+
+    /// `status` in words: both transcripts word it so (plan 050 R31).
+    public static func statusWord(_ status: ACPSession.ToolCall.Status) -> String {
         switch status {
         case .pending: return "waiting"
         case .inProgress: return "running"
@@ -202,8 +208,8 @@ public struct ChatTool: Equatable, Sendable {
         }
     }
 
-    /// The status glyph of the session tab's transcript (`ACPTranscript`).
-    public var glyph: String {
+    /// `status`'s glyph in both transcripts.
+    public static func glyph(_ status: ACPSession.ToolCall.Status) -> String {
         switch status {
         case .pending: return "\u{25CB}"
         case .inProgress: return "\u{25D0}"
@@ -500,10 +506,12 @@ public enum ChatTranscript {
         return Change(inserted: inserted, updated: updated, removed: removed.reversed())
     }
 
-    /// The transcript as plain text, worded as the session tab's transcript (`ACPTranscript`) words it, so an agent reads
-    /// the same lines in either kind: `› prompt`, the message's Markdown as written, `∴ Thought for 12 s`, a tool row as
-    /// `✓ Bash(ls) · done`, its changes, the plan's checklist, answers, notes and closing lines. Nothing is cut to a width.
-    /// The last `lastLines` lines.
+    /// The transcript as plain text, worded as the session tab's transcript (`ACPTranscript`) words it, by the same
+    /// line functions (plan 050 R31), so an agent reads the same lines in either kind: `› prompt`, the message's Markdown
+    /// as written, `∴ Thought for 12 s` and its text, a tool row as `✓ Bash(ls) · done` and its whole output, its
+    /// changes, the plan's checklist, answers, notes, quiet rows, markers and closing lines. It reads the blocks alone:
+    /// what the user folded or unfolded in the view changes nothing here. Nothing is cut to a width. The last
+    /// `lastLines` lines.
     public static func plainText(_ blocks: [ChatBlock], lastLines: Int) -> String {
         guard lastLines > 0 else { return "" }
         var lines: [String] = []
@@ -514,48 +522,105 @@ public enum ChatTranscript {
     static func plainLines(_ block: ChatBlock) -> [String] {
         switch block.content {
         case .prompt(let text):
-            return text.components(separatedBy: "\n").enumerated().map { ($0.offset == 0 ? "\u{203A} " : "  ") + $0.element }
+            return led(text, first: promptLead)
         case .message(let markdown, _):
             var lines = markdown.components(separatedBy: "\n")
             while lines.count > 1, lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
             return lines
         case .thought(let thought):
-            let head = "\u{2234} " + thought.title
-            guard !thought.folded else { return [head] }
-            return [head] + thought.text.components(separatedBy: "\n").map { "  " + $0 }
+            return thoughtLines(title: thoughtTitle(thinking: thought.thinking, seconds: thought.seconds), text: thought.text)
         case .tool(let tool):
-            let head = tool.glyph + " " + tool.shownTitle + " \u{00B7} " + tool.statusWord
+            let head = toolLine(tool.status, title: tool.shownTitle)
             // A subagent's rows always: an agent reads what the subagent did.
             let children: [String] = tool.children.flatMap { plainLines($0).map { "  " + $0 } }
-            guard tool.expanded, !tool.output.isEmpty else { return [head] + children }
-            return [head] + tool.output.components(separatedBy: "\n").map { "    " + $0 } + children
+            return [head] + outputLines(tool.output) + children
         case .group(let group):
-            let head = "\u{2713} " + group.title
-            guard group.expanded else { return [head] }
-            return [head] + group.members.flatMap { plainLines($0).map { "  " + $0 } }
+            return ["\u{2713} " + group.title] + group.members.flatMap { plainLines($0).map { "  " + $0 } }
         case .change(let change):
-            let verb = change.created ? "Created" : "Edited"
-            return ["    " + verb + " " + change.path + " (+\(change.added) \u{2212}\(change.removed))"]
+            return [changeLine(created: change.created, path: change.path, added: change.added, removed: change.removed)]
         case .plan(let entries):
-            return entries.map { entry in
-                let mark: String
-                switch entry.status {
-                case .pending: mark = "\u{2610}"
-                case .inProgress: mark = "\u{25D0}"
-                case .completed: mark = "\u{2611}"
-                }
-                return "  " + mark + " " + entry.content
-            }
+            return entries.map(planLine)
         case .answered(let action, let answer, _):
-            return ["  \u{21B3} " + action + ": " + answer]
+            return [answeredLine(action: action, answer: answer)]
         case .note(let text, _):
-            return text.components(separatedBy: "\n").enumerated().map { ($0.offset == 0 ? "! " : "  ") + $0.element }
+            return led(text, first: noteLead)
         case .turnEnded(let words, let usage, _):
-            return [words + (usage.map { " \u{00B7} " + $0 } ?? "")]
+            return [turnLine(words: words, usage: usage)]
         case .quiet(let quiet):
-            return quiet.text.components(separatedBy: "\n").enumerated().map { ($0.offset == 0 ? "\u{00B7} " : "  ") + $0.element }
+            return led(quiet.text, first: quietLead)
         case .marker(let marker):
-            return ["\u{00B7} " + marker.words]
+            return [quietLead + marker.words]
         }
+    }
+
+    // MARK: The words both transcripts write (plan 050 R31)
+
+    /// A prompt's first line's lead.
+    public static let promptLead = "\u{203A} "
+    /// A note's first line's lead.
+    public static let noteLead = "! "
+    /// A quiet row's and a marker's first line's lead.
+    public static let quietLead = "\u{00B7} "
+    /// The lead of a prompt's, note's or quiet row's later lines, and of a thought's text.
+    public static let restLead = "  "
+    /// The lead of a tool's output lines and its change rows.
+    public static let detailLead = "    "
+
+    /// `text`'s lines, the first after `first`, the rest after `restLead`.
+    static func led(_ text: String, first: String) -> [String] {
+        text.components(separatedBy: "\n").enumerated().map { ($0.offset == 0 ? first : restLead) + $0.element }
+    }
+
+    /// A thought's words whatever its fold: "Thinking…" while it streams, "Thought for 12 s" with a time, else "Thought".
+    static func thoughtTitle(thinking: Bool, seconds: Int?) -> String {
+        if thinking { return "Thinking\u{2026}" }
+        return seconds.map { "Thought for \($0) s" } ?? "Thought"
+    }
+
+    /// A thought's head line, then its text set in.
+    static func thoughtLines(title: String, text: String) -> [String] {
+        let head = "\u{2234} " + title
+        guard !text.isEmpty else { return [head] }
+        return [head] + text.components(separatedBy: "\n").map { restLead + $0 }
+    }
+
+    /// A tool's row: "✓ Bash(ls) · done".
+    static func toolLine(_ status: ACPSession.ToolCall.Status, title: String) -> String {
+        ChatTool.glyph(status) + " " + title + " \u{00B7} " + ChatTool.statusWord(status)
+    }
+
+    /// A tool's output as a terminal leaves it on screen, set in, without trailing empty lines.
+    static func outputLines(_ output: String) -> [String] {
+        guard !output.isEmpty else { return [] }
+        var lines = ChatTool.cleaned(output).components(separatedBy: "\n")
+        while lines.count > 1, lines.last?.isEmpty == true { lines.removeLast() }
+        if lines == [""] { return [] }
+        return lines.map { detailLead + $0 }
+    }
+
+    /// A file change's row: "    Edited Sources/A.swift (+3 −1)".
+    static func changeLine(created: Bool, path: String, added: Int, removed: Int) -> String {
+        detailLead + (created ? "Created" : "Edited") + " " + path + " (+\(added) \u{2212}\(removed))"
+    }
+
+    /// A plan step's row: "  ☑ Run the tests".
+    static func planLine(_ entry: ACPSession.PlanEntry) -> String {
+        let mark: String
+        switch entry.status {
+        case .pending: mark = "\u{2610}"
+        case .inProgress: mark = "\u{25D0}"
+        case .completed: mark = "\u{2611}"
+        }
+        return restLead + mark + " " + entry.content
+    }
+
+    /// An answered request's row: "  ↳ Run `rm -rf build`: Reject".
+    static func answeredLine(action: String, answer: String) -> String {
+        restLead + "\u{21B3} " + action + ": " + answer
+    }
+
+    /// A turn's closing line: "Done · 12k tokens".
+    static func turnLine(words: String, usage: String?) -> String {
+        words + (usage.map { " \u{00B7} " + $0 } ?? "")
     }
 }

@@ -25,6 +25,17 @@ import Testing
         #expect(t.title == "Read(/proj2/A.swift)")
     }
 
+    @Test func theAgentsWordsBetweenTwoReadsSplitThem() {
+        let words = ChatBlock(id: "item:1", content: .message(markdown: "Now the other one.", streaming: false))
+        let out = shown([tool("a", "Read(/proj/A.swift)", "read"), words, tool("b", "Read(/proj/B.swift)", "read")])
+        #expect(out.map(\.id) == ["a", "item:1", "b"])
+        #expect(!out.contains { if case .group = $0.content { return true } else { return false } })
+        // Words between runs: two groups, the words between them shown.
+        let runs = shown([tool("a", "Read(/proj/A.swift)", "read"), tool("b", "Read(/proj/B.swift)", "read"), words,
+                          tool("c", "Read(/proj/C.swift)", "read"), tool("d", "Read(/proj/D.swift)", "read")])
+        #expect(runs.map(\.id) == ["group:a", "item:1", "group:c"])
+    }
+
     @Test func finishedLookUpsInARowAreOneGroupNamingTheFiles() {
         let out = shown([tool("a", "Read(/proj/A.swift)", "read"), tool("b", "Read(/proj/B.swift)", "read"),
                          tool("c", "Grep(foo)", "search"), tool("d", "Edit(/proj/C.swift)", "edit")])

@@ -67,6 +67,8 @@ public enum ChatPresentation {
 
         for block in blocks {
             switch block.content {
+            // Only finished look-ups gather: anything else between them, the agent's words above all (plan 048's
+            // addendum, plan 050 R15), shows and splits the run.
             case .tool(let tool):
                 var shownTool = relative(tool, folder: folder, home: home)
                 // A subagent's rows follow the same rules, and the files it changed are its turn's (plan 050 R13).
@@ -154,18 +156,39 @@ public enum ChatPresentation {
         return ChatChange(toolID: change.toolID, path: path, added: change.added, removed: change.removed, created: change.created)
     }
 
-    /// `text` with the folder's absolute paths made relative to it, and the home folder's written as ~.
+    /// `text` with the folder's absolute paths made relative to it, and the home folder's written as ~. Only a path
+    /// that starts with the folder (plan 050 R32): `/backup/src/a.swift` in a tab at `/src` stays whole.
     static func shorten(_ text: String, folder: String?, home: String?) -> String {
         var out = text
         if let folder, folder.count > 1 {
-            let prefix = folder.hasSuffix("/") ? folder : folder + "/"
-            out = out.replacingOccurrences(of: prefix, with: "")
+            out = replacingLeading(folder.hasSuffix("/") ? folder : folder + "/", with: "", in: out)
         }
         if let home, home.count > 1 {
-            let prefix = home.hasSuffix("/") ? home : home + "/"
-            out = out.replacingOccurrences(of: prefix, with: "~/")
+            out = replacingLeading(home.hasSuffix("/") ? home : home + "/", with: "~/", in: out)
         }
         return out
+    }
+
+    /// `text` with `prefix` replaced where a path starts with it: at the start, or after a character no path name holds
+    /// unquoted (a space, a bracket, a quote, `=`, `,`, `:`, `;`, `|`, `<`, `>`). After a letter, a digit, `/`, `.`, `~` or
+    /// any other name character, it is the inside of another path and stays.
+    static func replacingLeading(_ prefix: String, with replacement: String, in text: String) -> String {
+        guard !prefix.isEmpty, text.contains(prefix) else { return text }
+        var out = ""
+        var cursor = text.startIndex
+        while let found = text.range(of: prefix, range: cursor..<text.endIndex) {
+            out += text[cursor..<found.lowerBound]
+            let starts = found.lowerBound == text.startIndex || pathStarts(after: text[text.index(before: found.lowerBound)])
+            out += starts ? replacement : prefix
+            cursor = found.upperBound
+        }
+        out += text[cursor...]
+        return out
+    }
+
+    /// The characters a path may start after.
+    static func pathStarts(after character: Character) -> Bool {
+        character.isWhitespace || "([{<>\"'`=,:;|".contains(character)
     }
 
     /// The file a look-up row names: the last path part of what is in its parentheses ("Read(Sources/A.swift)" gives

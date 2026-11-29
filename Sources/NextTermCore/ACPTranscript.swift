@@ -55,44 +55,42 @@ public enum ACPTranscript {
         for index in start..<session.items.count {
             let item = session.items[index]
             if case .prompt = item, index > 0 { lines.append(Line("")) }
-            lines += draw(item, in: session, width: width)
+            lines += draw(item, in: session, width: width, last: index == session.items.count - 1)
         }
         return lines
     }
 
-    static func draw(_ item: ACPSession.Item, in session: ACPSession, width: Int) -> [Line] {
+    /// An item's lines, worded by the chat's plain text's line functions (`ChatTranscript`, plan 050 R31), so the two
+    /// say the same; here cut or wrapped to `width`. `last`: the session's last item, a thought still streaming.
+    static func draw(_ item: ACPSession.Item, in session: ACPSession, width: Int, last: Bool = false) -> [Line] {
         switch item {
         case .prompt(let text):
-            return wrap(text, width: width, first: "\u{203A} ", rest: "  ").map { Line($0, .bold) }
+            return wrap(text, width: width, first: ChatTranscript.promptLead, rest: ChatTranscript.restLead).map { Line($0, .bold) }
         case .message(let text):
             return wrap(text, width: width, first: "", rest: "").map { Line($0) }
         case .thought(let text):
+            // Its head, then its first line: the rest is the chat's to unfold.
             let first = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-            return [Line(fit("\u{2234} " + ACPSession.oneLine(first, limit: 400), width), .dim)]
+            let title = ChatTranscript.thoughtTitle(thinking: last && session.working, seconds: nil)
+            let shown = ChatTranscript.thoughtLines(title: title, text: ACPSession.oneLine(first, limit: 400)).prefix(2)
+            return shown.map { Line(fit($0, width), .dim) }
         case .tool(let id):
             var seen: Set<String> = []
             return toolTree(id, in: session, width: width, depth: 0, seen: &seen)
         case .plan:
             return session.plan.map { entry in
-                let mark: String
-                switch entry.status {
-                case .pending: mark = "\u{2610}"
-                case .inProgress: mark = "\u{25D0}"
-                case .completed: mark = "\u{2611}"
-                }
-                return Line(fit("  " + mark + " " + entry.content, width), entry.status == .completed ? .dim : .plain)
+                Line(fit(ChatTranscript.planLine(entry), width), entry.status == .completed ? .dim : .plain)
             }
         case .permission(let action, let answer):
-            if let answer { return [Line(fit("  \u{21B3} " + action + ": " + answer, width), .dim)] }
+            if let answer { return [Line(fit(ChatTranscript.answeredLine(action: action, answer: answer), width), .dim)] }
             return menu(session.pending, width: width)
         case .turnEnded(let reason):
             let style: Line.Style = reason == .endTurn ? .dim : (reason == .cancelled ? .yellow : .red)
-            let usage = session.usage.map { " \u{00B7} " + $0 } ?? ""
-            return [Line(fit(reason.words + usage, width), style)]
+            return [Line(fit(ChatTranscript.turnLine(words: reason.words, usage: session.usage), width), style)]
         case .note(let text):
-            return wrap(text, width: width, first: "! ", rest: "  ").map { Line($0, .yellow) }
+            return wrap(text, width: width, first: ChatTranscript.noteLead, rest: ChatTranscript.restLead).map { Line($0, .yellow) }
         case .quiet(let quiet):
-            return wrap(quiet.text, width: width, first: "\u{00B7} ", rest: "  ").map { Line($0, .dim) }
+            return wrap(quiet.text, width: width, first: ChatTranscript.quietLead, rest: ChatTranscript.restLead).map { Line($0, .dim) }
         }
     }
 
@@ -108,23 +106,25 @@ public enum ACPTranscript {
     }
 
     static func tool(_ call: ACPSession.ToolCall, width: Int) -> [Line] {
-        let (mark, style, word): (String, Line.Style, String)
+        let style: Line.Style
         switch call.status {
-        case .pending: (mark, style, word) = ("\u{25CB}", .dim, "waiting")
-        case .inProgress: (mark, style, word) = ("\u{25D0}", .cyan, "running")
-        case .completed: (mark, style, word) = ("\u{2713}", .green, "done")
-        case .failed: (mark, style, word) = ("\u{2717}", .red, "failed")
-        case .rejected: (mark, style, word) = ("\u{2298}", .dim, "rejected")
-        case .stopped: (mark, style, word) = ("\u{25A0}", .yellow, "stopped")
+        case .pending: style = .dim
+        case .inProgress: style = .cyan
+        case .completed: style = .green
+        case .failed: style = .red
+        case .rejected: style = .dim
+        case .stopped: style = .yellow
         }
         let title = call.title.isEmpty ? call.kind : call.title
-        var lines = [Line(fit(mark + " " + title + " \u{00B7} " + word, width), style)]
+        var lines = [Line(fit(ChatTranscript.toolLine(call.status, title: title), width), style)]
         for change in call.changes {
-            let verb = change.created ? "Created" : "Edited"
-            lines.append(Line(fit("    " + verb + " " + change.path + " (+\(change.added) \u{2212}\(change.removed))", width), .dim))
+            let row = ChatTranscript.changeLine(created: change.created, path: change.path, added: change.added, removed: change.removed)
+            lines.append(Line(fit(row, width), .dim))
         }
-        if call.status == .failed, let first = call.output.split(whereSeparator: \.isNewline).first {
-            lines.append(Line(fit("    " + ACPSession.oneLine(String(first), limit: ACPSession.wholeLimit), width), .red))
+        // A failure's first output line: the chat's plain text has the whole output.
+        if call.status == .failed, let first = ChatTool.cleaned(call.output).split(whereSeparator: \.isNewline).first {
+            let line = ChatTranscript.detailLead + ACPSession.oneLine(String(first), limit: ACPSession.wholeLimit)
+            lines.append(Line(fit(line, width), .red))
         }
         return lines
     }
