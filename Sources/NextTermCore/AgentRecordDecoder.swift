@@ -334,6 +334,8 @@ public enum AgentRecordDecoder {
         case let type?:
             return [.unknown(type)]
         default:
+            // A token count written without its wrapper's type, as the budget and the usage line have always read it.
+            if payload["type"] as? String == "token_count" { return codexEvent(payload) }
             return record["role"] != nil ? codexItem(record) : []
         }
     }

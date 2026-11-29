@@ -3,7 +3,8 @@ import Darwin
 import NextTermCore
 
 /// How full each local Claude Code and Codex tab's context is (`AgentUsage`), read every few seconds from the transcript
-/// its own screen writes, and only when that file changed. The tab shows it as a small gauge after its title and in
+/// its own screen writes: its tail when first found, then only what was appended (an `AgentFileTail` folding the
+/// records into the usage line). The tab shows it as a small gauge after its title and in
 /// its tooltip; `list_tabs` gives it as `context`. Started by the first tab that asks; stopped when no agent tab is left.
 @MainActor
 final class AgentUsageWatch {
@@ -15,8 +16,8 @@ final class AgentUsageWatch {
 
     /// By tab id.
     private(set) var usage: [UUID: AgentUsage] = [:]
-    /// The transcript last read for a tab, and its size then.
-    private var read: [UUID: (path: String, size: Int)] = [:]
+    /// The transcript last read for a tab, and where its reading is.
+    private var read: [UUID: (path: String, tail: AgentFileTail)] = [:]
     /// A Claude session's transcript path, once found (a look through the project folders).
     private var claudePaths: [String: String] = [:]
     private var timer: Timer?
@@ -42,16 +43,14 @@ final class AgentUsageWatch {
         let agent: AgentKind
         let pid: Int32
         let resumed: String?
-        let known: (path: String, size: Int)?
+        let known: (path: String, tail: AgentFileTail)?
         let home: String
     }
 
     private struct Found: Sendable {
         let tab: UUID
         let path: String?
-        let size: Int
-        /// nil: unchanged since the last read, keep what shows.
-        let usage: AgentUsage??
+        let tail: AgentFileTail?
         let claudeID: String?
     }
 
@@ -96,8 +95,10 @@ final class AgentUsageWatch {
                 read[item.tab] = nil
                 continue
             }
-            read[item.tab] = (path, item.size)
-            if let new = item.usage, usage[item.tab] != new { usage[item.tab] = new; changed = true }
+            guard let tail = item.tail else { continue }
+            read[item.tab] = (path, tail)
+            let new = tail.projection(AgentUsage.Fold.self)?.usage
+            if usage[item.tab] != new { usage[item.tab] = new; changed = true }
         }
         if claudePaths.count > 200 { claudePaths.removeAll() }
         if changed { AppDelegate.shared?.controllers.forEach { $0.refresh() } }
@@ -107,13 +108,12 @@ final class AgentUsageWatch {
         let found = transcriptPath(kind: probe.kind, agent: probe.agent, pid: probe.pid, resumed: probe.resumed, home: probe.home,
                                    claudePaths: claudePaths)
         let claudeID = found.claudeID
-        guard let path = found.path else { return Found(tab: probe.tab, path: nil, size: 0, usage: nil, claudeID: claudeID) }
-        let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
-        if let known = probe.known, known.path == path, known.size == size {
-            return Found(tab: probe.tab, path: path, size: size, usage: nil, claudeID: claudeID)
-        }
-        guard let tail = AgentTranscript.readTail(path) else { return Found(tab: probe.tab, path: path, size: size, usage: .some(nil), claudeID: claudeID) }
-        return Found(tab: probe.tab, path: path, size: tail.size, usage: .some(AgentUsage.read(tail: tail.tail, kind: probe.kind)), claudeID: claudeID)
+        guard let path = found.path else { return Found(tab: probe.tab, path: nil, tail: nil, claudeID: claudeID) }
+        // The same file: only what it gained. A new one: its tail first.
+        var tail = probe.known.flatMap { $0.path == path ? $0.tail : nil }
+            ?? AgentFileTail(format: probe.kind, start: .last(AgentTranscript.tailBytes), projections: [AgentUsage.Fold(format: probe.kind)])
+        tail.read(path: path)
+        return Found(tab: probe.tab, path: path, tail: tail, claudeID: claudeID)
     }
 
     /// The transcript a running agent writes: Claude Code's from its session id (its own record of the process, else the

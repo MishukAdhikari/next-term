@@ -291,7 +291,6 @@ final class LiveChatView: NSView {
     private func refreshUsage() {
         let usage = Self.showsTokenUsage ? self.usage : nil
         let budget = TokenBudgets.budgets[tab.id].map { (spent: TokenBudgets.spent(tab), tokens: $0) }
-        if budget != nil { TokenBudgets.refresh(tab) { [weak self] in self?.refreshUsage() } }
         guard usage != shownUsage || budget?.spent != shownBudget?.spent || budget?.tokens != shownBudget?.tokens
               || usageLine.isHidden != (usage == nil && budget == nil) else { return }
         shownUsage = usage

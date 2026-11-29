@@ -116,63 +116,63 @@ public struct AgentUsage: Equatable, Sendable {
 
     /// The usage the tail's last record of it gives, or nil when there is none. A partial first or last line is skipped.
     public static func read(tail: Data, kind: AgentTranscript.Kind) -> AgentUsage? {
-        guard let text = String(data: tail, encoding: .utf8) ?? String(data: tail, encoding: .isoLatin1) else { return nil }
-        for line in text.split(separator: "\n", omittingEmptySubsequences: true).reversed() {
-            // Cheap check before parsing: only the lines that can carry it.
-            switch kind {
-            case .claude: guard line.contains("\"usage\"") else { continue }
-            case .codex: guard line.contains("\"token_count\"") else { continue }
-            // Command Code's usage is not read for the line.
-            case .commandCode: return nil
+        // Command Code's usage is not read for the line.
+        guard let markers = Fold(format: kind).markers, !markers.isEmpty else { return nil }
+        var lines: [Data] = []
+        var start = tail.startIndex
+        while start < tail.endIndex {
+            let end = tail[start...].firstIndex(of: 0x0A) ?? tail.endIndex
+            if end > start { lines.append(tail.subdata(in: start..<end)) }
+            start = end < tail.endIndex ? tail.index(after: end) : end
+        }
+        for line in lines.reversed() where markers.contains(where: { line.range(of: $0) != nil }) {
+            for record in AgentRecordDecoder.records(line: line, format: kind).reversed() {
+                if let usage = AgentUsage(record, format: kind) { return usage }
             }
-            guard let data = line.data(using: .utf8),
-                  let record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
-            let usage = kind == .claude ? claude(record) : codex(record)
-            if let usage { return usage }
         }
         return nil
     }
 
-    static func claude(_ record: [String: Any]) -> AgentUsage? {
-        guard record["type"] as? String == "assistant", record["isSidechain"] as? Bool != true,
-              let message = record["message"] as? [String: Any], let usage = message["usage"] as? [String: Any] else { return nil }
-        let used = int(usage["input_tokens"]) + int(usage["cache_creation_input_tokens"]) + int(usage["cache_read_input_tokens"])
-        guard used > 0 else { return nil }
-        let model = message["model"] as? String
-        let breakdown = Breakdown(input: int(usage["input_tokens"]), cacheRead: int(usage["cache_read_input_tokens"]),
-                                  cacheWritten: int(usage["cache_creation_input_tokens"]), output: int(usage["output_tokens"]))
-        return AgentUsage(used: used, window: claudeWindow(model: model, used: used), model: model, breakdown: breakdown)
+    /// The usage one record gives: Claude Code's main conversation's request that held tokens, or Codex's last request
+    /// against its window; nil for any other record, and for Command Code's.
+    public init?(_ record: AgentRecord, format: AgentFormat) {
+        guard case .usage(let usage) = record.kind, let last = usage.last else { return nil }
+        let breakdown = Breakdown(input: last.input, cacheRead: last.cacheRead, cacheWritten: last.cacheWritten, output: last.output)
+        switch format {
+        case .claude:
+            guard !record.isSidechain else { return nil }
+            let used = last.input + last.cacheWritten + last.cacheRead
+            guard used > 0 else { return nil }
+            self.init(used: used, window: Self.claudeWindow(model: usage.model, used: used), model: usage.model, breakdown: breakdown)
+        case .codex:
+            // Codex counts cached input inside its input; its own total when it gives one.
+            let used = usage.lastTotal > 0 ? usage.lastTotal : last.input + last.cacheRead + last.output
+            guard used > 0, let window = usage.window, window > 0 else { return nil }
+            self.init(used: used, window: window, limits: usage.limits, breakdown: breakdown)
+        case .commandCode:
+            return nil
+        }
     }
 
-    static func codex(_ record: [String: Any]) -> AgentUsage? {
-        guard let payload = record["payload"] as? [String: Any], payload["type"] as? String == "token_count",
-              let info = payload["info"] as? [String: Any], let last = info["last_token_usage"] as? [String: Any] else { return nil }
-        let window = int(info["model_context_window"])
-        let total = int(last["total_tokens"])
-        let used = total > 0 ? total : int(last["input_tokens"]) + int(last["output_tokens"])
-        guard used > 0, window > 0 else { return nil }
-        var limits: [Limit] = []
-        if let rates = payload["rate_limits"] as? [String: Any] {
-            for key in ["primary", "secondary"] {
-                guard let limit = rates[key] as? [String: Any], let percent = double(limit["used_percent"]) else { continue }
-                let minutes = limit["window_minutes"].map(int)
-                let resets = double(limit["resets_at"]).map { Date(timeIntervalSince1970: $0) }
-                limits.append(Limit(minutes: minutes, usedPercent: percent, resetsAt: resets))
+    /// The usage line as a projection of the transcript's records: the last request that gives one.
+    public struct Fold: AgentRecordProjection {
+        public let format: AgentFormat
+        public private(set) var usage: AgentUsage?
+
+        public init(format: AgentFormat) { self.format = format }
+
+        public var markers: [Data]? {
+            switch format {
+            case .claude: return [Data("\"usage\"".utf8)]
+            case .codex: return [Data("\"token_count\"".utf8)]
+            case .commandCode: return []
             }
         }
-        // Codex counts cached input inside its input.
-        let cached = int(last["cached_input_tokens"])
-        let breakdown = Breakdown(input: max(0, int(last["input_tokens"]) - cached), cacheRead: cached, cacheWritten: 0,
-                                  output: int(last["output_tokens"]))
-        return AgentUsage(used: used, window: window, limits: limits, breakdown: breakdown)
-    }
 
-    private static func int(_ value: Any?) -> Int {
-        if let number = value as? NSNumber { return number.intValue }
-        return 0
-    }
+        public mutating func take(_ record: AgentRecord) {
+            if let found = AgentUsage(record, format: format) { usage = found }
+        }
 
-    private static func double(_ value: Any?) -> Double? {
-        (value as? NSNumber)?.doubleValue
+        public mutating func reset() { usage = nil }
     }
 }

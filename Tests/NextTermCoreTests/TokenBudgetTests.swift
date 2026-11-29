@@ -43,4 +43,14 @@ import Testing
         spend.feed(Data((later + "\n").utf8))
         #expect(spend.total == 5_800)
     }
+
+    @Test func recordsFoldIntoTheTotalAndAResetForgetsThem() {
+        var spend = TokenSpend(kind: .codex)
+        let usage = AgentRecord.Usage(total: .init(input: 3000, cacheRead: 6000, cacheWritten: 0, output: 300))
+        spend.take(AgentRecord(.usage(usage)))
+        spend.take(AgentRecord(.text("not tokens")))
+        #expect(spend.total == 3_300)
+        spend.reset()
+        #expect(spend.total == 0)
+    }
 }

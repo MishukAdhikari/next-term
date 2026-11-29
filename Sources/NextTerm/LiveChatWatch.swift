@@ -163,6 +163,8 @@ final class LiveChatFeed {
     private func take(_ added: [LiveChat.Item], reader: LiveChat.Reader, path: String, restarted: Bool) {
         reading = false
         guard path == self.path else { return }
+        // The budget counts what the agent appended, read when the chat reads it (TokenBudgets).
+        if let tab, restarted || reader.offset != self.reader?.offset { TokenBudgets.refresh(tab) }
         self.reader = reader
         if restarted {
             items = added
