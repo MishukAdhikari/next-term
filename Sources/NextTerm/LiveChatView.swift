@@ -49,6 +49,8 @@ final class LiveChatView: NSView {
     let budgetBar = BudgetBar()
     private var shownBudget: (spent: Int?, tokens: Int)?
     private var expanded: Set<String> = []
+    /// The feed's Load earlier count the transcript last showed.
+    private var shownEarlierLoads = 0
     private var timer: Timer?
     /// The window and app notifications that change whether the chat can be seen.
     private var visibilityObservers: [NSObjectProtocol] = []
@@ -245,13 +247,18 @@ final class LiveChatView: NSView {
     /// The transcript from the feed's items, then the state rows.
     func refresh() {
         let blocks: [ChatBlock]
+        var prepended = false
         switch source {
-        case .live(let feed): blocks = LiveChat.blocks(feed.items, expanded: expanded)
+        case .live(let feed):
+            blocks = LiveChat.blocks(feed.items, expanded: expanded, earlier: feed.earlierMarker)
+            // Load earlier put items first: the block the user reads stays where it is on screen.
+            prepended = feed.earlierLoads != shownEarlierLoads
+            shownEarlierLoads = feed.earlierLoads
         case .session(let feed): blocks = ChatTranscript.blocks(from: feed.session, expanded: expanded, thoughtTimes: [:])
         }
         // One pass for both kinds of chat (plan 048): short paths, look-ups grouped, each turn's changes on its line.
         let shown = ChatPresentation.shown(blocks, folder: tab.directory, home: NSHomeDirectory(), expanded: expanded)
-        transcript.show(shown, sizes: Self.sizes, offersTerminal: true)
+        transcript.show(shown, sizes: Self.sizes, offersTerminal: true, keepsPlace: prepended)
         let plan = ChatPresentation.planLine(shown)
         if planRow.stringValue != (plan ?? "") { planRow.stringValue = plan ?? "" }
         if planRow.isHidden != (plan == nil) { planRow.isHidden = plan == nil }
@@ -464,6 +471,8 @@ final class LiveChatView: NSView {
             break
         case .openInTerminal:
             showTerminal()
+        case .loadEarlier:
+            if case .live(let feed) = source { feed.loadEarlier() }
         }
     }
 

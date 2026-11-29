@@ -99,6 +99,9 @@ public struct AgentFileTail: Sendable {
     private var markers: [Data]?
     /// How many lines were decoded: each once, whatever number of projections read it.
     public private(set) var decodedLines = 0
+    /// Where the first line read starts: 0 from the file's first byte, else just past the line the start fell in (nil
+    /// until that line has ended). What comes before it was never read (plan 050 R10).
+    public private(set) var windowStart: Int?
 
     /// `offset`: where the first `feed` starts, for bytes handed in rather than read; `read` sets it from `start`.
     public init(format: AgentFormat, start: Start = .beginning, offset: Int = 0, projections: [any AgentRecordProjection]) {
@@ -106,6 +109,7 @@ public struct AgentFileTail: Sendable {
         self.start = start
         self.offset = offset
         self.skipFirst = offset > 0
+        self.windowStart = offset == 0 ? 0 : nil
         self.projections = projections
         self.markers = Self.markers(projections)
     }
@@ -184,6 +188,7 @@ public struct AgentFileTail: Sendable {
         for (start, line) in buffer.lines(data) {
             if skipFirst {
                 skipFirst = false
+                windowStart = lineStart + start + line.count + 1
                 continue
             }
             if let markers, !markers.contains(where: { line.range(of: $0) != nil }) { continue }
@@ -202,6 +207,7 @@ public struct AgentFileTail: Sendable {
         identity = nil
         offset = 0
         skipFirst = false
+        windowStart = 0
         buffer.clear()
         for index in projections.indices { projections[index].reset() }
     }
@@ -224,6 +230,7 @@ public struct AgentFileTail: Sendable {
             identity = found
             offset = start.offset(size: size)
             skipFirst = offset > 0
+            windowStart = offset == 0 ? 0 : nil
         }
         guard size > offset else { return Read(bytes: 0, reset: restarted) }
         guard (try? handle.seek(toOffset: UInt64(offset))) != nil,

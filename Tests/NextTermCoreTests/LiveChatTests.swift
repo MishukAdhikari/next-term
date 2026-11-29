@@ -36,7 +36,7 @@ import Testing
             .result(callID: "t1", output: "1 failing", isError: true),
             .text("The redirect loops."),
             .turnEnd(durationMs: 4200),
-            .unknown("brand-new-record"),
+            .hidden,
         ])
     }
 
@@ -222,10 +222,10 @@ import Testing
             .init(id: "7", kind: .text("Fixed.")),
             .init(id: "8", kind: .turnEnd(durationMs: 4_200)),
             .init(id: "9", kind: .tool(.init(id: "d", name: "Read", summary: "x"))),
-            .init(id: "10", kind: .unknown("new")),
+            .init(id: "10", kind: .hidden),
         ]
         let blocks = LiveChat.blocks(items, expanded: ["2"])
-        #expect(blocks.map(\.id) == ["1", "2", "3", "5", "5#change#0", "6", "6#plan", "7", "8", "9"])
+        #expect(blocks.map(\.id) == ["1", "2", "3", "5", "5#change#0", "6", "6#plan", "7", "8", "9", "hidden:10"])
         guard case .thought(let thought) = blocks[1].content, case .tool(let bash) = blocks[2].content,
               case .tool(let edit) = blocks[3].content, case .change(let change) = blocks[4].content,
               case .plan(let plan) = blocks[6].content, case .turnEnded(let words, _, _) = blocks[8].content,
@@ -460,5 +460,159 @@ import Testing
             return nil
         }
         #expect(closing == ["Done in 1 s \u{00B7} 3 files changed +4 \u{2212}1"])
+    }
+}
+
+/// What the live chat leaves out, and Load earlier (plan 050 R10, R11), on made-up Claude Code lines.
+@Suite struct LiveChatEarlierTests {
+    private func line(_ object: [String: Any]) -> String {
+        String(decoding: try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self) + "\n"
+    }
+
+    private func prompt(_ text: String) -> String { line(["type": "user", "message": ["role": "user", "content": text]]) }
+    private func answer(_ text: String) -> String {
+        line(["type": "assistant", "message": ["content": [["type": "text", "text": text]]]])
+    }
+
+    /// A file of these lines in a folder of the test's own, and where each line starts.
+    private func file(_ lines: [String]) -> (path: String, offsets: [Int], size: Int) {
+        let folder = NSTemporaryDirectory() + "nt-earlier-\(UUID().uuidString)"
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let path = folder + "/session.jsonl"
+        var offsets: [Int] = []
+        var size = 0
+        for line in lines {
+            offsets.append(size)
+            size += line.utf8.count
+        }
+        FileManager.default.createFile(atPath: path, contents: Data(lines.joined().utf8))
+        return (path, offsets, size)
+    }
+
+    /// The reader of a file from `start`, fed to its end.
+    private func reader(_ path: String, start: Int) -> LiveChat.Reader {
+        var reader = LiveChat.Reader(agent: .claude, start: start, masks: false)
+        let data = FileManager.default.contents(atPath: path) ?? Data()
+        _ = reader.feed(data.subdata(in: start..<data.count))
+        return reader
+    }
+
+    @Test func aChatStartingPastOneMegabyteOpensWithTheEarlierMarker() {
+        let padding = String(repeating: "x", count: 500)
+        let lines: [String] = (0..<3000).flatMap { [prompt("Prompt \($0)"), answer("Answer \($0) " + padding)] }
+        let made = file(lines)
+        #expect(made.size > LiveChat.startBytes)
+        let start = LiveChat.Reader.start(size: made.size)
+        var reader = LiveChat.Reader(agent: .claude, start: start, masks: false)
+        let data = FileManager.default.contents(atPath: made.path) ?? Data()
+        let items = reader.feed(data.subdata(in: start..<data.count))
+        // The window starts at the first whole line after the cut.
+        #expect(reader.windowStart == made.offsets.first { $0 > start })
+        let blocks = LiveChat.blocks(items, earlier: LiveChat.earlierMarker(start: reader.windowStart))
+        #expect(blocks.first?.id == LiveChat.earlierID)
+        guard case .marker(let marker)? = blocks.first?.content else { Issue.record("\(String(describing: blocks.first))"); return }
+        #expect(marker.text == "Earlier messages not shown \u{00B7} Load earlier")
+        #expect(LiveChat.earlierMarker(start: reader.windowStart, loading: true)?.text == "Loading earlier messages\u{2026}")
+    }
+
+    @Test func aChatUnderOneMegabyteHasNoMarker() {
+        let made = file([prompt("Fix it"), answer("Fixed.")])
+        let start = LiveChat.Reader.start(size: made.size)
+        #expect(start == 0)
+        let reader = reader(made.path, start: start)
+        #expect(reader.windowStart == 0)
+        #expect(LiveChat.earlierMarker(start: reader.windowStart) == nil)
+        #expect(!LiveChat.blocks([], earlier: LiveChat.earlierMarker(start: reader.windowStart)).contains { $0.id == LiveChat.earlierID })
+    }
+
+    @Test func loadEarlierJoinsAnOrphanedResultToItsCallAndStopsAtTheFirstByte() {
+        let lines = [
+            prompt("Run the tests"),
+            line(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "t1", "name": "Bash", "input": ["command": "npm test"]]]]]),
+            line(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "t1", "content": "3 passing"]]]]),
+            answer("All pass."),
+        ]
+        let made = file(lines)
+        // The start falls on the call's line, so the chat opens at its result.
+        let start = made.offsets[2] - 1
+        var late = LiveChat.Reader(agent: .claude, start: start, masks: false)
+        let data = FileManager.default.contents(atPath: made.path) ?? Data()
+        var items = late.feed(data.subdata(in: start..<data.count))
+        #expect(late.windowStart == made.offsets[2])
+        #expect(!LiveChat.blocks(items).contains { if case .tool = $0.content { return true } else { return false } })
+
+        // A first read that reaches back past the call but not to the file's start: the marker stays.
+        let bytes = made.offsets[2] - made.offsets[1] + 5
+        guard let first = LiveChat.earlier(path: made.path, before: made.offsets[2], agent: .claude, identity: nil, masks: false,
+                                           bytes: bytes) else { Issue.record("no earlier read"); return }
+        #expect(first.items.map(\.id) == ["\(made.offsets[1])#0"])
+        #expect(first.start == made.offsets[1])
+        items = first.items + items
+        let blocks = LiveChat.blocks(items, earlier: LiveChat.earlierMarker(start: first.start))
+        #expect(blocks.first?.id == LiveChat.earlierID)
+        let tools = blocks.compactMap { (block: ChatBlock) -> ChatTool? in if case .tool(let tool) = block.content { return tool } else { return nil } }
+        #expect(tools.map(\.output) == ["3 passing"] && tools.map(\.status) == [.completed])
+
+        // Again, to byte 0: the prompt comes in and the marker goes.
+        guard let second = LiveChat.earlier(path: made.path, before: first.start, agent: .claude, identity: nil, masks: false,
+                                            bytes: bytes) else { Issue.record("no second read"); return }
+        #expect(second.start == 0 && second.items.map(\.id) == ["0#0"])
+        items = second.items + items
+        #expect(LiveChat.earlierMarker(start: second.start) == nil)
+        #expect(LiveChat.blocks(items).first.map { if case .prompt("Run the tests") = $0.content { return true } else { return false } } == true)
+    }
+
+    @Test func loadEarlierWhileTheTailAppendsKeepsBothInOrder() {
+        let padding = String(repeating: "y", count: 300)
+        let lines: [String] = (0..<20).flatMap { [prompt("Prompt \($0)"), answer("Answer \($0) " + padding)] }
+        let made = file(lines)
+        let start = made.offsets[20] + 3
+        var reader = LiveChat.Reader(agent: .claude, start: start, masks: false)
+        let data = FileManager.default.contents(atPath: made.path) ?? Data()
+        var items = reader.feed(data.subdata(in: start..<data.count))
+        guard let before = reader.windowStart else { Issue.record("no window"); return }
+        // The agent appends while the earlier part is read; each set lands on its side.
+        let appended = prompt("One more") + answer("Done.")
+        if let handle = FileHandle(forWritingAtPath: made.path) {
+            handle.seekToEndOfFile()
+            handle.write(Data(appended.utf8))
+            try? handle.close()
+        }
+        let earlier = LiveChat.earlier(path: made.path, before: before, agent: .claude, identity: nil, masks: false)
+        items += reader.feed(Data(appended.utf8))
+        items = (earlier?.items ?? []) + items
+        let offsets = items.compactMap { Int($0.id.prefix { $0 != "#" }) }
+        #expect(earlier?.start == 0)
+        #expect(offsets == offsets.sorted() && Set(offsets).count == offsets.count)
+        #expect(offsets.count == lines.count + 2)
+    }
+
+    @Test func aReplacedFileGivesNoEarlierPart() {
+        let made = file([prompt("Fix it"), answer("Fixed.")])
+        let wrong = AgentFileTail.Identity(device: -1, inode: 0)
+        #expect(LiveChat.earlier(path: made.path, before: made.offsets[1], agent: .claude, identity: wrong) == nil)
+    }
+
+    @Test func threeUnknownRecordsInOneTurnAreOneMarkerAndKeepNothing() {
+        let text = [
+            prompt("Fix it"),
+            line(["type": "brand-new-record", "secret": "payload-one"]),
+            answer("Looking."),
+            line(["type": "another-new-record", "secret": "payload-two"]),
+            line(["type": "third-new-record", "secret": "payload-three"]),
+            line(["type": "system", "subtype": "turn_duration", "durationMs": 1000]),
+            prompt("And this"),
+            line(["type": "brand-new-record", "secret": "payload-four"]),
+        ].joined()
+        var reader = LiveChat.Reader(agent: .claude, masks: false)
+        let items = reader.feed(Data(text.utf8))
+        #expect(items.filter { $0.kind == .hidden }.count == 4)
+        // Only that there was one: no type, no payload.
+        let kept = AgentRecordGoldenTests.strings(items).joined(separator: "\n")
+        #expect(!kept.contains("payload") && !kept.contains("new-record"))
+        let markers = LiveChat.blocks(items).compactMap { (block: ChatBlock) -> String? in
+            if case .marker(let marker) = block.content { return marker.text } else { return nil }
+        }
+        #expect(markers == ["3 items not shown \u{00B7} Open in terminal", "1 item not shown \u{00B7} Open in terminal"])
     }
 }

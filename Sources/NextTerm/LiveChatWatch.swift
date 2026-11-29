@@ -19,6 +19,15 @@ final class LiveChatFeed {
     private(set) var items: [LiveChat.Item] = []
     /// Called on the main thread with the items just read, or with `reset` when the items started again (a new file).
     var onChange: ((_ added: [LiveChat.Item], _ reset: Bool) -> Void)?
+    /// Where `items` start in the file once Load earlier read the part before the tail's (plan 050 R10); nil while they
+    /// start where the tail does.
+    private var earlierStart: Int?
+    /// Load earlier is reading.
+    private(set) var loadingEarlier = false
+    /// How many times Load earlier put items before the others: the view keeps its reading place when this changes.
+    private(set) var earlierLoads = 0
+    /// Counts the times the items started again, so a Load earlier that read the file before that is dropped.
+    private var generation = 0
 
     private weak var tab: TerminalTab?
     /// The file's tail: the chat's items, the usage line and, while a budget is set, its total.
@@ -110,6 +119,7 @@ final class LiveChatFeed {
             path = found
             tail = nil
             budgetCatchUp = nil
+            startAgain()
             let had = !items.isEmpty
             items = []
             if had { onChange?([], true) }
@@ -130,6 +140,46 @@ final class LiveChatFeed {
         source.setCancelHandler { close(descriptor) }
         source.resume()
         self.source = source
+    }
+
+    /// Where the items start in the file: 0 when nothing before them is unread, nil until the tail's first line ended.
+    var itemsStart: Int? { earlierStart ?? tail?.windowStart }
+
+    /// The marker the chat opens with while it starts after the file's beginning.
+    var earlierMarker: ChatMarker? { LiveChat.earlierMarker(start: itemsStart, loading: loadingEarlier) }
+
+    /// Reads the part of the file before the items (LiveChat.startBytes of it, off the main thread) and puts its items
+    /// first; a call before the old start now finds its answer after it. Nothing when the items start at the file's
+    /// beginning or a read is under way.
+    func loadEarlier() {
+        guard let path, let tail, !loadingEarlier, let before = itemsStart, before > 0 else { return }
+        loadingEarlier = true
+        onChange?([], false)
+        let agent = self.agent, identity = tail.identity, generation = self.generation
+        Self.queue.async { [weak self] in
+            let earlier = LiveChat.earlier(path: path, before: before, agent: agent, identity: identity)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.takeEarlier(earlier, generation: generation, path: path) }
+            }
+        }
+    }
+
+    private func takeEarlier(_ earlier: LiveChat.Earlier?, generation: Int, path: String) {
+        guard generation == self.generation, path == self.path else { return }
+        loadingEarlier = false
+        if let earlier {
+            items = earlier.items + items
+            earlierStart = earlier.start
+            earlierLoads += 1
+        }
+        onChange?(earlier?.items ?? [], false)
+    }
+
+    /// The items start again (another file, or this one rewritten): an earlier read under way is dropped.
+    private func startAgain() {
+        generation += 1
+        earlierStart = nil
+        loadingEarlier = false
     }
 
     /// The tokens the budget counted so far, once it rides on this feed's tail.
@@ -205,6 +255,7 @@ final class LiveChatFeed {
         // The budget counts what the agent appended: on this tail once it caught up, else read by itself (TokenBudgets).
         if let tab, budget || moved && spent == nil { TokenBudgets.refresh(tab) }
         if reset {
+            startAgain()
             items = added
             onChange?(added, true)
         } else if !added.isEmpty {

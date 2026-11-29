@@ -13,10 +13,13 @@ extension LiveChat {
     /// its command exited with a code that is not 0), rejected when the user said no (a quiet "Rejected" row follows it,
     /// and it changed nothing), or stopped: by a stop while it ran, or by a new prompt that came before its answer. A
     /// stopped call's late answer updates its output only. A call with no answer is running until a later turn end says
-    /// the turn is over. A stopped turn ends in one quiet "Stopped" line, not "Done". `expanded`: the ids of the rows
-    /// and reasoning the user opened.
-    public static func blocks(_ items: [Item], expanded: Set<String> = []) -> [ChatBlock] {
+    /// the turn is over. A stopped turn ends in one quiet "Stopped" line, not "Done". Records the chat can't place are
+    /// one "N items not shown" marker per turn, where the turn's first was (plan 050 R11). `expanded`: the ids of the
+    /// rows and reasoning the user opened. `earlier`: the chat starts after the file's beginning, and the first block
+    /// says so (R10).
+    public static func blocks(_ items: [Item], expanded: Set<String> = [], earlier: ChatMarker? = nil) -> [ChatBlock] {
         let outcome = Outcomes(items)
+        let hidden = hiddenCounts(items)
         var results: [String: (output: String, isError: Bool)] = [:]
         var answered: [String: Diff] = [:]
         var lastTurnEnd = -1
@@ -29,6 +32,7 @@ extension LiveChat {
             }
         }
         var blocks: [ChatBlock] = []
+        if let earlier { blocks.append(ChatBlock(id: Self.earlierID, content: .marker(earlier))) }
         var waiting: [(id: String, text: String, shown: Bool)] = []
         for (index, item) in items.enumerated() {
             switch item.kind {
@@ -101,8 +105,10 @@ extension LiveChat {
                 }
             case .unqueuedAll:
                 waiting.removeAll()
-            case .unknown:
-                break
+            case .hidden:
+                if let count = hidden[index] {
+                    blocks.append(ChatBlock(id: "hidden:" + item.id, content: .marker(ChatMarker(.hidden(count)))))
+                }
             }
         }
         // Messages still waiting in the agent's queue, at the foot: the user's words, then one line saying they wait.
@@ -114,6 +120,37 @@ extension LiveChat {
             blocks.append(ChatBlock(id: "queued:note:" + (waiting.last?.id ?? ""), content: .note(text: words, tone: .info)))
         }
         return blocks
+    }
+
+    /// The earlier-messages marker's block id.
+    public static let earlierID = "marker:earlier"
+
+    /// The marker a chat whose items start at `start` in its file opens with: none from the file's first byte, or
+    /// before the first line has ended (nil).
+    public static func earlierMarker(start: Int?, loading: Bool = false) -> ChatMarker? {
+        guard let start, start > 0 else { return nil }
+        return ChatMarker(.earlier(loading: loading))
+    }
+
+    /// The records each turn can't place, counted at the index of the turn's first: a prompt or a turn's end starts
+    /// the count again.
+    static func hiddenCounts(_ items: [Item]) -> [Int: Int] {
+        var counts: [Int: Int] = [:]
+        var first: Int?
+        for (index, item) in items.enumerated() {
+            switch item.kind {
+            case .hidden:
+                if let at = first { counts[at, default: 0] += 1 } else {
+                    first = index
+                    counts[index] = 1
+                }
+            case .user, .turnEnd:
+                first = nil
+            default:
+                break
+            }
+        }
+        return counts
     }
 
     /// How the calls of a chat ended, read in order once: which the user rejected, which a stop or a new prompt ended

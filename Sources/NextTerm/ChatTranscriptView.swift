@@ -125,10 +125,12 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
     // MARK: updating
 
     /// Shows `new`: only the blocks whose value changed are drawn again. `sizes` or `offersTerminal` changing draws
-    /// everything again (View › Bigger and Smaller).
-    func show(_ new: [ChatBlock], sizes: ChatTextSizes, offersTerminal: Bool) {
+    /// everything again (View › Bigger and Smaller). `keepsPlace`: blocks came in above the one at the top of the view
+    /// (Load earlier), and that block stays where it is on screen rather than the view following the end.
+    func show(_ new: [ChatBlock], sizes: ChatTextSizes, offersTerminal: Bool, keepsPlace: Bool = false) {
         // Follows the end only while the user is at it and not scrolling: never pulled back mid-gesture.
         let pinned = isAtBottom && !userScrolling
+        let anchor = keepsPlace ? topBlock() : nil
         let restyled = sizes != renderer.sizes || offersTerminal != renderer.offersTerminal
         if restyled {
             renderer = ChatBlockRenderer(sizes: sizes, showAll: showAll, offersTerminal: offersTerminal)
@@ -139,7 +141,42 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         let change = ChatTranscript.diff(old: blocks, new: new)
         guard !change.isEmpty else { return }
         apply(change, new: new)
-        if pinned { scrollToEnd() } else { jump.isHidden = false }
+        if let anchor, let top = top(of: anchor.id) {
+            let clip = scrollView.contentView
+            clip.scroll(to: NSPoint(x: 0, y: top - anchor.offset))
+            scrollView.reflectScrolledClipView(clip)
+            jump.isHidden = isAtBottom
+        } else if pinned {
+            scrollToEnd()
+        } else {
+            jump.isHidden = false
+        }
+    }
+
+    /// The block at the top of the visible part (past the earlier-messages marker, which stays first whatever comes in
+    /// after it), and how far its first line is below the view's top.
+    func topBlock() -> (id: String, offset: CGFloat)? {
+        guard let layout = textView.layoutManager, let container = textView.textContainer, let storage = textView.textStorage,
+              storage.length > 0 else { return nil }
+        let clip = scrollView.contentView.bounds
+        let y = max(0, clip.minY + scrollView.contentInsets.top - textView.textContainerOrigin.y)
+        let glyph = layout.glyphIndex(for: NSPoint(x: 0, y: y), in: container)
+        let atTop = block(at: layout.characterIndexForGlyph(at: glyph))?.id
+        guard var index = blocks.firstIndex(where: { $0.id == atTop }) else { return nil }
+        if case .marker(let marker) = blocks[index].content, case .earlier = marker.kind, index + 1 < blocks.count { index += 1 }
+        let id = blocks[index].id
+        guard let top = top(of: id) else { return nil }
+        return (id, top - clip.minY)
+    }
+
+    /// Where block `id`'s first line starts, in the text view.
+    func top(of id: String) -> CGFloat? {
+        guard let range = range(of: id), range.length > 0, let layout = textView.layoutManager else { return nil }
+        let glyph = layout.glyphIndexForCharacter(at: range.location)
+        let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        // The view's height follows the text laid out so far: up to here at least, so the scroll can reach it.
+        textView.sizeToFit()
+        return line.minY + textView.textContainerOrigin.y
     }
 
     /// Draws everything again: the appearance changed (the symbols are drawn in its colours).
@@ -233,6 +270,12 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         case .thought, .group: onLink?(.toggle(id))
         case .quiet(let quiet) where quiet.folds: onLink?(.toggle(id))
         case .change: onLink?(.diff(id))
+        case .marker(let marker):
+            switch marker.kind {
+            case .earlier(loading: false): onLink?(.loadEarlier)
+            case .hidden where renderer.offersTerminal: onLink?(.openInTerminal)
+            default: NSSound.beep()
+            }
         default: NSSound.beep()
         }
     }

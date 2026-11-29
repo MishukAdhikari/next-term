@@ -44,7 +44,7 @@ import Testing
         case .queued(_, let shown): return "queued shown=\(shown)"
         case .unqueued(let text): return "unqueued \(text ?? "oldest")"
         case .unqueuedAll: return "unqueued all"
-        case .unknown(let type): return "unknown " + type
+        case .hidden: return "hidden"
         }
     }
 
@@ -113,7 +113,7 @@ import Testing
             "user: [Image]",
             "text: The screenshot shows a 404 page.",
             "turn end 5000",
-            "unknown brand-new-record",
+            "hidden",
         ])
         // Ids are where each line starts, the same on every read.
         #expect(items.first?.id == "277#0")
@@ -295,7 +295,7 @@ import Testing
             "tool call_4 shell(bash -lc npm test)",
             "interrupted",
             "compacted",
-            "unknown brand_new_type",
+            "hidden",
         ])
     }
 
@@ -367,7 +367,7 @@ import Testing
             "tool cc_t2 run_command(npm test)",
             "result cc_t2: Exit code 1",
             "text: Two tests still fail.",
-            "unknown checkpoint-marker",
+            "hidden",
         ])
         // One record's blocks share its line, told apart by their index.
         #expect(items.dropFirst().prefix(3).map(\.id) == ["285#0", "285#1", "285#2"])

@@ -1,11 +1,12 @@
+import Darwin
 import Foundation
 
 /// A live chat of an agent's terminal session (plan 041): the items the agent writes to its own transcript as it runs,
 /// read again from where the last read ended. Claude Code's transcript, Codex's rollout and Command Code's session file
 /// are each decoded by AgentRecordDecoder, and the chat is a projection of their records (plan 050 KTD5): a record of a
-/// type not known becomes `unknown`, the agent's own bookkeeping is left out, and a line not yet whole waits for the
-/// rest. Every text shown is passed through `MCPRedaction` first, so a key pasted into a session is masked in the chat
-/// as it is in read_file.
+/// type not known is `hidden` (counted, its content not kept), the agent's own bookkeeping is left out, and a line not
+/// yet whole waits for the rest. Every text shown is passed through `MCPRedaction` first, so a key pasted into a
+/// session is masked in the chat as it is in read_file.
 public enum LiveChat {
     /// The agents whose sessions are read for a live chat. Others have none, and their tabs offer no chat view.
     public typealias Agent = AgentFormat
@@ -104,8 +105,9 @@ public enum LiveChat {
         case unqueued(String?)
         /// Every queued message left it at once (the user took them all back to edit).
         case unqueuedAll
-        /// A record of a type not known here, by its type.
-        case unknown(String)
+        /// A record the chat can't place (a type not known here): only that there was one is kept, never what it held,
+        /// so a turn can say how many it doesn't show (plan 050 R11).
+        case hidden
     }
 
     /// One item of the chat. Its id is where its line starts in the file and which block of the line it is, the same
@@ -131,6 +133,8 @@ public enum LiveChat {
 
         /// Where in the file the next bytes start.
         public var offset: Int { tail.offset }
+        /// Where the first line read starts: 0 when nothing before it was left unread (AgentFileTail.windowStart).
+        public var windowStart: Int? { tail.windowStart }
 
         /// `start`: the byte the reading starts at (0, or `startBytes` before a long file's end).
         public init(agent: Agent, start: Int = 0, masks: Bool = true) {
@@ -176,6 +180,43 @@ public enum LiveChat {
         public mutating func drain() -> [Item] {
             defer { added = [] }
             return added
+        }
+    }
+
+    /// The items of the part of a file before where a chat's reading started (Load earlier, plan 050 R10), and where
+    /// they start now: 0 once the file's first byte is reached.
+    public struct Earlier: Equatable, Sendable {
+        public var items: [Item]
+        public var start: Int
+    }
+
+    /// The items in `data`, the bytes from `start` up to where the reading started (a line's start): the line `start`
+    /// falls in is left out unless `start` is 0, as the tail's first is.
+    public static func earlier(_ data: Data, from start: Int, agent: Agent, masks: Bool = true) -> Earlier {
+        var tail = AgentFileTail(format: agent, offset: start, projections: [Projection(format: agent, masks: masks)])
+        tail.feed(data)
+        let items = tail.update(Projection.self) { $0.drain() } ?? []
+        return Earlier(items: items, start: tail.windowStart ?? (start + data.count))
+    }
+
+    /// Reads `bytes` (`startBytes` by default) of the file at `path` before `before`, where a chat's reading started,
+    /// and gives their items; a line longer than that is read whole. Nil when the file can't be read or is no longer
+    /// the file `identity` names (it was replaced: the chat starts again anyway). Off the main thread.
+    public static func earlier(path: String, before: Int, agent: Agent, identity: AgentFileTail.Identity?, masks: Bool = true,
+                               bytes: Int = startBytes) -> Earlier? {
+        guard before > 0, bytes > 0, let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0, Int(info.st_size) >= before else { return nil }
+        if let identity, identity != AgentFileTail.Identity(device: Int(info.st_dev), inode: UInt64(info.st_ino)) { return nil }
+        var size = bytes
+        while true {
+            let from = max(0, before - size)
+            guard (try? handle.seek(toOffset: UInt64(from))) != nil, let data = try? handle.read(upToCount: before - from),
+                  data.count == before - from else { return nil }
+            // The line `from` falls in is skipped: it must end before `before`, or nothing would be read.
+            if from == 0 || data.dropLast().contains(0x0A) { return earlier(data, from: from, agent: agent, masks: masks) }
+            size *= 2
         }
     }
 
@@ -232,7 +273,7 @@ public enum LiveChat {
         case .queue(.enqueued(let text, let shown)): return .queued(text, shown: shown)
         case .queue(.dequeued(let text)): return .unqueued(text)
         case .queue(.cleared): return .unqueuedAll
-        case .unknown(let type?) where !type.hasPrefix("system:"): return .unknown(type)
+        case .unknown(let type?) where !type.hasPrefix("system:"): return .hidden
         case .unknown, .usage: return nil
         }
     }
@@ -330,7 +371,7 @@ public enum LiveChat {
         case .quiet(let quiet): return .quiet(ChatQuiet(quiet.kind, m(quiet.text)))
         case .queued(let text, let shown): return .queued(m(text), shown: shown)
         case .unqueued(let text): return .unqueued(text.map(m))
-        case .compacted, .turnEnd, .unknown, .unqueuedAll, .ended, .interrupted: return kind
+        case .compacted, .turnEnd, .hidden, .unqueuedAll, .ended, .interrupted: return kind
         }
     }
 }

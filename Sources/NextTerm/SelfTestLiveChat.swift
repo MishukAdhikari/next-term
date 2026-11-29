@@ -12,7 +12,8 @@ import SwiftTerm
 /// - the layout (plan 041 follow-up): nothing wider than the view and no sideways scroller, even with a 400-character
 ///   unbroken line; the conversation and the composer share their leading edge; hidden rows leave no gap above the
 ///   composer; the floating terminal and chat buttons take no room;
-/// - screenshots of the chat, narrow and wide, and of the terminal with the floating buttons.
+/// - screenshots of the chat, narrow and wide, and of the terminal with the floating buttons;
+/// - a 3 MB transcript opens with the earlier-messages marker, and Load earlier keeps the top visible block in place.
 extension SelfTest {
     static func liveChatChecks() async {
         guard let app = AppDelegate.shared else { return }
@@ -254,6 +255,10 @@ extension SelfTest {
             check(refused.isError, "live chat: switch_view refuses a tab with no chat view", refused.text)
         }
         await liveChatQuietAndSmooth(pane: pane, tab: tab, window: window, tickFlag: base + "/tick")
+        // Last, so its 3 MB stays out of the timing above.
+        pane.setChat(shown: true)
+        guard await wait(3, { pane.showsChat }), let shownAgain = pane.liveChat else { return check(false, "live chat: the chat shows again") }
+        await liveChatEarlierCheck(shownAgain, folder: (session as NSString).deletingLastPathComponent, project: project)
     }
 
     /// A tool output past the view's caps (plan 050 AE1), its failure on its last line: unfolded it is capped, and
@@ -289,6 +294,50 @@ extension SelfTest {
         check(text.string.contains(last), "live chat: Show all draws a long output's last line")
         chat.transcript.onLink?(.toggle(found.id))
         _ = await wait(2) { toolBlock()?.tool.expanded == false }
+    }
+
+    /// A 3 MB stand-in transcript (plan 050 R10): the agent moves to it, the chat opens at its tail with the
+    /// earlier-messages marker first, and Load earlier puts the part before in while the block at the top of the view
+    /// stays where it was on screen.
+    @MainActor static func liveChatEarlierCheck(_ chat: LiveChatView, folder: String, project: String) async {
+        guard case .live(let feed) = chat.source else { return }
+        func line(_ object: [String: Any]) -> String {
+            String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self) + "\n"
+        }
+        let padding = String(repeating: "Words the agent wrote to pad the session out. ", count: 40)
+        var text = line(["type": "session", "version": 3, "id": "s2", "cwd": project])
+        var index = 0
+        while text.utf8.count < 3 * 1_048_576 {
+            text += line(["type": "message", "message": ["role": "user", "content": [["type": "text", "text": "Earlier question \(index)"]]]])
+            text += line(["type": "message", "message": ["role": "assistant", "content": [["type": "text", "text": "Answer \(index). " + padding]]]])
+            index += 1
+        }
+        let path = folder + "/s2.jsonl"
+        FileManager.default.createFile(atPath: path, contents: Data(text.utf8))
+        guard await wait(5, { feed.path == path && chat.shownBlocks.count > 10 }) else {
+            return check(false, "live chat: a 3 MB transcript the agent moves to shows", feed.path ?? "no file")
+        }
+        let first = chat.shownBlocks.first
+        check(first?.id == LiveChat.earlierID && "\(first.map { "\($0.content)" } ?? "")".contains("earlier(loading: false)"),
+              "live chat: a 3 MB transcript opens at its tail with \u{201C}Earlier messages not shown \u{00B7} Load earlier\u{201D} first",
+              first.map { "\($0.content)" } ?? "no blocks")
+        let transcript = chat.transcript
+        let clip = transcript.scrollView.contentView
+        // A little way down from the top, so the block at the top of the view is a message, not the marker.
+        if let container = transcript.textView.textContainer { transcript.textView.layoutManager?.ensureLayout(for: container) }
+        clip.scroll(to: NSPoint(x: 0, y: 400))
+        transcript.scrollView.reflectScrolledClipView(clip)
+        guard let anchor = transcript.topBlock() else { return check(false, "live chat: the view has a block at its top") }
+        let count = feed.items.count
+        chat.transcript.onLink?(.loadEarlier)
+        let loaded = await wait(5) { feed.items.count > count && !feed.loadingEarlier }
+        await pause(0.2)
+        let after = transcript.top(of: anchor.id).map { $0 - clip.bounds.minY }
+        check(loaded && after.map { abs($0 - anchor.offset) <= 1 } == true,
+              "live chat: Load earlier puts the earlier part in and the block at the top of the view stays in place",
+              "items \(count) \u{2192} \(feed.items.count), offset \(anchor.offset) \u{2192} \(after.map { "\($0)" } ?? "gone")")
+        check(chat.shownBlocks.first?.id == LiveChat.earlierID, "live chat: the marker stays until the file's first byte is read")
+        try? FileManager.default.removeItem(atPath: path)
     }
 
     /// Small scroll steps over the chat's transcript, up from the end and back: each step's main-thread time (the

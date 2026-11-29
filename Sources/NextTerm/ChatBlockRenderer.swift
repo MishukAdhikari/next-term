@@ -30,8 +30,10 @@ enum ChatLink: Equatable {
     case diff(String)
     /// Draw a tool's whole output, past the first 400 lines.
     case showAll(String)
-    /// Continue the conversation in a terminal tab (the handoff, plan 037 U8).
+    /// Continue the conversation in a terminal tab (the handoff, plan 037 U8), or see there what the chat leaves out.
     case openInTerminal
+    /// Read the part of the transcript before where the chat started (plan 050 R10).
+    case loadEarlier
 
     static let scheme = "nextterm-chat"
 
@@ -43,6 +45,7 @@ enum ChatLink: Equatable {
         case .diff(let id): parts.path = "diff"; parts.queryItems = [URLQueryItem(name: "id", value: id)]
         case .showAll(let id): parts.path = "all"; parts.queryItems = [URLQueryItem(name: "id", value: id)]
         case .openInTerminal: parts.path = "terminal"
+        case .loadEarlier: parts.path = "earlier"
         }
         return parts.url ?? URL(fileURLWithPath: "/")
     }
@@ -56,6 +59,7 @@ enum ChatLink: Equatable {
         case ("diff", let id?): self = .diff(id)
         case ("all", let id?): self = .showAll(id)
         case ("terminal", _): self = .openInTerminal
+        case ("earlier", _): self = .loadEarlier
         default: return nil
         }
     }
@@ -89,7 +93,7 @@ struct ChatBlockRenderer {
         case .turnEnded: return 12
         case .plan: return 12
         case .note: return before == .row || before == .note ? 4 : 10
-        case .quiet: return before == .row || before == .note ? 4 : 10
+        case .quiet, .marker: return before == .row || before == .note ? 4 : 10
         default:
             if Spacing(block) == .row { return before == .row ? 4 : (before == .prompt ? 18 : 10) }
             return 8
@@ -107,7 +111,7 @@ struct ChatBlockRenderer {
             case .thought, .tool, .group, .change, .answered: self = .row
             case .plan: self = .plan
             case .turnEnded: self = .turnEnd
-            case .note, .quiet: self = .note
+            case .note, .quiet, .marker: self = .note
             }
         }
     }
@@ -153,6 +157,7 @@ struct ChatBlockRenderer {
         case .note(let text, let tone): note(text, tone: tone, into: out)
         case .turnEnded(let words, let usage, let reason): turnEnded(words, usage: usage, reason: reason, into: out)
         case .quiet(let quiet): self.quiet(quiet, id: block.id, into: out)
+        case .marker(let marker): self.marker(marker, into: out)
         }
         if !out.string.hasSuffix("\n") { out.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: secondary)])) }
         Self.setGap(gap(block, after: previous), on: out)
@@ -476,6 +481,33 @@ struct ChatBlockRenderer {
         style.firstLineHeadIndent = rowIndent
         rest.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: rest.length))
         out.append(rest)
+    }
+
+    /// A marker: one dim line saying what the chat leaves out, its action a link (Load earlier; Open in terminal where
+    /// the chat has a terminal to show).
+    private func marker(_ marker: ChatMarker, into out: NSMutableAttributedString) {
+        let name: String
+        switch marker.kind {
+        case .earlier: name = "arrow.up.to.line"
+        case .hidden: name = "eye.slash"
+        }
+        let font = NSFont.systemFont(ofSize: secondary)
+        let dim: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.system(.secondaryLabel)]
+        let row = NSMutableAttributedString()
+        row.append(symbol(name, size: secondary, color: Theme.system(.secondaryLabel), label: nil, on: font))
+        row.append(NSAttributedString(string: "\t" + marker.words, attributes: dim))
+        let link: ChatLink?
+        switch marker.kind {
+        case .earlier: link = .loadEarlier
+        case .hidden: link = offersTerminal ? .openInTerminal : nil
+        }
+        if let action = marker.action, let link {
+            row.append(NSAttributedString(string: "  \u{00B7}  ", attributes: dim))
+            row.append(NSAttributedString(string: action, attributes: [.font: font, .foregroundColor: Theme.system(.link), .link: link.url]))
+        }
+        row.append(NSAttributedString(string: "\n", attributes: dim))
+        row.addAttribute(.paragraphStyle, value: rowParagraph(), range: NSRange(location: 0, length: row.length))
+        out.append(row)
     }
 
     private func turnEnded(_ words: String, usage: String?, reason: ACPSession.StopReason, into out: NSMutableAttributedString) {

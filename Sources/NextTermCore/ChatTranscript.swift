@@ -30,6 +30,9 @@ public struct ChatBlock: Equatable, Sendable {
         /// output, a notice, a recap, a hook's error, a compaction, a rate limit, a call the user rejected, a turn the
         /// user stopped. It unfolds when it has more than one line.
         case quiet(ChatQuiet)
+        /// A line saying the chat leaves something out (plan 050 KTD7): the messages before where its reading started,
+        /// with Load earlier, or the records of a turn it can't place, with Open in terminal.
+        case marker(ChatMarker)
     }
 
     public let id: String
@@ -259,6 +262,41 @@ public struct ChatQuiet: Equatable, Sendable {
     public static let compacted = ChatQuiet(.compacted, "Compacted")
 }
 
+/// A marker (plan 050 R10, R11): what the chat leaves out, and what shows it.
+public struct ChatMarker: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        /// The chat started after the transcript's beginning; `loading` while Load earlier reads the part before.
+        case earlier(loading: Bool)
+        /// This many records of a turn the chat can't place.
+        case hidden(Int)
+    }
+
+    public let kind: Kind
+
+    public init(_ kind: Kind) {
+        self.kind = kind
+    }
+
+    /// What it says is left out: "Earlier messages not shown", "3 items not shown".
+    public var words: String {
+        switch kind {
+        case .earlier(let loading): return loading ? "Loading earlier messages\u{2026}" : "Earlier messages not shown"
+        case .hidden(let count): return count == 1 ? "1 item not shown" : "\(count) items not shown"
+        }
+    }
+
+    /// The link that shows it: "Load earlier", "Open in terminal"; nil while it loads.
+    public var action: String? {
+        switch kind {
+        case .earlier(let loading): return loading ? nil : "Load earlier"
+        case .hidden: return "Open in terminal"
+        }
+    }
+
+    /// The whole line: "Earlier messages not shown · Load earlier".
+    public var text: String { words + (action.map { " \u{00B7} " + $0 } ?? "") }
+}
+
 /// A file a tool changed: its path, the lines added and removed, and whether it is new. Open Diff shows it.
 public struct ChatChange: Equatable, Sendable {
     public let toolID: String
@@ -470,6 +508,8 @@ public enum ChatTranscript {
             return [words + (usage.map { " \u{00B7} " + $0 } ?? "")]
         case .quiet(let quiet):
             return quiet.text.components(separatedBy: "\n").enumerated().map { ($0.offset == 0 ? "\u{00B7} " : "  ") + $0.element }
+        case .marker(let marker):
+            return ["\u{00B7} " + marker.words]
         }
     }
 }
