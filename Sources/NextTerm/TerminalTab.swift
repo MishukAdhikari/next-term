@@ -2050,8 +2050,52 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         }
         app.statusAccuracy.tick(at: now)
         noteAttention(at: now)
+        checkPullRequest(at: now)
     }
     private var accuracySubagents: Set<String> = []
+
+    // MARK: the branch's pull request
+
+    /// The pull request of the branch this tab's agent works on (plan 050 R42): read with gh at each turn's end, then
+    /// every 5 minutes while its checks run (PRWatch).
+    private(set) var pullRequestWatch = PRWatch()
+    /// When its pull request became ready or its checks failed, while the user has not looked at the tab since.
+    private(set) var pullRequestNewsAt: TimeInterval?
+    private var pullRequestTurn = TabState.idle
+    #if DEBUG
+    /// The self-test's stand-in for gh, so no process runs.
+    nonisolated(unsafe) static var pullRequestRunnerStandIn: PRReadiness.Runner?
+    #endif
+
+    /// Its pull request's news for the queue: ready or checks failed, until the user looks at the tab.
+    var pullRequestNews: PRReadiness { pullRequestNewsAt == nil ? .none : pullRequestWatch.state }
+
+    @MainActor private func checkPullRequest(at now: TimeInterval) {
+        let state = status.state
+        let agent = status.kind == .agent && status.running && !exited && remote == nil && !followsHerdr
+        let turnEnded = pullRequestTurn == .working && state != .working && state != .attention
+        pullRequestTurn = state
+        if status.visible { pullRequestNewsAt = nil }
+        guard agent, pullRequestWatch.isDue(now: now, turnEnded: turnEnded) else { return }
+        pullRequestWatch.began(at: now)
+        let folder = currentDirectory()
+        var runner: PRReadiness.Runner?
+        #if DEBUG
+        runner = Self.pullRequestRunnerStandIn
+        #endif
+        let standIn = runner
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let path = LoginShell.path
+            let gh = standIn != nil ? "gh" : PRReadiness.locateGH(path: path) { FileManager.default.isExecutableFile(atPath: $0) }
+            let git = standIn != nil ? "git" : GitRunner.locateGit()
+            let found = PRReadiness.check(folder: folder, gh: gh, git: git, run: standIn ?? PRReadiness.runner(path: path))
+            DispatchQueue.main.async {
+                guard let self, !self.exited, let told = self.pullRequestWatch.found(found) else { return }
+                self.pullRequestNewsAt = self.status.visible ? nil : Self.now
+                AppDelegate.shared?.post(pullRequest: told, tab: self)
+            }
+        }
+    }
 
     /// The attention metrics' taps (plan 050 R23): this tab's question shown and answered, the user's glances at it
     /// and what they did there, its turns' ends, and its time blocked or working. Kinds and times only.
@@ -2129,6 +2173,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         if let remoteMark { lines.append(remoteMark.summary) }
         if let ownStateDescription { lines.append(ownStateDescription) }
         if let contextUsage { lines += contextUsage.lines }
+        if let pullRequest = pullRequestWatch.state.words { lines.append(pullRequest) }
         if status.running && !status.command.isEmpty { lines.append(String(status.command.prefix(300))) }
         lines.append(remote == nil ? directory : "Folder on the host: \(directory)")
         if let servedURL { lines.append("Serving \(ServedURL.shared(servedURL))") } // its token, if any, stays out of sight

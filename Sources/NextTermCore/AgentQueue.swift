@@ -6,8 +6,8 @@ import Foundation
 /// window (WindowIndex), which holds herdr's agents by the same keys and targets. Built from what the last checks left:
 /// nothing runs to make it.
 ///
-/// Needs You comes first: what waits on a decision (a blocked herdr agent, a tab whose agent asks), then what failed, then
-/// what finished and is not seen (herdr's done, what Next Term keeps unread, a tab's done mark), oldest first within each, as herdr's
+/// Needs You comes first: what waits on a decision (a blocked herdr agent, a tab whose agent asks), then what failed (a
+/// pull request whose checks failed with it), then a pull request ready and not seen, then what finished and is not seen (herdr's done, what Next Term keeps unread, a tab's done mark), oldest first within each, as herdr's
 /// own priority sort orders them; the agent on screen is left out. The rest follow under one heading per place ("This
 /// Mac" first, then each host and herdr session), in the order they were given: herdr's agents in herdr's order, tabs in
 /// tab order.
@@ -56,10 +56,13 @@ public struct AgentQueue: Equatable, Sendable {
         public var acknowledged: Bool = false
         /// The user snoozed it: out of Needs You until new activity. Set from the TriageBook.
         public var snoozed: Bool = false
+        /// Its branch's pull request became ready or its checks failed, and the user has not looked since (plan 050 R42).
+        public var pullRequest: PRReadiness = .none
 
         public init(target: Target, key: String, name: String, group: String, state: TabState, words: String,
                     needsSince: TimeInterval? = nil, workSince: TimeInterval? = nil, onScreen: Bool = false,
-                    question: String? = nil, choices: [String] = [], action: String? = nil, tooltip: String = "") {
+                    question: String? = nil, choices: [String] = [], action: String? = nil, tooltip: String = "",
+                    pullRequest: PRReadiness = .none) {
             self.target = target
             self.key = key
             self.name = name
@@ -73,6 +76,7 @@ public struct AgentQueue: Equatable, Sendable {
             self.choices = choices
             self.action = action
             self.tooltip = tooltip
+            self.pullRequest = pullRequest
         }
 
         /// What it waits on in words, where a line names it: the action when known, else the question (plan 050 R20).
@@ -81,19 +85,25 @@ public struct AgentQueue: Equatable, Sendable {
             return TabNotice.decisionState(action: action, question: question)
         }
 
-        /// 0: waits on a decision; 1: failed and not seen; 2: finished and not seen; 3: works; 4: idle.
+        /// 0: waits on a decision; 1: failed, or its pull request's checks failed, and not seen; 2: its pull request is
+        /// ready and not seen; 3: finished and not seen; 4: works; 5: idle.
         public var rank: Int {
+            if state == .attention { return 0 }
+            if state == .failed { return 1 }
+            switch pullRequest {
+            case .checksFailed: return 1
+            case .ready: return 2
+            case .none, .pending: break
+            }
             switch state {
-            case .attention: return 0
-            case .failed: return 1
-            case .done: return 2
-            case .working: return 3
-            case .idle: return 4
+            case .done: return 3
+            case .working: return 4
+            case .attention, .failed, .idle: return 5
             }
         }
 
-        /// It needs the user: a decision, or a failure or finish not seen.
-        public var needsYou: Bool { rank <= 2 }
+        /// It needs the user: a decision, a failure, a pull request's news or a finish not seen.
+        public var needsYou: Bool { rank <= 3 }
 
         /// It needs the user and was neither acknowledged nor snoozed: it carries the urgency mark.
         public var urgent: Bool { needsYou && !acknowledged && !snoozed }
@@ -110,7 +120,8 @@ public struct AgentQueue: Equatable, Sendable {
         public func menuTitle(now: TimeInterval?) -> String {
             let time = now.flatMap { self.time(now: $0) }
             let quiet: String? = !needsYou ? nil : snoozed ? "snoozed" : acknowledged ? "acknowledged" : nil
-            return "\(name) — " + ([words, time, quiet].compactMap { $0 }.joined(separator: " · "))
+            let pull: String? = pullRequest.tells ? pullRequest.words : nil
+            return "\(name) — " + ([words, pull, time, quiet].compactMap { $0 }.joined(separator: " · "))
         }
     }
 

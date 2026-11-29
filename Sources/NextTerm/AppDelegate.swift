@@ -2156,6 +2156,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         deliver(UNNotificationRequest(identifier: tab.id.uuidString, content: content, trigger: nil))
     }
 
+    /// "PR #12 ready" or "PR #12 checks failed" for an agent tab's branch (plan 050 R42): a banner as Settings ›
+    /// Notifications says for decisions, never for the tab the user is looking at; clicking it opens the tab. The queue
+    /// and the tab's tooltip say it either way.
+    func post(pullRequest: PRReadiness, tab: TerminalTab) {
+        guard let words = pullRequest.words, let controller = MCPControl.controller(of: tab) else { return }
+        let settings = NotificationSettings(defaults: .standard)
+        guard settings.decisions, !controller.isOnScreen(tab) else { return }
+        let title = Typography.shortened(tab.title, to: 80)
+        let place = Typography.shortened(controller.placeName(of: tab), to: 60)
+        let content = UNMutableNotificationContent()
+        let program = Typography.shortened(TerminalWindowController.agentName(of: tab), to: 60)
+        content.title = program.isEmpty ? title : program
+        content.subtitle = (program.isEmpty ? [place == title ? nil : place] : [title, place == title ? nil : place])
+            .compactMap { $0 }.joined(separator: " — ")
+        content.body = words
+        let audible = settings.sound && Date().timeIntervalSince(lastSoundAt) >= 3
+        content.sound = audible ? .default : nil
+        if audible { lastSoundAt = Date() }
+        content.threadIdentifier = controller.placeName(of: tab)
+        content.userInfo = ["tab": tab.id.uuidString]
+        MainActor.assumeIsolated { AttentionMetrics.shared.record { $0.alertPosted(tab.id.uuidString, helper: false, at: Date()) } }
+        deliver(UNNotificationRequest(identifier: tab.id.uuidString + ".pr", content: content, trigger: nil))
+    }
+
     /// A notice for one of herdr's agents (TerminalTab.herdrEvents): "codex needs your decision" with its question, or
     /// "codex is waiting for you", as Settings › Notifications says. None while that agent is on screen (a tab of its
     /// session is, and herdr shows the agent's own herdr tab there), and none for an agent whose notices the user muted.

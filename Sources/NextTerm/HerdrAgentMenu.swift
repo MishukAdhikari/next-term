@@ -198,8 +198,9 @@ enum HerdrAgentMenu {
         let words = tab.ownStateDescription ?? (status.state == .working ? "Working" : "Idle")
         return AgentQueue.Item(target: .tab(tab.id.uuidString), key: tabKey(tab), name: name.isEmpty ? tab.title : name,
                                group: tab.remote?.host.name ?? AgentQueue.thisMac, state: status.state, words: words,
-                               needsSince: tab.needsSince, onScreen: controller?.isOnScreen(tab) ?? false, question: status.question,
-                               action: tab.blockedAction, tooltip: tab.tooltip)
+                               needsSince: tab.needsSince ?? tab.pullRequestNewsAt, onScreen: controller?.isOnScreen(tab) ?? false,
+                               question: status.question, action: tab.blockedAction, tooltip: tab.tooltip,
+                               pullRequest: tab.pullRequestNews)
     }
 
     /// "web-1", or "web-1 — review" for a named herdr session.
