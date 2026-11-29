@@ -116,6 +116,19 @@ extension SelfTest {
         }
         check(await wait(3) { chat.shownBlocks.contains { "\($0.content)".contains("One more thing.") } },
               "live chat: a line the agent appends shows within a second or two")
+
+        // A quiet row (plan 050 R12) in the live chat's own view: one dim line, a longer one folded to its first.
+        let quietBlocks: [ChatBlock] = chat.shownBlocks + [
+            ChatBlock(id: "selftest-quiet-1", content: .quiet(ChatQuiet(.info, "Auto-update installed a new version."))),
+            ChatBlock(id: "selftest-quiet-2", content: .quiet(ChatQuiet(.commandOutput, "Total cost: $0.12\nTotal duration: 2m 3s"))),
+        ]
+        chat.transcript.show(quietBlocks, sizes: LiveChatView.sizes, offersTerminal: true)
+        let quietText = chat.transcript.textView.string
+        check(quietText.contains("Auto-update installed a new version.") && quietText.contains("Total cost: $0.12  +1 line")
+              && !quietText.contains("Total duration"),
+              "live chat: a quiet row renders as one line, a longer one folded to its first with how much more there is",
+              String(quietText.suffix(200)))
+        chat.refresh()
         await screenshot(window, suffix: "live-chat")
 
         // Layout: a 400-character unbroken line, as code and as a word, wraps inside the view at any width.

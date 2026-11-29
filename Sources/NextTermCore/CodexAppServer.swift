@@ -428,7 +428,32 @@ public struct CodexAppServer: Sendable {
             let title = query.isEmpty ? "Search the web" : "Search: " + query
             return .updates([Self.toolUpdate(id: id, title: title, kind: "fetch", item: item, completed: completed,
                                              content: [])])
+        case "imageView":
+            let path = item["path"]?.string ?? ""
+            return .updates([Self.toolUpdate(id: id, title: path.isEmpty ? "View an image" : "View " + path, kind: "read",
+                                             item: item, completed: completed, content: [])])
+        case "collabAgentToolCall":
+            let tool = item["tool"]?.string ?? ""
+            let prompt = item["prompt"]?.string.map { ACPSession.oneLine($0, limit: ACPSession.wholeLimit) } ?? ""
+            let title = "Agent" + (tool.isEmpty ? "" : " " + tool) + (prompt.isEmpty ? "" : ": " + prompt)
+            return .updates([Self.toolUpdate(id: id, title: title, kind: "think", item: item, completed: completed, content: [])])
+        case "plan":
+            // The plan Codex proposes in plan mode, as its words.
+            guard completed, let text = item["text"]?.string, !text.isEmpty else { return .ignore }
+            return .updates([ACPWire.chunk("agent_message_chunk", text)])
+        case "contextCompaction":
+            guard completed else { return .ignore }
+            return .updates([ACPSession.quietUpdate(.compacted)])
+        case "enteredReviewMode":
+            guard completed else { return .ignore }
+            let review = item["review"]?.string ?? ""
+            return .updates([ACPSession.quietUpdate(ChatQuiet(.info, review.isEmpty ? "Review started" : "Review started: " + review))])
+        case "exitedReviewMode":
+            guard completed else { return .ignore }
+            let review = item["review"]?.string ?? ""
+            return .updates([ACPSession.quietUpdate(ChatQuiet(.info, review.isEmpty ? "Review ended" : "Review ended\n" + review))])
         default:
+            // The user's own message (the chat shows it as sent) and types not known here.
             return .ignore
         }
     }

@@ -114,7 +114,7 @@ public struct ClaudeStream: Sendable {
 
     /// The line types Claude Code writes today that aren't shown: known, so they aren't counted as drift.
     static let knownQuiet: Set<String> = [
-        "keep_alive", "rate_limit_event", "tool_progress", "auth_status", "streamlined_text", "streamlined_tool_use_summary",
+        "keep_alive", "tool_progress", "auth_status", "streamlined_text", "streamlined_tool_use_summary",
     ]
 
     /// The start of the note that ends a session whose stream isn't what Next Term reads (plan 035 U7, as R9's for Codex).
@@ -168,7 +168,10 @@ public struct ClaudeStream: Sendable {
         guard let type = value["type"]?.string else { return .unknownLine("") }
         switch type {
         case "system":
-            return value["subtype"]?.string == "init" ? .initialized(Self.initInfo(value)) : .ignore
+            if value["subtype"]?.string == "init" { return .initialized(Self.initInfo(value)) }
+            return Self.systemQuiet(value).map { (quiet: ChatQuiet) -> Event in Event.updates([ACPSession.quietUpdate(quiet)]) } ?? Event.ignore
+        case "rate_limit_event":
+            return Self.rateLimit(value).map { (quiet: ChatQuiet) -> Event in Event.updates([ACPSession.quietUpdate(quiet)]) } ?? Event.ignore
         case "stream_event":
             return streamEvent(value)
         case "assistant":
@@ -190,6 +193,30 @@ public struct ClaudeStream: Sendable {
         default:
             return Self.knownQuiet.contains(type) ? .ignore : .unknownLine(type)
         }
+    }
+
+    /// A system line the terminal shows as a quiet row (plan 050 R12): a compaction, a notice. Nil for the rest.
+    static func systemQuiet(_ value: ACPWire.Value) -> ChatQuiet? {
+        let content = (value["content"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        switch value["subtype"]?.string {
+        case "compact_boundary"?: return .compacted
+        case "informational"?: return content.isEmpty ? nil : ChatQuiet(.info, content)
+        case "away_summary"?: return content.isEmpty ? nil : ChatQuiet(.recap, content)
+        default: return nil
+        }
+    }
+
+    /// A `rate_limit_event` worth a row: one that warns or stops, with when the limit resets in local time. Claude
+    /// Code sends one with each turn while all is well, which shows nothing.
+    static func rateLimit(_ value: ACPWire.Value, now: Date = Date(), timeZone: TimeZone = .current) -> ChatQuiet? {
+        let info = value["rate_limit_info"] ?? value
+        let status = info["status"]?.string ?? ""
+        guard !status.isEmpty, status != "allowed" else { return nil }
+        let resets: Date? = info["resetsAt"].flatMap { (field: ACPWire.Value) -> Date? in
+            if case .number(let seconds) = field, seconds > 0 { return Date(timeIntervalSince1970: seconds) }
+            return nil
+        }
+        return ChatQuiet(.rateLimit, ChatQuiet.rateLimitWords(reached: status == "rejected", resetsAt: resets, now: now, timeZone: timeZone))
     }
 
     /// The capabilities in `system/init`, or in the `initialize` control response: a list of names, or an object whose

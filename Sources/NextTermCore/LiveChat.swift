@@ -90,6 +90,9 @@ public enum LiveChat {
         case change(callID: String?, diff: Diff)
         /// The agent compacted its context here.
         case compacted
+        /// What the agent's screen shows outside the conversation (plan 050 R12): a slash or ! command's output, a
+        /// background task's notice, a recap, a notice, a hook's error, a rate limit.
+        case quiet(ChatQuiet)
         /// A turn ended, with how long it took when the agent says.
         case turnEnd(durationMs: Int?)
         case error(String)
@@ -190,8 +193,9 @@ public enum LiveChat {
 
     /// What the chat shows of a line's records: the main conversation (never a subagent's), its outputs as the record
     /// keeps them (whole, up to the decoder's memory guard), how each call ended and where the user stopped a turn.
-    /// Usage, quiet records and lines that are not records are not shown; nor is a Claude Code system record of a kind not shown, or an image sent alone to Codex or Command
-    /// Code (Claude Code's shows as "[Image]").
+    /// What the terminal shows outside the conversation is a quiet row (plan 050 R12), a rate limit's error among them.
+    /// Usage and lines that are not records are not shown; nor is a Claude Code system record of a kind not known, or an
+    /// image sent alone to Codex or Command Code (Claude Code's shows as "[Image]").
     public static func kinds(_ records: [AgentRecord], format: AgentFormat) -> [Kind] {
         records.flatMap { (record: AgentRecord) -> [Kind] in
             if record.isSidechain { return [] }
@@ -222,12 +226,30 @@ public enum LiveChat {
         case .interrupt: return .interrupted
         case .compacted: return .compacted
         case .turnEnd(let ms): return .turnEnd(durationMs: ms)
-        case .error(let text, _): return .error(text)
+        case .error(let text, let rateLimit):
+            return rateLimit ? .quiet(ChatQuiet(.rateLimit, text.isEmpty ? ChatQuiet.rateLimitWords(reached: true, resetsAt: nil) : text)) : .error(text)
+        case .quiet(let quiet): return self.quiet(quiet)
         case .queue(.enqueued(let text, let shown)): return .queued(text, shown: shown)
         case .queue(.dequeued(let text)): return .unqueued(text)
         case .queue(.cleared): return .unqueuedAll
         case .unknown(let type?) where !type.hasPrefix("system:"): return .unknown(type)
-        case .unknown, .usage, .quiet: return nil
+        case .unknown, .usage: return nil
+        }
+    }
+
+    /// A quiet record's row: none for one with no words, but a rate limit always says it is one; a hook's error says
+    /// it is one.
+    static func quiet(_ quiet: AgentRecord.Quiet) -> Kind? {
+        let text = quiet.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch quiet.kind {
+        case .rateLimit:
+            return .quiet(ChatQuiet(.rateLimit, text.isEmpty ? ChatQuiet.rateLimitWords(reached: true, resetsAt: nil) : text))
+        case .hookError:
+            return text.isEmpty ? nil : .quiet(ChatQuiet(.hookError, "Hook error: " + text))
+        case .commandOutput: return text.isEmpty ? nil : .quiet(ChatQuiet(.commandOutput, text))
+        case .notification: return text.isEmpty ? nil : .quiet(ChatQuiet(.notification, text))
+        case .recap: return text.isEmpty ? nil : .quiet(ChatQuiet(.recap, text))
+        case .info: return text.isEmpty ? nil : .quiet(ChatQuiet(.info, text))
         }
     }
 
@@ -305,6 +327,7 @@ public enum LiveChat {
             call.plan = call.plan?.map { PlanStep(text: m($0.text), status: $0.status) }
             return .tool(call)
         case .change(let id, let diff): return .change(callID: id, diff: Diff(path: diff.path, lines: diff.lines.map(m), action: diff.action))
+        case .quiet(let quiet): return .quiet(ChatQuiet(quiet.kind, m(quiet.text)))
         case .queued(let text, let shown): return .queued(m(text), shown: shown)
         case .unqueued(let text): return .unqueued(text.map(m))
         case .compacted, .turnEnd, .unknown, .unqueuedAll, .ended, .interrupted: return kind

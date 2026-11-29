@@ -99,6 +99,20 @@ public struct ACPSession: Sendable {
         case turnEnded(StopReason)
         /// A line of Next Term's own: an error, a note.
         case note(String)
+        /// One dim line of what the agent's screen shows outside the conversation: a compaction, a rate limit, a mode
+        /// change (plan 050 R12).
+        case quiet(ChatQuiet)
+    }
+
+    /// The `sessionUpdate` Next Term's own drivers send a quiet row with (`quietUpdate`): not ACP's, so an agent's
+    /// update never names it by chance.
+    public static let quietKind = "nextterm_quiet"
+
+    /// A quiet row as `session/update` params, for `apply(update:)`: how Claude Code's and Codex's drivers send their
+    /// compactions and rate limits, so the journal replays them as it does every other update.
+    public static func quietUpdate(_ quiet: ChatQuiet) -> ACPWire.Value {
+        .object(["update": .object(["sessionUpdate": .string(quietKind), "kind": .string(quiet.kind.rawValue),
+                                    "text": .string(quiet.text)])])
     }
 
     public private(set) var items: [Item] = []
@@ -207,6 +221,14 @@ public struct ACPSession: Sendable {
             if !items[turnStart...].contains(.plan) { items.append(.plan) }
         case "available_commands_update":
             commands = (update["availableCommands"]?.array ?? []).compactMap { $0["name"]?.string }
+        case Self.quietKind:
+            guard let raw = update["kind"]?.string, let quietKind = ChatQuiet.Kind(rawValue: raw) else { return }
+            let text = update["text"]?.string ?? ""
+            guard !text.isEmpty else { return }
+            items.append(.quiet(ChatQuiet(quietKind, text)))
+        case "current_mode_update":
+            guard let mode = update["currentModeId"]?.string ?? update["modeId"]?.string, !mode.isEmpty else { return }
+            items.append(.quiet(ChatQuiet(.info, "Mode: " + Self.oneLine(mode, limit: 200))))
         case "usage_update":
             usage = Self.usage(update)
             if let used = update["used"]?.int, let size = update["size"]?.int, used > 0, size > 0 {
@@ -342,6 +364,11 @@ public struct ACPSession: Sendable {
             case "content":
                 let text = Self.text(of: block["content"])
                 if !text.isEmpty { output.append(text) }
+            case "terminal":
+                // A terminal the agent ran the call in: its output when the agent sends it along, else its name, so
+                // the row never reads empty.
+                let text = Self.terminalText(block)
+                if !text.isEmpty { output.append(text) }
             case "diff":
                 sentDiff = true
                 guard let path = block["path"]?.string else { continue }
@@ -373,15 +400,29 @@ public struct ACPSession: Sendable {
         return (added, removed)
     }
 
-    /// A content block's text: a text block's, a resource link's name; nothing for an image or audio.
+    /// A content block's text: a text block's, a resource link's name, "[Image]" for an image (its thumbnail comes
+    /// later); nothing for audio.
     static func text(of block: ACPWire.Value?) -> String {
         guard let block else { return "" }
         switch block["type"]?.string {
         case "text": return block["text"]?.string ?? ""
         case "resource_link": return block["name"]?.string ?? block["uri"]?.string ?? ""
         case "resource": return block["resource"]?["text"]?.string ?? ""
+        case "image": return imageMarker
         default: return ""
         }
+    }
+
+    /// What stands in for an image the chat can't draw.
+    public static let imageMarker = "[Image]"
+
+    /// A terminal block's text: the output the agent sends with it (`output`, or `_meta.terminal_output.data`), else
+    /// "Terminal <id>".
+    static func terminalText(_ block: ACPWire.Value) -> String {
+        if let output = block["output"]?.string, !output.isEmpty { return output }
+        if let output = block["_meta"]?["terminal_output"]?["data"]?.string, !output.isEmpty { return output }
+        guard let id = block["terminalId"]?.string, !id.isEmpty else { return "" }
+        return "Terminal " + id
     }
 
     static func usage(_ update: ACPWire.Value) -> String? {

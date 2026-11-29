@@ -6,7 +6,8 @@ extension LiveChat {
     /// - reasoning folded;
     /// - each tool call as a row with its result's output and its status, then one row per file it changed (with the
     ///   counts of the agent's own patch when its answer has one, else of the call's input), then its plan;
-    /// - compactions and errors as notes, and a turn's end as a closing line.
+    /// - errors as notes; compactions, command outputs, notices, recaps, hook errors and rate limits as quiet rows;
+    ///   and a turn's end as a closing line.
     ///
     /// A result is drawn in its call's row, never alone. A call ends as its answer says (failed when it is an error or
     /// its command exited with a code that is not 0), rejected when the user said no (a quiet "Rejected" row follows it,
@@ -82,7 +83,9 @@ extension LiveChat {
             case .interrupted:
                 if outcome.stopLines.contains(index) { blocks.append(ChatBlock(id: item.id, content: .quiet(.stopped))) }
             case .compacted:
-                blocks.append(ChatBlock(id: item.id, content: .note(text: "The agent compacted its context here.", tone: .info)))
+                blocks.append(ChatBlock(id: item.id, content: .quiet(ChatQuiet.compacted)))
+            case .quiet(let quiet):
+                blocks.append(ChatBlock(id: item.id, content: .quiet(quiet.expanded(expanded.contains(item.id)))))
             case .turnEnd(let durationMs):
                 // A stopped turn already ended in its Stopped line.
                 guard !outcome.quietEnds.contains(index) else { break }

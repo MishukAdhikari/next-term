@@ -38,6 +38,7 @@ extension SelfTest {
                 # An edit whose result sends its output alone: the change row must stay.
                 upd({"sessionUpdate":"tool_call","toolCallId":"t3","title":"Edit app.py","kind":"edit","status":"in_progress","content":[{"type":"diff","path":"app.py","oldText":"a\nb\nc","newText":"a\nB\nc"}]})
                 upd({"sessionUpdate":"tool_call_update","toolCallId":"t3","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Edited app.py"}}]})
+                upd({"sessionUpdate":"current_mode_update","currentModeId":"plan"})
             upd({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"You said: " + text}})
             upd({"sessionUpdate":"usage_update","used":184000,"size":200000})
             send({"jsonrpc":"2.0","id":m["id"],"result":{"stopReason":"end_turn"}})

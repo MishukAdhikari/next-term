@@ -38,6 +38,7 @@ import Testing
         case .ended(let id, .exit(let code)): return "ended \(id ?? "-") exit \(code)"
         case .interrupted: return "interrupted"
         case .compacted: return "compacted"
+        case .quiet(let quiet): return "quiet \(quiet.kind.rawValue): " + (quiet.text.components(separatedBy: "\n").first ?? "")
         case .turnEnd(let ms): return "turn end \(ms.map(String.init) ?? "-")"
         case .error(let text): return "error: " + text
         case .queued(_, let shown): return "queued shown=\(shown)"
@@ -97,10 +98,16 @@ import Testing
             "result toolu_06: Found it: login.test.ts line 12 races the timer.",
             "tool toolu_07 Task(Watch the build)",
             "result toolu_07: Async agent launched successfully. agentId: a2",
+            "quiet commandOutput: Total cost: $0.12",
             "user: ! ls",
+            "quiet commandOutput: README.md",
             "queued shown=false",
             "unqueued oldest",
-            "error: API Error: Rate limit reached. Resets at 3pm.",
+            "quiet notification: Agent \"Watch the build\" completed",
+            "quiet recap: While you were away the flaky test was found.",
+            "quiet info: Auto-update installed version 2.1.91.",
+            "quiet hookError: Hook error: make lint exited with code 1",
+            "quiet rateLimit: API Error: Rate limit reached. Resets at 3pm.",
             "compacted",
             "user: What is wrong in this screenshot?",
             "user: [Image]",
@@ -152,10 +159,10 @@ import Testing
 
     @Test func claudeQuietRecordsReachTheChat() throws {
         let shown = Self.shown(try items("claude-full.jsonl", .claude))
-        #expect(shown.contains("The agent compacted its context here."))
+        #expect(shown.contains("Compacted"))
         #expect(shown.contains("API Error: Rate limit reached. Resets at 3pm."))
-        // Each of these the terminal shows, and the chat drops today.
-        let dropped: [(what: String, words: String)] = [
+        // Each of these the terminal shows, and the chat shows as a quiet row.
+        let quiet: [(what: String, words: String)] = [
             ("a slash command's output", "Total cost: $0.12"),
             ("a ! command's output", "README.md"),
             ("a background task's notice", "Agent \"Watch the build\" completed"),
@@ -163,10 +170,8 @@ import Testing
             ("an informational notice", "Auto-update installed version 2.1.91."),
             ("a hook's error", "make lint exited with code 1"),
         ]
-        for (what, words) in dropped {
-            withKnownIssue("The chat drops \(what)") {
-                #expect(shown.contains(words))
-            }
+        for (what, words) in quiet {
+            #expect(shown.contains(words), "the chat shows \(what)")
         }
     }
 

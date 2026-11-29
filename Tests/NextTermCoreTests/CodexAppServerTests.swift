@@ -571,4 +571,28 @@ import Testing
         #expect(AgentSessionVersion.fromUserAgent("codex_test/0.0.1") == "0.0.1")
         #expect(AgentSessionVersion.fromUserAgent("codex") == nil)
     }
+
+    @Test func itemTypesOnceIgnoredAreShown() {
+        var codex = started()
+        let (session, _) = session(&codex, [
+            #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"contextCompaction","id":"cc_1"}}}"#,
+            #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"imageView","id":"iv_1","path":"/project/shot.png"}}}"#,
+            #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"enteredReviewMode","id":"rv_1","review":"current changes"}}}"#,
+            #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"exitedReviewMode","id":"rv_2","review":"No issues found."}}}"#,
+            #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"plan","id":"pl_1","text":"1. Read the code"}}}"#,
+            #"{"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"collabAgentToolCall","id":"ag_1","tool":"spawn","prompt":"Find the config","status":"inProgress"}}}"#,
+            #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"userMessage","id":"um_1","content":[]}}}"#,
+        ])
+        #expect(session.items == [
+            .prompt("go"),
+            .quiet(.compacted),
+            .tool("iv_1"),
+            .quiet(ChatQuiet(.info, "Review started: current changes")),
+            .quiet(ChatQuiet(.info, "Review ended\nNo issues found.")),
+            .message("1. Read the code"),
+            .tool("ag_1"),
+        ])
+        #expect(session.tools["iv_1"]?.title == "View /project/shot.png" && session.tools["iv_1"]?.kind == "read")
+        #expect(session.tools["ag_1"]?.title == "Agent spawn: Find the config" && session.tools["ag_1"]?.status == .inProgress)
+    }
 }

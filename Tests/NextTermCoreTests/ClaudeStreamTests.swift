@@ -314,7 +314,8 @@ import Testing
         #expect(decode(&stream, "Loading plugins...") == .ignore)
         #expect(decode(&stream, "") == .ignore)
         #expect(decode(&stream, #"{"type":"rate_limit_event","rate_limit_info":{}}"#) == .ignore)
-        #expect(decode(&stream, #"{"type":"system","subtype":"compact_boundary"}"#) == .ignore)
+        #expect(decode(&stream, #"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1767261000}}"#) == .ignore)
+        #expect(decode(&stream, #"{"type":"system","subtype":"status","status":"compacting"}"#) == .ignore)
         #expect(decode(&stream, #"[1,2]"#) == .ignore)
     }
 

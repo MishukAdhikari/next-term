@@ -152,7 +152,7 @@ struct ChatBlockRenderer {
         case .answered(let action, let answer, let outcome): answered(action, answer: answer, outcome: outcome, into: out)
         case .note(let text, let tone): note(text, tone: tone, into: out)
         case .turnEnded(let words, let usage, let reason): turnEnded(words, usage: usage, reason: reason, into: out)
-        case .quiet(let quiet): self.quiet(quiet, into: out)
+        case .quiet(let quiet): self.quiet(quiet, id: block.id, into: out)
         }
         if !out.string.hasSuffix("\n") { out.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: secondary)])) }
         Self.setGap(gap(block, after: previous), on: out)
@@ -433,8 +433,8 @@ struct ChatBlockRenderer {
         out.append(row)
     }
 
-    /// A quiet row: one dim line, its symbol by kind.
-    private func quiet(_ quiet: ChatQuiet, into out: NSMutableAttributedString) {
+    /// A quiet row: one dim line, its symbol by kind. One with more than that line unfolds on a click to all of it.
+    private func quiet(_ quiet: ChatQuiet, id: String, into out: NSMutableAttributedString) {
         let name: String
         switch quiet.kind {
         case .rejected: name = "hand.raised"
@@ -447,11 +447,35 @@ struct ChatBlockRenderer {
         case .recap, .info: name = "info.circle"
         }
         let font = NSFont.systemFont(ofSize: secondary)
+        let dim: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.system(.secondaryLabel)]
         let row = NSMutableAttributedString()
-        row.append(symbol(name, size: secondary, color: Theme.system(.tertiaryLabel), label: nil, on: font))
-        row.append(NSAttributedString(string: "\t" + quiet.text + "\n", attributes: [.font: font, .foregroundColor: Theme.system(.tertiaryLabel)]))
-        row.addAttribute(.paragraphStyle, value: rowParagraph(), range: NSRange(location: 0, length: row.length))
+        row.append(symbol(name, size: secondary, color: Theme.system(.secondaryLabel), label: nil, on: font))
+        guard quiet.folds else {
+            row.append(NSAttributedString(string: "\t" + quiet.text + "\n", attributes: dim))
+            row.addAttribute(.paragraphStyle, value: rowParagraph(), range: NSRange(location: 0, length: row.length))
+            out.append(row)
+            return
+        }
+        let lines = quiet.text.components(separatedBy: "\n")
+        let first = lines.first ?? ""
+        // Folded, the first line alone, cut at the column's edge, and a mark saying there is more.
+        row.append(NSAttributedString(string: "\t" + first, attributes: dim))
+        if !quiet.expanded {
+            let more = lines.count > 1 ? "  +\(lines.count - 1) " + (lines.count == 2 ? "line" : "lines") : ""
+            if !more.isEmpty { row.append(NSAttributedString(string: more, attributes: dim)) }
+        }
+        let whole = NSRange(location: 0, length: row.length)
+        row.addAttribute(.link, value: ChatLink.toggle(id).url, range: whole)
+        row.addAttribute(.toolTip, value: quiet.expanded ? "Click to fold" : "Click to show all of it", range: whole)
+        row.append(NSAttributedString(string: "\n", attributes: dim))
+        row.addAttribute(.paragraphStyle, value: quiet.expanded ? rowParagraph() : singleLineRow(), range: NSRange(location: 0, length: row.length))
         out.append(row)
+        guard quiet.expanded, lines.count > 1 else { return }
+        let rest = NSMutableAttributedString(string: lines.dropFirst().joined(separator: "\n") + "\n", attributes: dim)
+        let style = rowParagraph()
+        style.firstLineHeadIndent = rowIndent
+        rest.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: rest.length))
+        out.append(rest)
     }
 
     private func turnEnded(_ words: String, usage: String?, reason: ACPSession.StopReason, into out: NSMutableAttributedString) {

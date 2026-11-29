@@ -104,6 +104,13 @@ extension SelfTest {
         check(patched && changeRows.map { "\($0.path) +\($0.added) \($0.removed)" } == ["app.py +1 1"],
               "agent chat: an edit's change row stays after its result, with the change's own counts",
               changeRows.map { "\($0.path) +\($0.added) -\($0.removed)" }.joined(separator: ", "))
+        // The agent's mode change (plan 050 R8) is one quiet row, drawn in the transcript.
+        let quietRows: [ChatQuiet] = chat.shownBlocks.compactMap { block in
+            if case .quiet(let quiet) = block.content { return quiet } else { return nil }
+        }
+        check(quietRows.map(\.text) == ["Mode: plan"] && chat.transcript.textView.string.contains("Mode: plan"),
+              "agent chat: the agent's mode change shows as one quiet row",
+              quietRows.map(\.text).joined(separator: ", "))
 
         // A permission: the card from the session's own request; a choice answers the session's menu.
         chat.composer.textView.string = "please rm it"

@@ -341,4 +341,31 @@ import Testing
         session.turnFailed(error)
         #expect(session.items.last == .note("The agent answered with an error: " + error))
     }
+
+    @Test func terminalBlocksModeChangesAndImagesAreShown() {
+        var session = ACPSession()
+        session.prompted("go")
+        session.apply(update: update(#"{"sessionUpdate":"tool_call","toolCallId":"t1","title":"npm test","kind":"execute","status":"in_progress","content":[{"type":"terminal","terminalId":"term_1","output":"3 passed"}]}"#))
+        #expect(session.tools["t1"]?.output == "3 passed")
+        session.apply(update: update(#"{"sessionUpdate":"tool_call","toolCallId":"t2","title":"make","kind":"execute","status":"in_progress","content":[{"type":"terminal","terminalId":"term_2"}]}"#))
+        #expect(session.tools["t2"]?.output == "Terminal term_2")
+        session.apply(update: update(#"{"sessionUpdate":"current_mode_update","currentModeId":"plan"}"#))
+        #expect(session.items.last == .quiet(ChatQuiet(.info, "Mode: plan")))
+        session.apply(update: update(#"{"sessionUpdate":"agent_message_chunk","content":{"type":"image","mimeType":"image/png","data":"AAAA"}}"#))
+        #expect(session.items.last == .message("[Image]"))
+        let blocks = ChatTranscript.blocks(from: session, expanded: [], thoughtTimes: [:])
+        #expect(blocks.contains { $0.content == .quiet(ChatQuiet(.info, "Mode: plan")) })
+        // The text view draws it as a dim line.
+        let lines = ACPTranscript.draw(.quiet(ChatQuiet(.info, "Mode: plan")), in: session, width: 80)
+        #expect(lines.map(\.text) == ["\u{00B7} Mode: plan"])
+    }
+
+    @Test func aQuietUpdateWithAKindNotKnownIsPassedOver() {
+        var session = ACPSession()
+        session.apply(update: update(#"{"sessionUpdate":"nextterm_quiet","kind":"brand_new","text":"x"}"#))
+        session.apply(update: update(#"{"sessionUpdate":"nextterm_quiet","kind":"info","text":""}"#))
+        #expect(session.items.isEmpty)
+        session.apply(update: ACPSession.quietUpdate(ChatQuiet(.recap, "While you were away")))
+        #expect(session.items == [.quiet(ChatQuiet(.recap, "While you were away"))])
+    }
 }

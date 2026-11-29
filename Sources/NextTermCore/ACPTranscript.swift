@@ -91,6 +91,8 @@ public enum ACPTranscript {
             return [Line(fit(reason.words + usage, width), style)]
         case .note(let text):
             return wrap(text, width: width, first: "! ", rest: "  ").map { Line($0, .yellow) }
+        case .quiet(let quiet):
+            return wrap(quiet.text, width: width, first: "\u{00B7} ", rest: "  ").map { Line($0, .dim) }
         }
     }
 
@@ -111,7 +113,7 @@ public enum ACPTranscript {
             lines.append(Line(fit("    " + verb + " " + change.path + " (+\(change.added) \u{2212}\(change.removed))", width), .dim))
         }
         if call.status == .failed, let first = call.output.split(whereSeparator: \.isNewline).first {
-            lines.append(Line(fit("    " + ACPSession.oneLine(String(first), limit: 300), width), .red))
+            lines.append(Line(fit("    " + ACPSession.oneLine(String(first), limit: ACPSession.wholeLimit), width), .red))
         }
         return lines
     }

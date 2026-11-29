@@ -26,8 +26,9 @@ public struct ChatBlock: Equatable, Sendable {
         case note(text: String, tone: ChatTranscript.Tone)
         /// How a turn ended, and the usage on the last one.
         case turnEnded(words: String, usage: String?, reason: ACPSession.StopReason)
-        /// One dim line of what the agent's own screen shows outside the conversation: a call the user rejected, a
-        /// turn the user stopped (plan 050 KTD7).
+        /// One dim line of what the agent's own screen shows outside the conversation (plan 050 KTD7): a command's
+        /// output, a notice, a recap, a hook's error, a compaction, a rate limit, a call the user rejected, a turn the
+        /// user stopped. It unfolds when it has more than one line.
         case quiet(ChatQuiet)
     }
 
@@ -218,16 +219,44 @@ public struct ChatQuiet: Equatable, Sendable {
 
     public let kind: Kind
     public let text: String
+    /// The user unfolded it: every line shows, not the first alone.
+    public let expanded: Bool
 
-    public init(_ kind: Kind, _ text: String) {
+    public init(_ kind: Kind, _ text: String, expanded: Bool = false) {
         self.kind = kind
         self.text = text
+        self.expanded = expanded
+    }
+
+    /// The same row, folded or unfolded.
+    public func expanded(_ open: Bool) -> ChatQuiet { ChatQuiet(kind, text, expanded: open) }
+
+    /// The row has more than its one line shows: a second line, or a line longer than `foldsPast` characters.
+    public var folds: Bool { text.contains("\n") || text.count > Self.foldsPast }
+
+    /// The longest single line that never folds.
+    public static let foldsPast = 120
+
+    /// The words of a rate limit's row: "Rate limit reached · resets at 14:30", or "Close to the rate limit" for a
+    /// warning. The reset is in `timeZone`'s local time, with its day when it is not `now`'s.
+    public static func rateLimitWords(reached: Bool, resetsAt: Date?, now: Date = Date(), timeZone: TimeZone = .current) -> String {
+        let lead = reached ? "Rate limit reached" : "Close to the rate limit"
+        guard let resetsAt else { return lead }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = calendar.isDate(resetsAt, inSameDayAs: now) ? "'at' HH:mm" : "MMM d 'at' HH:mm"
+        return lead + " \u{00B7} resets " + formatter.string(from: resetsAt)
     }
 
     /// The row the user's No leaves beside its call.
     public static let rejected = ChatQuiet(.rejected, "Rejected")
     /// The line a stopped turn ends with.
     public static let stopped = ChatQuiet(.stopped, "Stopped")
+    /// Where the agent compacted its context.
+    public static let compacted = ChatQuiet(.compacted, "Compacted")
 }
 
 /// A file a tool changed: its path, the lines added and removed, and whether it is new. Open Diff shows it.
@@ -316,6 +345,8 @@ public enum ChatTranscript {
                 blocks.append(ChatBlock(id: id, content: .turnEnded(words: reason.words, usage: usage, reason: reason)))
             case .note(let text):
                 blocks.append(ChatBlock(id: id, content: .note(text: text, tone: tone(of: text))))
+            case .quiet(let quiet):
+                blocks.append(ChatBlock(id: id, content: .quiet(quiet.expanded(expanded.contains(id)))))
             }
         }
         return blocks

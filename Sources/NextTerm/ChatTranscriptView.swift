@@ -231,6 +231,7 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate {
         switch block.content {
         case .tool(let tool) where !tool.output.isEmpty: onLink?(.toggle(id))
         case .thought, .group: onLink?(.toggle(id))
+        case .quiet(let quiet) where quiet.folds: onLink?(.toggle(id))
         case .change: onLink?(.diff(id))
         default: NSSound.beep()
         }
