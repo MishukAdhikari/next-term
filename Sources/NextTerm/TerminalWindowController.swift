@@ -1341,7 +1341,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
             let title: String = AgentTitle.withoutSpinnerFrame(tab.title)
             // A lost connection cleared the tab's status: what an agent asked there may still wait on the host.
             let lost: Bool = tab.remoteLink == .disconnected
-            return WindowIndex.Tab(id: tab.id, title: title, state: tab.status.state, disconnected: lost, showsAgents: tab.followsHerdr)
+            // An agent the user acknowledged or snoozed in Go to Agent shows without its urgency mark (plan 050 R22).
+            let state: TabState = HerdrAgentMenu.triaged(HerdrAgentMenu.tabKey(tab), tab.status.state, needsSince: tab.needsSince,
+                                                         question: tab.status.question)
+            return WindowIndex.Tab(id: tab.id, title: title, state: state, disconnected: lost, showsAgents: tab.followsHerdr)
         }
         let destination: String? = project == nil ? activeTab?.remote?.host.destination : nil
         return WindowIndex.Window(id: indexID, kind: windowKind, project: project, name: windowName, title: windowTitle,

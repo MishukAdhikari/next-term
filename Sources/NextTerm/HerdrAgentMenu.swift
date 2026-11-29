@@ -34,7 +34,31 @@ enum HerdrAgentMenu {
         let connected = Set(tabs.compactMap { tab in tab.remoteConnected ? tab.remote?.host.id : nil })
         let saved = RemoteHosts.all.map { (id: $0.id, name: $0.name, keep: $0.keep) }
         items += AgentQueue.notConnected(saved, connected: connected)
-        return AgentQueue(items)
+        book.observe(items, now: TerminalTab.now)
+        return AgentQueue(items, book: book)
+    }
+
+    /// What the user did about the agents that need them (plan 050 R22): acknowledged, snoozed, opened. For the app's run.
+    nonisolated(unsafe) static var book = TriageBook()
+
+    /// The state the agent at `key` shows in the marks (tab bar, window column, Welcome window) and to Go to Next Agent
+    /// Needing You: what it shows now, as idle once the user acknowledged or snoozed it. The book sees it first, so new
+    /// activity there undoes either at once.
+    static func triaged(_ key: String, _ state: TabState, needsSince: TimeInterval?, question: String?) -> TabState {
+        book.observe(key: key, state: state, needsSince: needsSince, question: question, now: TerminalTab.now)
+        return book.shownState(key, state)
+    }
+
+    /// "acknowledged" or "snoozed" for an agent that needs the user and was quieted so; nil otherwise.
+    static func triageWords(_ key: String) -> String? {
+        book.isSnoozed(key) ? "snoozed" : book.isAcknowledged(key) ? "acknowledged" : nil
+    }
+
+    /// Acknowledge (true) or snooze (false) the agent at `key`, and every window's marks follow at once.
+    static func triage(_ key: String, acknowledge: Bool) {
+        if acknowledge { book.acknowledge(key, now: TerminalTab.now) } else { book.snooze(key) }
+        let app = AppDelegate.shared!
+        for controller in app.controllers where !controller.hasClosed { app.indexed(controller) }
     }
 
     /// The agents of a connected host with no herdr tab, under "web-2 (no herdr tab)", keyed as a herdr tab of its default
@@ -108,10 +132,10 @@ enum HerdrAgentMenu {
 
     /// One of herdr's agents, once however many tabs show its session: its place (host and herdr session) and pane. A
     /// connected host's check with no herdr tab keys them as a herdr tab of the default session there does.
-    private static func herdrKey(_ place: String, _ pane: String) -> String { "herdr \(place)\u{0}\(pane)" }
+    static func herdrKey(_ place: String, _ pane: String) -> String { "herdr \(place)\u{0}\(pane)" }
 
     /// One of the agents on a machine saved in a herdr here: a pane id is the machine's own, so the machine is in the key.
-    private static func machineKey(_ place: String, _ machine: String, _ pane: String) -> String { "\(place) @\(machine)\u{0}\(pane)" }
+    static func machineKey(_ place: String, _ machine: String, _ pane: String) -> String { "\(place) @\(machine)\u{0}\(pane)" }
 
     /// herdr's agents that `controller`'s window leads to, for the index of every window (AppDelegate.windowIndex), where
     /// Go to Next Agent Needing You and the Dock menu find them: each herdr tab's agents, those on the machines saved in a
@@ -127,17 +151,20 @@ enum HerdrAgentMenu {
                 // In herdr's view while herdr says its tab is the one shown.
                 let herdrTab = tracker.agents.first { $0.paneID == row.pane }?.tabID
                 let inView = herdrTab != nil && herdrTab == tracker.focusedTab
-                agents.append(WindowIndex.Agent(key: herdrKey(place, row.pane), target: .herdr(tab: tab.id.uuidString, pane: row.pane),
-                                                tab: tab.id, state: row.state, inView: inView))
+                let key = herdrKey(place, row.pane)
+                let state = triaged(key, row.state, needsSince: row.needsSince, question: tracker.question(row.pane)?.text)
+                agents.append(WindowIndex.Agent(key: key, target: .herdr(tab: tab.id.uuidString, pane: row.pane),
+                                                tab: tab.id, state: state, inView: inView))
             }
         }
         for watch in LocalHerdrWatch.shared.allMachines {
             guard let tab = watch.tab, !tab.exited, controller.tabs.contains(where: { $0 === tab }) else { continue }
             for machine in watch.machines where machine.reachable {
                 for row in machine.tracker.rows {
-                    agents.append(WindowIndex.Agent(key: machineKey(tab.herdrPlace, machine.id, row.pane),
-                                                    target: .machine(tab: tab.id.uuidString, machine: machine.id, pane: row.pane),
-                                                    tab: tab.id, state: row.state))
+                    let key = machineKey(tab.herdrPlace, machine.id, row.pane)
+                    let state = triaged(key, row.state, needsSince: row.needsSince, question: machine.tracker.question(row.pane)?.text)
+                    agents.append(WindowIndex.Agent(key: key, target: .machine(tab: tab.id.uuidString, machine: machine.id, pane: row.pane),
+                                                    tab: tab.id, state: state))
                 }
             }
         }
@@ -146,8 +173,9 @@ enum HerdrAgentMenu {
             guard holdingWindow(of: host) === controller,
                   let tab = controller.tabs.first(where: { !$0.exited && $0.remote?.host.id == host }) else { continue }
             for row in overview.tracker.rows {
-                agents.append(WindowIndex.Agent(key: herdrKey(overview.place, row.pane), target: .host(id: host, pane: row.pane),
-                                                tab: tab.id, state: row.state))
+                let key = herdrKey(overview.place, row.pane)
+                let state = triaged(key, row.state, needsSince: row.needsSince, question: nil)
+                agents.append(WindowIndex.Agent(key: key, target: .host(id: host, pane: row.pane), tab: tab.id, state: state))
             }
         }
         return agents
@@ -158,6 +186,9 @@ enum HerdrAgentMenu {
         AppDelegate.shared.controllers.first { $0.tabs.contains { $0.remote?.host.id == host } }
     }
 
+    /// The book's key of a tab whose program is an agent: its item's key in the queue.
+    static func tabKey(_ tab: TerminalTab) -> String { "tab \(tab.id.uuidString)" }
+
     /// A tab whose program is an agent (not herdr, whose agents are their own items), under This Mac or its host.
     private static func tabItem(_ tab: TerminalTab) -> AgentQueue.Item? {
         let status = tab.status
@@ -165,7 +196,7 @@ enum HerdrAgentMenu {
         let controller = MCPControl.controller(of: tab)
         let name = TerminalWindowController.agentName(of: tab)
         let words = tab.ownStateDescription ?? (status.state == .working ? "Working" : "Idle")
-        return AgentQueue.Item(target: .tab(tab.id.uuidString), key: "tab \(tab.id.uuidString)", name: name.isEmpty ? tab.title : name,
+        return AgentQueue.Item(target: .tab(tab.id.uuidString), key: tabKey(tab), name: name.isEmpty ? tab.title : name,
                                group: tab.remote?.host.name ?? AgentQueue.thisMac, state: status.state, words: words,
                                needsSince: tab.needsSince, onScreen: controller?.isOnScreen(tab) ?? false, question: status.question,
                                action: tab.blockedAction, tooltip: tab.tooltip)
@@ -182,8 +213,10 @@ enum HerdrAgentMenu {
         AppDelegate.shared.controllers.flatMap(\.tabs).first { $0.id.uuidString == id && !$0.exited }
     }
 
-    /// Goes to the item: for one of herdr's agents, as `show(tab:pane:)`; for an agent tab, its tab comes forward.
-    static func go(to target: AgentQueue.Item.Target) {
+    /// Goes to the item, marking it read in the book (its urgency stays): for one of herdr's agents, as
+    /// `show(tab:pane:)`; for an agent tab, its tab comes forward.
+    static func go(to target: AgentQueue.Item.Target, key: String? = nil) {
+        if let key { book.read(key, now: TerminalTab.now) }
         switch target {
         case let .herdr(id, pane):
             guard let tab = tab(id) else { return NSSound.beep() }
@@ -258,9 +291,22 @@ enum HerdrAgentMenu {
     /// One item in a menu: what choosing it goes to.
     private final class Choice: NSObject {
         let target: AgentQueue.Item.Target
+        let key: String?
 
-        init(_ target: AgentQueue.Item.Target) {
+        init(_ target: AgentQueue.Item.Target, key: String? = nil) {
             self.target = target
+            self.key = key
+        }
+    }
+
+    /// Acknowledge or Snooze under an item of Needs You: the book's key of the agent.
+    final class Triage: NSObject {
+        let key: String
+        let acknowledge: Bool
+
+        init(key: String, acknowledge: Bool) {
+            self.key = key
+            self.acknowledge = acknowledge
         }
     }
 
@@ -283,10 +329,11 @@ enum HerdrAgentMenu {
                 let entry = NSMenuItem(title: mask.mask(item.menuTitle(now: now)), action: #selector(Target.choose(_:)), keyEquivalent: digit)
                 entry.keyEquivalentModifierMask = []
                 entry.target = Target.shared
-                entry.representedObject = Choice(item.target)
+                entry.representedObject = Choice(item.target, key: item.key)
                 entry.indentationLevel = 1
                 entry.toolTip = mask.mask(item.tooltip)
-                entry.image = StatusGlyph.image(for: item.state)
+                // Acknowledged or snoozed: its urgency mark goes (plan 050 R22).
+                entry.image = StatusGlyph.image(for: item.needsYou && !item.urgent ? .idle : item.state)
                 menu.addItem(entry)
                 // Holding ⌥: Peek at it instead, which moves nothing.
                 let peek = NSMenuItem(title: "Peek at " + entry.title, action: #selector(Target.peek(_:)), keyEquivalent: digit)
@@ -298,10 +345,34 @@ enum HerdrAgentMenu {
                 peek.image = entry.image
                 menu.addItem(peek)
                 if let answers = answerItem(item) { menu.addItem(answers) }
+                for row in triageItems(item, in: section) { menu.addItem(row) }
             }
         }
         return menu
     }
+
+    /// Under an item of Needs You: Acknowledge (its urgency goes, it stays listed), and with ⌥ Snooze Until New Activity
+    /// (it leaves Needs You until a new question, a finish or a failure); an acknowledged one offers Snooze alone.
+    private static func triageItems(_ item: AgentQueue.Item, in section: AgentQueue.Section) -> [NSMenuItem] {
+        guard section.title == AgentQueue.needsYouTitle, item.needsYou else { return [] }
+        func row(_ title: String, acknowledge: Bool) -> NSMenuItem {
+            let entry = NSMenuItem(title: title, action: #selector(Target.triage(_:)), keyEquivalent: "")
+            entry.target = Target.shared
+            entry.representedObject = Triage(key: item.key, acknowledge: acknowledge)
+            entry.indentationLevel = 2
+            return entry
+        }
+        let snooze = row(snoozeTitle, acknowledge: false)
+        guard !item.acknowledged else { return [snooze] }
+        let acknowledge = row(acknowledgeTitle, acknowledge: true)
+        acknowledge.keyEquivalentModifierMask = []
+        snooze.keyEquivalentModifierMask = [.option]
+        snooze.isAlternate = true
+        return [acknowledge, snooze]
+    }
+
+    static let acknowledgeTitle = "Acknowledge"
+    static let snoozeTitle = "Snooze Until New Activity"
 
     /// Under one of herdr's agents that waits on a decision whose choices were read: Answer, with a choice each ("1 Yes").
     /// Choosing one answers through the same path as answer_agent (HerdrMCP.answer), which reads the pane again first;
@@ -441,7 +512,12 @@ enum HerdrAgentMenu {
 
         @objc func choose(_ sender: NSMenuItem) {
             guard let choice = sender.representedObject as? Choice else { return NSSound.beep() }
-            HerdrAgentMenu.go(to: choice.target)
+            HerdrAgentMenu.go(to: choice.target, key: choice.key)
+        }
+
+        @objc func triage(_ sender: NSMenuItem) {
+            guard let triage = sender.representedObject as? Triage else { return NSSound.beep() }
+            HerdrAgentMenu.triage(triage.key, acknowledge: triage.acknowledge)
         }
 
         @objc func answer(_ sender: NSMenuItem) {

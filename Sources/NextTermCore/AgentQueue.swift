@@ -6,8 +6,8 @@ import Foundation
 /// window (WindowIndex), which holds herdr's agents by the same keys and targets. Built from what the last checks left:
 /// nothing runs to make it.
 ///
-/// Needs You comes first: what waits on a decision (a blocked herdr agent, a tab whose agent asks), then what finished
-/// and is not seen (herdr's done, what Next Term keeps unread, a tab's done mark), oldest first within each, as herdr's
+/// Needs You comes first: what waits on a decision (a blocked herdr agent, a tab whose agent asks), then what failed, then
+/// what finished and is not seen (herdr's done, what Next Term keeps unread, a tab's done mark), oldest first within each, as herdr's
 /// own priority sort orders them; the agent on screen is left out. The rest follow under one heading per place ("This
 /// Mac" first, then each host and herdr session), in the order they were given: herdr's agents in herdr's order, tabs in
 /// tab order.
@@ -52,6 +52,10 @@ public struct AgentQueue: Equatable, Sendable {
         public var action: String?
         /// Its tooltip in the menu.
         public var tooltip: String
+        /// The user acknowledged it (plan 050 R22): listed, without urgency. Set from the TriageBook.
+        public var acknowledged: Bool = false
+        /// The user snoozed it: out of Needs You until new activity. Set from the TriageBook.
+        public var snoozed: Bool = false
 
         public init(target: Target, key: String, name: String, group: String, state: TabState, words: String,
                     needsSince: TimeInterval? = nil, workSince: TimeInterval? = nil, onScreen: Bool = false,
@@ -77,18 +81,22 @@ public struct AgentQueue: Equatable, Sendable {
             return TabNotice.decisionState(action: action, question: question)
         }
 
-        /// 0: waits on a decision; 1: finished and not seen; 2: works; 3: idle.
+        /// 0: waits on a decision; 1: failed and not seen; 2: finished and not seen; 3: works; 4: idle.
         public var rank: Int {
             switch state {
             case .attention: return 0
-            case .done, .failed: return 1
-            case .working: return 2
-            case .idle: return 3
+            case .failed: return 1
+            case .done: return 2
+            case .working: return 3
+            case .idle: return 4
             }
         }
 
-        /// It needs the user: a decision, or a finish not seen.
-        public var needsYou: Bool { rank <= 1 }
+        /// It needs the user: a decision, or a failure or finish not seen.
+        public var needsYou: Bool { rank <= 2 }
+
+        /// It needs the user and was neither acknowledged nor snoozed: it carries the urgency mark.
+        public var urgent: Bool { needsYou && !acknowledged && !snoozed }
 
         /// How long it has waited ("waiting 4 min") or worked ("working 12 min") at `now`; nil under a minute.
         public func time(now: TimeInterval) -> String? {
@@ -101,7 +109,8 @@ public struct AgentQueue: Equatable, Sendable {
         /// the name selects it.
         public func menuTitle(now: TimeInterval?) -> String {
             let time = now.flatMap { self.time(now: $0) }
-            return "\(name) — " + ([words, time].compactMap { $0 }.joined(separator: " · "))
+            let quiet: String? = !needsYou ? nil : snoozed ? "snoozed" : acknowledged ? "acknowledged" : nil
+            return "\(name) — " + ([words, time, quiet].compactMap { $0 }.joined(separator: " · "))
         }
     }
 
@@ -146,8 +155,10 @@ public struct AgentQueue: Equatable, Sendable {
     public private(set) var groups: [Section]
 
     /// The queue of `items`, given tabs in tab order and each herdr's agents in herdr's order. An agent given twice (two
-    /// tabs on one herdr session) is one, on screen if either says so.
-    public init(_ given: [Item]) {
+    /// tabs on one herdr session) is one, on screen if either says so. With `book`, what the user did about each (plan 050
+    /// R22): an acknowledged agent stays in Needs You after the urgent ones, a snoozed one goes under its place, and each
+    /// waits from its last new activity.
+    public init(_ given: [Item], book: TriageBook? = nil) {
         var kept: [Item] = []
         var index: [String: Int] = [:]
         for item in given {
@@ -158,8 +169,16 @@ public struct AgentQueue: Equatable, Sendable {
             index[item.key] = kept.count
             kept.append(item)
         }
+        if let book {
+            for at in kept.indices where kept[at].needsYou {
+                let key = kept[at].key
+                kept[at].acknowledged = book.isAcknowledged(key)
+                kept[at].snoozed = book.isSnoozed(key)
+                if let since = book.since(key), since > (kept[at].needsSince ?? -.infinity) { kept[at].needsSince = since }
+            }
+        }
         items = kept
-        let waiting = Self.ordered(kept.filter(\.needsYou))
+        let waiting = Self.ordered(kept.filter { (item: Item) -> Bool in item.needsYou && !item.snoozed })
         needsYou = waiting.filter { !$0.onScreen }
         let listed = Set(needsYou.map(\.key))
         var sections: [Section] = []
@@ -175,10 +194,12 @@ public struct AgentQueue: Equatable, Sendable {
         groups = mine + sections.filter { $0.title != Self.thisMac }
     }
 
-    /// Most urgent first, then oldest first (an agent with no time after those with one), then as given.
+    /// Urgent before acknowledged, then most urgent kind first, then oldest first (an agent with no time after those
+    /// with one), then as given.
     static func ordered(_ items: [Item]) -> [Item] {
         items.enumerated().sorted { left, right in
             let (a, b) = (left.element, right.element)
+            if a.acknowledged != b.acknowledged { return !a.acknowledged }
             if a.rank != b.rank { return a.rank < b.rank }
             let (x, y) = (a.needsSince ?? .infinity, b.needsSince ?? .infinity)
             if x != y { return x < y }
