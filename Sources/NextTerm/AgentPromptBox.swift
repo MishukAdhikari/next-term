@@ -7,7 +7,9 @@ import NextTermCore
 /// box brings back what was sent last. Files dropped on it, or pasted from Finder, go in as their paths, quoted, as a
 /// drop on the terminal types them; on a server they are copied there first. An image pasted alone, or dropped (a file
 /// from Finder, a picture from a browser), becomes a chip over the text and goes with it on Return (plan 050 R37): the
-/// tab sends it the way its program takes images (TerminalTab.sendComposer). "/" at the start opens a menu of the agent's commands (SlashMenu): ↑ ↓ choose, Tab
+/// tab sends it the way its program takes images (TerminalTab.sendComposer). Review comments made in the window's diffs
+/// on files under the tab's folder show as an "N comments" chip and go before the next message's words (plan 050 R39);
+/// a click on the chip lists them. "/" at the start opens a menu of the agent's commands (SlashMenu): ↑ ↓ choose, Tab
 /// completes, Return sends; a command that opens a screen of the agent's own shows the terminal when sent from the chat.
 /// View › Prompt Box shows it for a tab; its key moves the keyboard between it and the terminal.
 final class AgentPromptBox: NSView, NSTextViewDelegate {
@@ -23,6 +25,8 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     private var noteHide: DispatchWorkItem?
     /// The images to send with the text, in the order they came.
     private(set) var attachments: [ChatAttachment] = []
+    /// The window's review comments on files under the tab's folder, before the image chips.
+    let reviewChip = ReviewCommentsChip()
     /// Return was pressed while an image was still being prepared: the message goes once all are ready.
     private var sendWhenReady = false
     /// A message with images is on its way (kept, copied to a server): Return waits for it.
@@ -85,6 +89,11 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         strip.spacing = 6
         strip.alignment = .centerY
         strip.translatesAutoresizingMaskIntoConstraints = false
+        strip.detachesHiddenViews = true
+        reviewChip.isHidden = true
+        reviewChip.target = self
+        reviewChip.action = #selector(showReview)
+        strip.addArrangedSubview(reviewChip)
         stripScroll.documentView = strip
         stripScroll.drawsBackground = false
         stripScroll.hasHorizontalScroller = true
@@ -93,7 +102,7 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         stripScroll.borderType = .noBorder
         stripScroll.isHidden = true
         stripScroll.translatesAutoresizingMaskIntoConstraints = false
-        stripScroll.setAccessibilityLabel("Images to send")
+        stripScroll.setAccessibilityLabel("Sent with the message")
         noteLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         noteLabel.textColor = Theme.system(.secondaryLabel)
         noteLabel.isHidden = true
@@ -141,6 +150,7 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
             send.heightAnchor.constraint(equalToConstant: 22),
         ])
         setAccessibilityElement(false)
+        NotificationCenter.default.addObserver(self, selector: #selector(reviewChanged(_:)), name: ReviewDraft.changed, object: nil)
         refreshPlaceholder()
         textChanged()
     }
@@ -148,6 +158,11 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override var isFlipped: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        refreshReview()
+    }
 
     /// "Message Claude Code", or "Type a command" with no agent in the tab.
     func refreshPlaceholder() {
@@ -159,6 +174,7 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
             textView.placeholder = placeholder
             textView.setAccessibilityHelp(placeholder)
         }
+        refreshReview() // the tab may be in another folder now
     }
 
     // MARK: sending
@@ -168,12 +184,14 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     /// Return: the text as one paste, then Return a moment later (as `send_to_tab` does), and the box empties. With
     /// images, it waits until every chip is ready, then the tab sends them and the text as one prompt; a send that
     /// fails keeps the text and the chips, and says why.
+    /// Review comments in the chip go first, as the diff's Send words them, and are cleared only once the message went.
     func submit() {
         let text = textView.string
         if !attachments.isEmpty { return submitWithImages(text) }
         guard let tab, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, MCPControl.canType(tab) else { return }
+        let review: [ReviewComment] = reviewToSend(with: text)
         tab.view.onKeyboard?() // the user's own input, as a key in the terminal is
-        tab.view.typeText(text)
+        tab.view.typeText(ReviewComments.message(review, text: text, relativeTo: canonicalPath(tab.directory)))
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak tab] in
             guard let tab, MCPControl.canType(tab) else { return }
             tab.view.send(txt: "\r")
@@ -181,6 +199,7 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         last = text
         textView.string = ""
         textChanged()
+        reviewSent(review)
         onSent?(text, command(in: text))
     }
 
@@ -195,8 +214,10 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         let sent: [UUID] = attachments.map(\.id)
         let images: [ChatImage] = attachments.compactMap(\.image)
         let names: [String] = attachments.filter(\.isReady).map(\.name)
+        let review: [ReviewComment] = reviewToSend(with: text)
+        let message: String = ReviewComments.message(review, text: text, relativeTo: canonicalPath(tab.directory))
         textChanged()
-        tab.sendComposer(text: text, images: images, names: names) { [weak self] note in
+        tab.sendComposer(text: message, images: images, names: names) { [weak self] note in
             guard let self else { return }
             self.sending = false
             if let note {
@@ -210,6 +231,7 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
             // Only what was sent goes: words typed meanwhile stay.
             if self.textView.string == text { self.textView.string = "" }
             self.textChanged()
+            self.reviewSent(review)
             self.onSent?(text, self.command(in: text))
         }
     }
@@ -272,14 +294,59 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
 
     private func rebuildStrip() {
         let kept: [UUID: AttachmentChip] = Dictionary(uniqueKeysWithValues: strip.arrangedSubviews.compactMap { $0 as? AttachmentChip }.map { ($0.id, $0) })
-        for view in strip.arrangedSubviews { strip.removeArrangedSubview(view); view.removeFromSuperview() }
+        for view in strip.arrangedSubviews where view is AttachmentChip { strip.removeArrangedSubview(view); view.removeFromSuperview() }
         for attachment in attachments {
             let chip = kept[attachment.id] ?? AttachmentChip(attachment.id) { [weak self] in self?.removeAttachment($0) }
             chip.show(attachment)
             strip.addArrangedSubview(chip)
         }
-        stripScroll.isHidden = attachments.isEmpty
+        stripScroll.isHidden = attachments.isEmpty && reviewChip.isHidden
         fitHeight()
+    }
+
+    // MARK: review comments
+
+    /// The window's draft review, when it has one.
+    private var draft: ReviewDraft? { ReviewDraft.existing(window) }
+
+    /// The comments the chip counts: the draft's on files under the tab's folder.
+    var reviewComments: [ReviewComment] {
+        guard let tab, let draft else { return [] }
+        return ReviewComments.under(canonicalPath(tab.directory), draft.comments)
+    }
+
+    /// The comments a message of `text` carries, looked for again in their files: none for a command.
+    private func reviewToSend(with text: String) -> [ReviewComment] {
+        guard let tab, let draft, ReviewComments.carries(text) else { return [] }
+        return draft.comments(under: canonicalPath(tab.directory))
+    }
+
+    /// The message went: the comments it carried go from the draft (the chip follows its notification).
+    private func reviewSent(_ review: [ReviewComment]) {
+        guard !review.isEmpty else { return }
+        draft?.sent(review)
+    }
+
+    @objc private func reviewChanged(_ notification: Notification) {
+        guard let changed = notification.object as? NSWindow, changed === window else { return }
+        refreshReview()
+    }
+
+    private func refreshReview() {
+        let count: Int = reviewComments.count
+        reviewChip.show(count: count)
+        let hidden: Bool = count == 0
+        guard reviewChip.isHidden != hidden || stripScroll.isHidden != (attachments.isEmpty && hidden) else { return }
+        reviewChip.isHidden = hidden
+        stripScroll.isHidden = attachments.isEmpty && hidden
+        fitHeight()
+    }
+
+    /// The chip's click: the review's own list, with Edit, Delete, Send and Discard.
+    @objc private func showReview() {
+        guard let draft, !draft.comments.isEmpty else { return NSSound.beep() }
+        draft.reanchor()
+        ReviewList.show(draft: draft, anchor: reviewChip)
     }
 
     /// A line over the text for a few seconds: why an image was left out, or a send did not go.
@@ -570,6 +637,61 @@ final class PromptTextView: NSTextView {
         let origin = textContainerOrigin
         text.draw(with: NSRect(x: origin.x, y: origin.y, width: bounds.width - origin.x, height: bounds.height),
                   options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
+}
+
+/// The composer's "N comments" chip (plan 050 R39): the review comments that go with the next message.
+final class ReviewCommentsChip: NSButton {
+    private(set) var count = 0
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isBordered = false
+        bezelStyle = .regularSquare
+        setButtonType(.momentaryChange)
+        refusesFirstResponder = true
+        image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+        imagePosition = .imageLeading
+        contentTintColor = Theme.system(.secondaryLabel)
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: AttachmentChip.height).isActive = true
+        toolTip = "Review comments on files in this folder. They go before your next message; click to see or change them."
+    }
+
+    convenience init() { self.init(frame: NSRect(x: 0, y: 0, width: 110, height: AttachmentChip.height)) }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// "1 comment", "2 comments".
+    var words: String { count == 1 ? "1 comment" : "\(count) comments" }
+
+    func show(count: Int) {
+        guard count != self.count || attributedTitle.length == 0 else { return }
+        self.count = count
+        attributedTitle = NSAttributedString(string: " " + words, attributes: [
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium), .foregroundColor: Theme.system(.text),
+        ])
+        setAccessibilityLabel(count == 1 ? "1 review comment to send" : "\(count) review comments to send")
+        setAccessibilityHelp("Shows the comments")
+        invalidateIntrinsicContentSize()
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let size = super.intrinsicContentSize
+        return NSSize(width: size.width + 16, height: AttachmentChip.height)
+    }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
+        Theme.system(.label).withAlphaComponent(0.05).setFill()
+        path.fill()
+        Theme.system(.separator).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+        super.draw(dirtyRect)
     }
 }
 

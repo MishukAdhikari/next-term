@@ -93,6 +93,28 @@ public enum ReviewComments {
         return AgentPrompt.sanitize(parts.joined(separator: "\n\n"))
     }
 
+    /// The comments on files under `folder` (the tab's folder, canonical): what a message from that tab carries
+    /// (plan 050 R39). A comment on a file elsewhere waits for a tab there, or for the diff's own Send.
+    public static func under(_ folder: String, _ comments: [ReviewComment]) -> [ReviewComment] {
+        let base: String = folder.hasSuffix("/") && folder.count > 1 ? String(folder.dropLast()) : folder
+        return comments.filter { base == "/" || $0.path == base || $0.path.hasPrefix(base + "/") }
+    }
+
+    /// Whether a composer message takes the review comments before it: not an agent's command ("/compact") or a
+    /// shell line ("!ls"), which the comments in front would break.
+    public static func carries(_ text: String) -> Bool {
+        guard let first = text.first(where: { !$0.isWhitespace }) else { return true }
+        return first != "/" && first != "!"
+    }
+
+    /// One message: the review's prompt for `comments`, a blank line, then what the user wrote (plan 050 R39). With
+    /// no words, the review alone.
+    public static func message(_ comments: [ReviewComment], text: String, relativeTo base: String) -> String {
+        guard !comments.isEmpty else { return text }
+        let review: String = prompt(comments, relativeTo: base)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? review : review + "\n\n" + text
+    }
+
     /// What a diff of `path` shows for the comments: the lines marked on each side (the file's lines now for comments
     /// on it, removed lines by their old numbers) and each comment's note, in one line, after its last line. Outdated
     /// comments show nothing: their lines are not where they were.

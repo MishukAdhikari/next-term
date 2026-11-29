@@ -4,7 +4,9 @@ import NextTermCore
 /// Review comments (plan 039 U3), in a repository of its own: lines selected in a file's uncommitted diff offer
 /// Comment; two comments make Review (2); lines added above move a comment with its lines, and one whose lines
 /// changed is outdated; the review goes to a program as one bracketed paste and Return, and is empty after. The
-/// program is a stand-in that turns bracketed paste on and writes what it reads to a file.
+/// program is a stand-in that turns bracketed paste on and writes what it reads to a file. Then the composer (plan 050
+/// R39): its chip counts the comments under the tab's folder, a failed send keeps them, and the next message carries
+/// them before its words.
 extension SelfTest {
     static func reviewCommentsChecks() async {
         guard let app = AppDelegate.shared, let git = GitRunner.locateGit() else { return }
@@ -129,6 +131,8 @@ extension SelfTest {
               "review: it goes to the program as one paste, then Return", text.debugDescription)
         check(draft.comments.isEmpty && room.review.isHidden, "review: sent, the review is empty and Review is gone")
 
+        await composerReviewChecks(holder: holder, tab: tab, file: file, got: got)
+
         // The All files page marks a commented file's lines too.
         if let gitDiff = holder.editorArea.activeGitDiff {
             draft.add(ReviewComment(path: canonicalPath(file.path), lines: 5...5, quoted: "line two", note: "On the page", inFile: true))
@@ -140,5 +144,60 @@ extension SelfTest {
         } else {
             check(false, "review: the All files page marks the commented lines", "no Git Diff tab")
         }
+    }
+
+    /// Two comments on the file and one on a file outside the tab's folder: the composer's chip reads "2 comments". A
+    /// send that fails (an image to a server tab with no server) keeps all three; the next message goes to the stand-in
+    /// as one paste with both quotes, then the words, and only those two leave the draft.
+    static func composerReviewChecks(holder: TerminalWindowController, tab: TerminalTab, file: URL, got: String) async {
+        guard let window = holder.window, let group = holder.groups.first(where: { $0.contains(tab) }) else {
+            return check(false, "review in the composer: the tab's pane")
+        }
+        let pane = group.paneView(tab)
+        pane.setPromptBox(shown: true)
+        defer { pane.setPromptBox(shown: false) }
+        guard let box = pane.promptBox else { return check(false, "review in the composer: the prompt box shows") }
+        let draft = ReviewDraft.of(window)
+        let path: String = canonicalPath(file.path)
+        // The file has three lines added at the top now: "line two" is line 5, "line 7" line 10.
+        draft.add(ReviewComment(path: path, lines: 5...5, quoted: "line two", note: "Spell it as a digit", inFile: true))
+        draft.add(ReviewComment(path: path, lines: 10...10, quoted: "line 7", note: "Keep this one too", inFile: true))
+        let outside = ReviewComment(path: "/nt-selftest-elsewhere/b.txt", lines: 1...1, quoted: "x", note: "Not this folder", inFile: false)
+        draft.add(outside)
+        check(await wait(3) { !box.reviewChip.isHidden && box.reviewChip.words == "2 comments" },
+              "review in the composer: the chip counts the comments under the tab's folder",
+              "hidden \(box.reviewChip.isHidden), \(box.reviewChip.words)")
+
+        // A failed send: nothing goes, and every comment stays.
+        if let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==") {
+            TerminalTab.composerWayForTest = .copyToServer
+            box.attach(data: png)
+            _ = await wait(4) { box.attachments.count == 1 && box.attachments.allSatisfy(\.isReady) }
+            box.text = "fix these"
+            box.submit()
+            let noted: Bool = await wait(5) { box.note != nil }
+            TerminalTab.composerWayForTest = nil
+            check(noted && draft.comments.count == 3 && box.reviewChip.words == "2 comments" && box.text == "fix these",
+                  "review in the composer: a send that fails keeps the comments",
+                  "note \(box.note.debugDescription), comments \(draft.comments.count), chip \(box.reviewChip.words)")
+            for attachment in box.attachments { box.removeAttachment(attachment.id) }
+        }
+
+        func read() -> Data { (try? Data(contentsOf: URL(fileURLWithPath: got))) ?? Data() }
+        let before: Int = read().count
+        box.text = "fix these"
+        box.submit()
+        let arrived: Bool = await wait(5) { read().count > before && read().last == 0x0D }
+        let text: String = String(decoding: read().dropFirst(before), as: UTF8.self)
+        let quotes: Bool = text.contains("src/app.txt:5") && text.contains("Spell it as a digit")
+            && text.contains("src/app.txt:10") && text.contains("Keep this one too")
+        let order: Bool = (text.range(of: "Keep this one too")?.upperBound).map { end in text.range(of: "fix these").map { $0.lowerBound > end } ?? false } ?? false
+        check(arrived && quotes && order && !text.contains("Not this folder")
+              && text.hasPrefix("\u{1b}[200~Review comments on your changes:") && text.hasSuffix("fix these\u{1b}[201~\r"),
+              "review in the composer: the message goes as one prompt, both quotes then the words", text.debugDescription)
+        check(await wait(3) { box.reviewChip.isHidden } && draft.comments == [outside],
+              "review in the composer: sent, the chip goes and only the comments sent leave the draft",
+              "chip \(box.reviewChip.isHidden), left \(draft.comments.map(\.note))")
+        draft.clear()
     }
 }

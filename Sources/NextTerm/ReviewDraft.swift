@@ -51,6 +51,21 @@ final class ReviewDraft {
         posted()
     }
 
+    /// What a message from a tab in `folder` carries (plan 050 R39): the comments on files under it, each looked for
+    /// again in its file first.
+    func comments(under folder: String) -> [ReviewComment] {
+        reanchor()
+        return ReviewComments.under(folder, comments)
+    }
+
+    /// Once a send went: the comments it carried go; ones made or kept elsewhere meanwhile stay.
+    func sent(_ sent: [ReviewComment]) {
+        let ids: Set<UUID> = Set(sent.map(\.id))
+        guard comments.contains(where: { ids.contains($0.id) }) else { return }
+        comments.removeAll { ids.contains($0.id) }
+        posted()
+    }
+
     /// Each comment looked for again in its file as it is on disk now (each file read once).
     func reanchor() {
         var files: [String: [String]?] = [:]
@@ -111,14 +126,15 @@ enum ReviewUI {
     static func send(_ draft: ReviewDraft, to tab: TerminalTab) {
         draft.reanchor()
         guard !draft.comments.isEmpty, MCPControl.canType(tab), tab.view.getTerminal().bracketedPasteMode else { return NSSound.beep() }
-        let text = ReviewComments.prompt(draft.comments, relativeTo: canonicalPath(tab.directory))
+        let sent: [ReviewComment] = draft.comments
+        let text = ReviewComments.prompt(sent, relativeTo: canonicalPath(tab.directory))
         tab.view.onKeyboard?()
         tab.view.typeText(text)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak tab] in
             guard let tab, MCPControl.canType(tab) else { return }
             tab.view.send(txt: "\r") // a key, not a paste: the agent sends what was pasted
         }
-        draft.clear()
+        draft.sent(sent)
     }
 }
 
