@@ -118,11 +118,14 @@ final class LiveChatFeed {
         guard pid > 0 else { return }
         let agent = self.agent, kind = tab.localAgent, resumed = tab.localAgent?.resumedID(in: tab.status.command)
         let folder = tab.directory, home = LiveChatWatch.home
+        // Another agent in the same folder writes a session there too: the files other tabs follow are theirs.
+        let taken: Set<String> = agent == .commandCode ? LiveChatWatch.followed(except: tabID) : []
         if agent == .opencode { return lookOpencode(tab, pid: pid, named: tab.shownSessionID ?? resumed, folder: folder, home: home) }
         Self.queue.async { [weak self] in
             // A session written to since the agent started (its process's start, a little before): not an older one.
             let since = (ProcessInspector.startTime(of: pid) ?? .distantPast).addingTimeInterval(-5)
-            let found = Self.locate(agent: agent, kind: kind, pid: pid, resumed: resumed, folder: folder, since: since, home: home)
+            let found = Self.locate(agent: agent, kind: kind, pid: pid, resumed: resumed, folder: folder, since: since, taken: taken,
+                                    home: home)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.follow(found) }
             }
@@ -130,7 +133,7 @@ final class LiveChatFeed {
     }
 
     nonisolated static func locate(agent: LiveChat.Agent, kind: AgentKind?, pid: Int32, resumed: String?, folder: String,
-                                   since: Date, home: String) -> String? {
+                                   since: Date, taken: Set<String> = [], home: String) -> String? {
         switch agent {
         case .claude:
             guard let kind else { return nil }
@@ -139,7 +142,7 @@ final class LiveChatFeed {
             guard let kind else { return nil }
             return AgentUsageWatch.transcriptPath(kind: .codex, agent: kind, pid: pid, resumed: resumed, home: home).path
         case .commandCode:
-            return LiveChat.commandCodeFile(folder: folder, since: since, id: resumed, home: home)
+            return LiveChat.commandCodeFile(folder: folder, since: since, id: resumed, taken: taken, home: home)
         case .opencode:
             return nil // a store, not a file: lookOpencode
         }
@@ -451,6 +454,11 @@ enum LiveChatWatch {
         feeds[tab.id] = feed
         feed.start()
         return feed
+    }
+
+    /// The files the other tabs' feeds follow: theirs, not `tabID`'s.
+    static func followed(except tabID: UUID) -> Set<String> {
+        Set(feeds.values.filter { $0.tabID != tabID }.compactMap(\.path))
     }
 
     /// The tab's feed, if a chat view started one; never starts one.

@@ -451,8 +451,10 @@ public enum LiveChat {
 
     /// The session file a Command Code tab writes: `id`'s when its line resumed one, else the newest transcript (not its
     /// checkpoints or prompts files) whose header's folder is `folder` and that was written since `since`, the time the
-    /// agent started. In ~/.commandcode/projects/<project>/<id>.jsonl.
-    public static func commandCodeFile(folder: String, since: Date, id: String? = nil, home: String = NSHomeDirectory()) -> String? {
+    /// agent started. In ~/.commandcode/projects/<project>/<id>.jsonl. A file in `taken` is another tab's session (a second
+    /// agent in the same folder): never this one's newest.
+    public static func commandCodeFile(folder: String, since: Date, id: String? = nil, taken: Set<String> = [],
+                                       home: String = NSHomeDirectory()) -> String? {
         let base = (home as NSString).appendingPathComponent(".commandcode/projects")
         guard let projects = try? FileManager.default.contentsOfDirectory(atPath: base) else { return nil }
         let want = canonicalPath(folder)
@@ -469,7 +471,7 @@ public enum LiveChat {
             guard let files = try? FileManager.default.contentsOfDirectory(atPath: directory) else { continue }
             for file in files where file.hasSuffix(".jsonl") && !file.dropLast(6).contains(".") {
                 let path = (directory as NSString).appendingPathComponent(file)
-                guard let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date, date >= since,
+                guard !taken.contains(path), let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date, date >= since,
                       date > (best?.date ?? .distantPast),
                       let head = AgentSessions.readHead(path, bytes: 8192),
                       let first = head.split(separator: 0x0A, maxSplits: 1).first,

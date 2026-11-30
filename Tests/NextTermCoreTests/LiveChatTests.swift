@@ -206,6 +206,13 @@ import Testing
         #expect(LiveChat.commandCodeFile(folder: folder, since: since, id: "old", home: home.path)?.hasSuffix("/old.jsonl") == true)
         #expect(LiveChat.commandCodeFile(folder: folder, since: Date().addingTimeInterval(5), home: home.path) == nil)
         #expect(LiveChat.commandCodeFile(folder: folder, since: since, id: "../x", home: home.path) == nil)
+        // A second agent in the same folder: the file another tab follows is its own, so this one finds the next newest.
+        let newest: String = project.appendingPathComponent("new.jsonl").path
+        try write("mine", cwd: folder, ago: 60)
+        #expect(LiveChat.commandCodeFile(folder: folder, since: since, taken: [newest], home: home.path)?.hasSuffix("/mine.jsonl") == true)
+        #expect(LiveChat.commandCodeFile(folder: folder, since: since, taken: [newest, project.appendingPathComponent("mine.jsonl").path,
+                                                                                project.appendingPathComponent("old.jsonl").path],
+                                         home: home.path) == nil)
     }
 
     /// Items as the renderer's blocks: a result goes into its call's row, a call with no result runs until a turn end,
