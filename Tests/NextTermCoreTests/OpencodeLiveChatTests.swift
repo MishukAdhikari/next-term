@@ -258,4 +258,39 @@ import Testing
         #expect(LiveChat.Opencode.locate(folder: project, since: since, named: nil, taken: [d], home: home)
                     == .storage(folder: storage, session: "ses_c"))
     }
+
+    /// Two OpenCode agents in one folder, one chat never opened: its session, claimed by the look at every agent tab, is
+    /// never the other tab's even when it is the newest; a session the title names moves the claim.
+    @Test func anOpencodeTabWithoutAChatStillKeepsItsSession() throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let path = home + "/.local/share/opencode/opencode.db"
+        try fixture(path)
+        let since = Date(timeIntervalSince1970: 5)
+        let a: LiveChat.Opencode.Source = .database(path: path, session: "ses_a")
+        let b: LiveChat.Opencode.Source = .database(path: path, session: "ses_b")
+        let claims = AgentSessionClaims()
+        func find(named: String? = nil) -> (AgentSessionClaims.Taken) -> AgentSessionClaims.Session? {
+            { taken in
+                LiveChat.Opencode.locate(folder: self.project, since: since, named: named, taken: taken.opencode, home: home)
+                    .map(AgentSessionClaims.Session.opencode)
+            }
+        }
+        func holds(named: String?) -> (AgentSessionClaims.Session) -> Bool {
+            { session in
+                guard let named, case .opencode(let source) = session else { return true }
+                return source.session == named
+            }
+        }
+        // Tab A (no chat) claims the folder's only session.
+        #expect(claims.settle("A", pid: 10, holds: holds(named: nil), find: find()) == .opencode(a))
+        // Tab B's agent starts a session, then A writes again so its session is the newest: B's feed finds its own.
+        try exec(path, "INSERT INTO session VALUES ('ses_b', NULL, '\(project)', 'Other', NULL, 1500, 9500, NULL);")
+        try exec(path, "UPDATE session SET time_updated = 9900 WHERE id = 'ses_a';")
+        #expect(claims.find("B", pid: 20, find()) == .opencode(b))
+        #expect(claims.settle("A", pid: 10, holds: holds(named: nil), find: find()) == .opencode(a))
+        #expect(claims.taken(except: "B").opencode == [a] && claims.taken(except: "A").opencode == [b])
+        // A's title names B's old session after a switch inside OpenCode: the claim follows the title.
+        #expect(claims.settle("A", pid: 10, holds: holds(named: "ses_b"), find: find(named: "ses_b")) == .opencode(b))
+    }
 }

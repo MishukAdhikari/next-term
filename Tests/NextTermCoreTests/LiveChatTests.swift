@@ -215,6 +215,51 @@ import Testing
                                          home: home.path) == nil)
     }
 
+    /// Two Command Code agents in one folder, one chat never opened: the look at every agent tab claims that tab's file
+    /// without a feed, and the other's feed then finds its own; the claim stays the tab's however new the other's file.
+    @Test func aCommandCodeTabWithoutAChatStillKeepsItsSession() throws {
+        let home = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("nt-claims-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let project = home.appendingPathComponent(".commandcode/projects/p")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let folder = canonicalPath(home.path)
+        func write(_ id: String, ago: TimeInterval) throws -> String {
+            let url = project.appendingPathComponent(id + ".jsonl")
+            try (line(["type": "session", "id": id, "cwd": folder]) + "\n").write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-ago)], ofItemAtPath: url.path)
+            return url.path
+        }
+        let since = Date().addingTimeInterval(-600)
+        let claims = AgentSessionClaims()
+        func find(_ taken: AgentSessionClaims.Taken) -> AgentSessionClaims.Session? {
+            LiveChat.commandCodeFile(folder: folder, since: since, taken: taken.files, home: home.path).map(AgentSessionClaims.Session.file)
+        }
+        func holds(_ session: AgentSessionClaims.Session) -> Bool {
+            if case .file(let path) = session { return isRegularFile(path) }
+            return false
+        }
+        // Tab A (no chat) wrote first: the look claims its file.
+        let a = try write("a", ago: 60)
+        #expect(claims.settle("A", pid: 10, holds: holds, find: find) == .file(a))
+        // Tab B's agent writes a newer file; A's claim holds, and B's feed finds its own, not A's.
+        let b = try write("b", ago: 5)
+        #expect(claims.settle("A", pid: 10, holds: holds, find: find) == .file(a))
+        #expect(claims.find("B", pid: 20, find) == .file(b))
+        // A writes again, now the folder's newest: B's feed still follows its own file.
+        _ = try write("a", ago: 0)
+        #expect(claims.find("B", pid: 20, find) == .file(b))
+        #expect(claims.taken(except: "B").files == [a] && claims.taken(except: "A").files == [b])
+        // Nothing found keeps the claim there was; a look that may not find yet only reads it.
+        #expect(claims.find("B", pid: 20) { _ in nil } == nil && claims.session(of: "B", pid: 20) == .file(b))
+        #expect(claims.settle("C", pid: 30, holds: holds, find: nil) == nil)
+        // A new run of A's agent claims again; A's tab closed frees its file.
+        #expect(claims.session(of: "A", pid: 11) == nil)
+        claims.release("A")
+        #expect(claims.find("B", pid: 20, find) == .file(a))
+        claims.keep(only: [])
+        #expect(claims.taken(except: "Z") == AgentSessionClaims.Taken())
+    }
+
     /// Items as the renderer's blocks: a result goes into its call's row, a call with no result runs until a turn end,
     /// an edit is followed by its change and a to-do list by its plan.
     @Test func itemsBecomeBlocksWithResultsInTheirRows() {
