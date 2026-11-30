@@ -130,6 +130,16 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate, NSAccessibilityCusto
     /// Where the column starts, from the view's leading edge: the composer lines up with it.
     var columnLeading: CGFloat { textView.textContainerOrigin.x }
 
+    /// Another size (a window merged into another's tab group and its tab bar over it, full screen, a pane split): the
+    /// text wraps again and the view's top moves. While the user reads above the end, the block at the top is taken here,
+    /// before anything is laid out at the new size, and put back at the top once it is (layout).
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size, !followsEnd, pendingPlace == nil, window != nil, sizeAnchor == nil, let top = topBlock() {
+            sizeAnchor = top
+        }
+        super.setFrameSize(newSize)
+    }
+
     override func layout() {
         // The column first, so the text is laid out once at its new width.
         let column = ChatColumn.layout(width: Double(bounds.width))
@@ -147,6 +157,14 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate, NSAccessibilityCusto
         // edge with a scroller along the bottom.
         let visible = scrollView.contentSize.width
         if visible > 0, textView.frame.width != visible { textView.setFrameSize(NSSize(width: visible, height: textView.frame.height)) }
+        // Another size: the block the user read at the top goes back there (setFrameSize took it).
+        if let kept = sizeAnchor, visible > 0 {
+            sizeAnchor = nil
+            if pendingPlace == nil, top(of: kept.id) != nil {
+                restore(kept, raisesJump: false)
+                followsEnd = false
+            }
+        }
         // A chat built again: back to where the user was reading, now that the text has its width.
         if let place = pendingPlace, window != nil, visible > 0 {
             pendingPlace = nil
@@ -575,6 +593,8 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate, NSAccessibilityCusto
     private var userScrolling = false
     /// Whether the view was at the end when it last scrolled: a change of the view's own height keeps it there.
     private var followsEnd = true
+    /// The block at the top as the view's size changed, to put back once it is laid out at the new size.
+    private var sizeAnchor: (id: String, offset: CGFloat)?
 
     @objc private func liveScrollStarted() { userScrolling = true }
 
