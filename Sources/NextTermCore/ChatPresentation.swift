@@ -199,6 +199,7 @@ public enum ChatPresentation {
                              expanded: tool.expanded, children: tool.children)
         shown.waiting = tool.waiting
         shown.started = tool.started
+        shown.background = tool.background
         return shown
     }
 

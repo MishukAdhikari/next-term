@@ -137,6 +137,8 @@ extension LiveChat {
         var children: [ChatBlock] = []
         /// The pictures its call's answers hold.
         var images: [ChatPicture] = []
+        /// A tool call left running in the background (Background.calls).
+        var background = false
         /// A summary row's or a closing line's words.
         var text: String?
         var count: Int?
@@ -259,6 +261,7 @@ extension LiveChat {
                     inputs.answered = call.id.flatMap { answered[$0] }
                     inputs.children = children
                     inputs.images = call.id.flatMap { pictures[$0] } ?? []
+                    inputs.background = call.background || call.id.map(background.calls.contains) == true
                     blocks += builder.cached(inputs) { LiveChat.toolBlocks(item, call, inputs) }
                 case .result, .change, .ended, .launched, .images:
                     break
@@ -325,6 +328,7 @@ extension LiveChat {
         var tool = ChatTool(callID: callID, title: title(call), kind: toolKind(call.name), status: status,
                             output: inputs.output ?? "", expanded: inputs.expanded, children: inputs.children)
         tool.started = call.started
+        tool.background = inputs.background
         var blocks: [ChatBlock] = [ChatBlock(id: item.id, content: .tool(tool), images: inputs.images)]
         if status == .rejected {
             blocks.append(ChatBlock(id: item.id + "#rejected", content: .quiet(.rejected)))

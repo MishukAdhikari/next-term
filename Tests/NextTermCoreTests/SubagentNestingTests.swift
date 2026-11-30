@@ -262,6 +262,31 @@ import Testing
         #expect(Self.turnLines(blocks) == ["Done in 1\u{00A0}s"])
     }
 
+    /// A background command stays open until its notice, but never waits on the user: with it running and a command
+    /// asked about, the card takes the asked one, preview and all, as if it were the only call open.
+    @Test func aBackgroundCommandIsNeverTheCallTheCardAsksAbout() {
+        let records: [[String: Any]] = [
+            Self.user("Serve, then clean"),
+            Self.call("bash_1", "Bash", ["command": "npm run dev", "run_in_background": true]),
+            Self.result("bash_1", "Command running in background with ID: b9", details: ["backgroundTaskId": "b9"]),
+            Self.call("bash_2", "Bash", ["command": "rm -rf build"]),
+        ]
+        let blocks = LiveChat.blocks(Self.items(records))
+        #expect(Self.tool(blocks, "bash_1")?.background == true && Self.tool(blocks, "bash_1")?.status == .inProgress)
+        #expect(Self.tool(blocks, "bash_2")?.background == false)
+        #expect(ChatDecision.waitingTool(in: blocks, callID: nil, question: "Do you want to proceed?")?.callID == "bash_2")
+        // A Task started in the background, answered only that it launched, is left out the same way.
+        let task: [[String: Any]] = [
+            Self.user("Watch and edit"),
+            Self.call("task_1", "Task", ["description": "Watch the build"]),
+            Self.result("task_1", "Async agent launched", details: ["status": "async_launched", "agentId": "a1"]),
+            Self.call("edit_1", "Edit", ["file_path": "/work/a.swift", "old_string": "a", "new_string": "b"]),
+        ]
+        let launched = LiveChat.blocks(Self.items(task))
+        #expect(Self.tool(launched, "task_1")?.background == true)
+        #expect(ChatDecision.waitingTool(in: launched, callID: nil)?.callID == "edit_1")
+    }
+
     @Test func aNoticeOfATaskNotSeenStartingStaysAQuietRow() {
         let blocks = LiveChat.blocks(Self.items([Self.notice("zz", summary: "Agent \"Old\" completed")]))
         #expect(Self.quiet(blocks, .notification).map(\.text) == ["Agent \"Old\" completed"])

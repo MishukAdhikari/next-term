@@ -100,6 +100,9 @@ public struct ChatTool: Equatable, Sendable {
     public var waiting = false
     /// When the agent made the call, when its file says (a live chat's): the working row's time counts from it.
     public var started: Date? = nil
+    /// Left running in the background (run_in_background, or answered that it went on there): it stays open until its
+    /// notice ends it, but never waits on the user, so the card never takes it for the call it asks about.
+    public var background = false
 
     public init(callID: String, title: String, kind: String, status: ACPSession.ToolCall.Status, output: String, expanded: Bool,
                 children: [ChatBlock] = []) {
@@ -117,6 +120,7 @@ public struct ChatTool: Equatable, Sendable {
         var tool = ChatTool(callID: callID, title: title, kind: kind, status: status, output: output, expanded: expanded, children: children)
         tool.waiting = waiting
         tool.started = started
+        tool.background = background
         return tool
     }
 
