@@ -836,6 +836,12 @@ final class LiveChatView: NSView {
         window.makeFirstResponder(card)
     }
 
+    /// Where the keyboard goes when this chat is switched to: the question's card while one shows and no draft waits
+    /// (as when it appears, R17), else the composer.
+    var keyboardView: NSView {
+        !card.isHidden && composer.textView.string.isEmpty ? card : composer.textView
+    }
+
     /// The card goes; the keyboard it had goes back to the composer.
     private func hideCard() {
         guard !card.isHidden else { return }

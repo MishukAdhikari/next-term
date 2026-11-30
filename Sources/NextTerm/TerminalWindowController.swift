@@ -26,6 +26,11 @@ final class TerminalWindow: NSWindow {
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
         // A tab an agent opened that the user hasn't chosen takes no keyboard, whatever asks for it (AgentArrival).
         if let view = responder as? NextTermView, view.awaitsChoice { return false }
+        // A terminal its pane's chat covers (a tab switch, Go to Next Agent Needing You, a link): the keyboard goes to the
+        // chat the user sees, never to the hidden terminal.
+        if let view = responder as? NextTermView, let pane = view.superview as? PaneView, pane.showsChat, let chat = pane.liveChat {
+            return makeFirstResponder(chat.keyboardView)
+        }
         let made = super.makeFirstResponder(responder)
         if made { onFirstResponderChange?(firstResponder) }
         return made
