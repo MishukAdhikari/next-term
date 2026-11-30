@@ -110,6 +110,17 @@ extension SelfTest {
         check(await wait(6) { queue.queue.isEmpty && queue.queue.flight == nil } && box.queueView.shownWords.isEmpty,
               "message queue: emptied, the rows go")
         _ = await wait(1) { box.queueView.isHidden }
+        // A message queued while the last row fades out: the rows come back, not left see-through.
+        let probe = MessageQueue(messages: [.init(text: "probe")])
+        box.queueView.show(probe, editing: nil)
+        _ = await wait(0.4) { false }
+        box.queueView.show(MessageQueue(), editing: nil)
+        box.queueView.show(probe, editing: nil)
+        _ = await wait(MessageQueueView.fade * 3) { false }
+        check(!box.queueView.isHidden && box.queueView.alphaValue > 0.99,
+              "message queue: a message queued while the rows fade out shows", "alpha \(box.queueView.alphaValue)")
+        box.queueView.show(queue.queue, editing: nil)
+        _ = await wait(1) { box.queueView.isHidden }
 
         // Edit with ↑, Delete, Send now.
         works(true)

@@ -18,6 +18,9 @@ final class MessageQueueView: NSView {
     /// The rows in the order shown.
     private(set) var order: [UUID] = []
 
+    /// Fading out after the last row went: a message queued meanwhile fades it back in.
+    private var hiding = false
+
     static let fade: TimeInterval = 0.18
     private static var fades: Bool { !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
@@ -94,7 +97,17 @@ final class MessageQueueView: NSView {
         pausedLabel.stringValue = queue.messages.first?.failure != nil ? "Queue paused: the first message was not sent" : "Queue paused"
         let hidden: Bool = queue.isEmpty
         if hidden != isHidden {
-            if hidden { fadeOut(self, remove: false) } else { isHidden = false; fadeIn(self) }
+            if hidden {
+                hiding = true
+                fadeOut(self, remove: false)
+            } else {
+                isHidden = false
+                fadeIn(self)
+            }
+        } else if !hidden, hiding {
+            // Queued while it faded out: back in, not left see-through.
+            hiding = false
+            fadeIn(self)
         }
         setAccessibilityLabel(queue.isEmpty ? "Queued messages" : "Queued messages: " + (queue.countWords ?? ""))
     }
@@ -117,6 +130,7 @@ final class MessageQueueView: NSView {
             } else if self?.order.isEmpty == true {
                 view.isHidden = true
                 view.alphaValue = 1
+                self?.hiding = false
             }
         }
         guard Self.fades, window != nil else { return finish() }
