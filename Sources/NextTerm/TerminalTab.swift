@@ -1218,8 +1218,10 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         }
     }
 
+    #if DEBUG
     /// The self-test's way for the composer's images, in place of the tab's (a server tab without a server).
     static var composerWayForTest: ImagePaste?
+    #endif
 
     /// The composer's message with images (plan 050 R37, KTD10), sent the way the program here takes images: an agent
     /// that reads the clipboard gets one ⌃V per image, the clipboard set to each just before and given back after, then
@@ -1228,8 +1230,12 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
     /// nothing was, on the main thread.
     func sendComposer(text: String, images: [ChatImage], names: [String] = [], done: @escaping (String?) -> Void) {
         if runsAgentSession { return sendToSession(text: text, images: images, names: names, done: done) }
-        let way: ImagePaste = Self.composerWayForTest ?? ImagePaste.sendWay(remote: remote != nil, agent: localAgent, programs: programsInFront)
+        var way: ImagePaste = ImagePaste.sendWay(remote: remote != nil, agent: localAgent, programs: programsInFront)
+        #if DEBUG
+        if let test = Self.composerWayForTest { way = test }
+        #endif
         let hasText: Bool = !text.isEmpty
+        let asked: String? = askedNow
         switch way {
         case .elsewhere:
             done("Nothing was sent: the images are on this Mac, and this tab is logged in elsewhere (ssh).")
@@ -1239,9 +1245,18 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             let saved: [NSPasteboardItem] = Self.copyItems(board)
             // Agents read a PNG off the clipboard: an image made JPEG to fit the limit goes as PNG here.
             let pngs: [Data] = images.map { $0.format == .png ? $0.data : (NextTermView.png($0.data) ?? $0.data) }
+            // `done` once the last step ran: nil when every step went, a note when the tab stopped taking input partway.
+            var stopped = false
             for (step, at) in ImagePaste.sendPlan(images: images.count, text: hasText) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + at) { [weak self] in
-                    guard let self, MCPControl.canType(self) else { return }
+                    let isLast: Bool = { if case .enter = step { return true } else { return false } }()
+                    guard !stopped, let self, MCPControl.canType(self) else {
+                        stopped = true
+                        if isLast {
+                            done("This tab stopped taking input partway, so the message may not have gone. Check the terminal before sending again.")
+                        }
+                        return
+                    }
                     switch step {
                     case .image(let index):
                         board.clearContents()
@@ -1250,7 +1265,8 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
                     case .text:
                         self.view.typeText(text)
                     case .enter:
-                        self.view.send(txt: "\r")
+                        self.returnAfterTyping(asked: asked)
+                        done(nil)
                     }
                 }
             }
@@ -1260,7 +1276,6 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
                 board.clearContents()
                 if !saved.isEmpty { board.writeObjects(saved) }
             }
-            done(nil)
         case .path, .copyToServer:
             DispatchQueue.global(qos: .userInitiated).async {
                 var files: [URL] = []
@@ -1323,11 +1338,11 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
                         try? FileManager.default.removeItem(at: folder)
                         return done("This tab no longer takes input. Nothing was sent.")
                     }
+                    let asked: String? = self.askedNow
                     self.view.onKeyboard?()
                     self.view.typeText(text, marker: SessionAttachments.markerLine(folder: folder.path))
                     DispatchQueue.main.asyncAfter(deadline: .now() + ImagePaste.settle) { [weak self] in
-                        guard let self, MCPControl.canType(self) else { return }
-                        self.view.send(txt: "\r")
+                        self?.returnAfterTyping(asked: asked)
                     }
                     done(nil)
                 }
@@ -1337,13 +1352,34 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
 
     /// The composer's text as one paste, then Return a moment later.
     private func typeMessage(_ message: String, done: (String?) -> Void) {
+        let asked: String? = askedNow
         view.onKeyboard?()
         view.typeText(message)
         DispatchQueue.main.asyncAfter(deadline: .now() + ImagePaste.settle) { [weak self] in
-            guard let self, MCPControl.canType(self) else { return }
-            self.view.send(txt: "\r")
+            self?.returnAfterTyping(asked: asked)
         }
         done(nil)
+    }
+
+    /// What the agent asks now (the question's id, or only that it waits on a decision), for telling a question that
+    /// opened while a message was being typed from one already open when it began.
+    var askedNow: String? {
+        if let id = MCPControl.questionID(self) { return id }
+        return status.state == .attention ? "attention" : nil
+    }
+
+    /// Return after a typed message, unless the agent began to ask something since `asked` (askedNow before typing):
+    /// that Return would answer the question with its highlighted choice. Skipped, the terminal says so, and the text
+    /// waits in the agent's input. True when Return was sent.
+    @discardableResult
+    func returnAfterTyping(asked: String?) -> Bool {
+        guard MCPControl.canType(self) else { return false }
+        if let now = askedNow, now != asked {
+            view.showNote("Typed, not sent: the agent asked something first. Answer it, then press Return to send.")
+            return false
+        }
+        view.send(txt: "\r")
+        return true
     }
 
     /// A copy of what `board` holds, every type of every item, to put back after the composer's ⌃V.

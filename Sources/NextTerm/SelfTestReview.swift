@@ -169,6 +169,7 @@ extension SelfTest {
               "hidden \(box.reviewChip.isHidden), \(box.reviewChip.words)")
 
         // A failed send: nothing goes, and every comment stays.
+        #if DEBUG
         if let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==") {
             TerminalTab.composerWayForTest = .copyToServer
             box.attach(data: png)
@@ -182,6 +183,7 @@ extension SelfTest {
                   "note \(box.note.debugDescription), comments \(draft.comments.count), chip \(box.reviewChip.words)")
             for attachment in box.attachments { box.removeAttachment(attachment.id) }
         }
+        #endif
 
         func read() -> Data { (try? Data(contentsOf: URL(fileURLWithPath: got))) ?? Data() }
         let before: Int = read().count

@@ -53,12 +53,15 @@ extension SelfTest {
         _ = await wait(20) { agentTab.status.integrated }
         guard let agentGroup = holder.groups.first(where: { $0.contains(agentTab) }) else { return check(false, "prompt box: a second tab opens") }
         await agentChangeChecks(holder: holder, tab: agentTab, pane: agentGroup.paneView(agentTab), base: base)
+        #if DEBUG
         await voiceChecks(holder: holder, tab: agentTab, pane: agentGroup.paneView(agentTab), base: base)
+        #endif
     }
 
     /// The mic (plan 050 U29, AE8): a Claude Code stand-in at 2.1.70 gets one, with the hand-off in its menu; a click gives
     /// the box the keyboard and starts dictation (the action it sends, caught by the test's hook, not real dictation);
     /// a second click ends it; a Codex stand-in gets none.
+    #if DEBUG
     private static func voiceChecks(holder: TerminalWindowController, tab: TerminalTab, pane: PaneView, base: String) async {
         let fm = FileManager.default
         let claude = base + "/bin/claude"
@@ -113,6 +116,7 @@ extension SelfTest {
         tab.view.send(txt: "\u{03}")
         _ = await settled(nil)
     }
+    #endif
 
     /// The box belongs to the tab's agent: it closes when the agent ends, and when another agent takes its place; the
     /// terminal takes the keyboard if the box had it. Stand-ins: command-code ends on a line, codex reads until ⌃C.

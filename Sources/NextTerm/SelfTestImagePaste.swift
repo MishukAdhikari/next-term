@@ -178,6 +178,7 @@ extension SelfTest {
         for attachment in box.attachments { box.removeAttachment(attachment.id) }
 
         // A server tab whose copy fails: nothing sent, the text and the chip stay, a note says why.
+        #if DEBUG
         let out = dir.appendingPathComponent("composer-server")
         tab.view.send(txt: "cat > \(out.path)\r")
         _ = await wait(3) { tab.status.running }
@@ -197,6 +198,7 @@ extension SelfTest {
               "composer images: a server tab's failed copy sends nothing, keeps the text and the chip, and says why",
               "note \(box.note.debugDescription), text \(box.text.debugDescription), chips \(box.attachments.count), sent \(read(out).debugDescription)")
         for attachment in box.attachments { box.removeAttachment(attachment.id) }
+        #endif
         box.text = ""
         pane.setPromptBox(shown: false)
     }

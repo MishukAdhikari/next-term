@@ -327,11 +327,11 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         if !attachments.isEmpty { return submitWithImages(text) }
         guard let tab, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, MCPControl.canType(tab) else { return }
         let review: [ReviewComment] = reviewToSend(with: text)
+        let asked: String? = tab.askedNow
         tab.view.onKeyboard?() // the user's own input, as a key in the terminal is
         tab.view.typeText(ReviewComments.message(review, text: text, relativeTo: canonicalPath(tab.directory)))
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak tab] in
-            guard let tab, MCPControl.canType(tab) else { return }
-            tab.view.send(txt: "\r")
+            tab?.returnAfterTyping(asked: asked)
         }
         last = text
         textView.string = ""
@@ -677,8 +677,10 @@ final class PromptTextView: NSTextView {
         return made
     }
 
+    #if DEBUG
     /// The self-test's stand-in for macOS dictation: the action it would send, in place of sending it.
     static var dictationForTest: ((Selector) -> Void)?
+    #endif
 
     /// macOS dictation, into this view (it has the keyboard): the action Edit › Start Dictation sends.
     func startDictation() { dictation(Selector(("startDictation:"))) }
@@ -686,7 +688,9 @@ final class PromptTextView: NSTextView {
     func stopDictation() { dictation(Selector(("stopDictation:"))) }
 
     private func dictation(_ action: Selector) {
+        #if DEBUG
         if let test = Self.dictationForTest { return test(action) }
+        #endif
         NSApp.sendAction(action, to: nil, from: self)
     }
 

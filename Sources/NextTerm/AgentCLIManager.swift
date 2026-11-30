@@ -441,15 +441,19 @@ final class AgentCLIManager {
         }
     }
 
+    #if DEBUG
     /// The self-test's installed versions, by agent id, in place of a look along PATH.
     static var versionsForTest: [String: String]?
+    #endif
     /// The agents whose version a composer asked for, and when: one look along PATH each ten minutes at most.
     private var versionAsked: [String: Date] = [:]
 
     /// The version of agent `id` that runs first along PATH, as list_agent_clis has it (plan 050 R38: the composer's
     /// mic follows it). Not looked for yet: nil now, one look along PATH for that agent only, and `changed` once it is in.
     func installedVersion(_ id: String) -> String? {
+        #if DEBUG
         if let test = Self.versionsForTest { return test[id] }
+        #endif
         if let version = statuses.first(where: { $0.agent.id == id })?.copies.first?.version { return version }
         // Another self-test part drives the looks; this one never starts one under it.
         guard !SelfTest.isRequested else { return nil }
