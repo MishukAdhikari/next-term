@@ -264,11 +264,16 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
             if !now.shown, dictating { endDictation() }
         }
         let editable: Bool = tab.map { MCPControl.canType($0) } ?? false
-        mic.isEnabled = editable
+        if mic.isEnabled != editable { mic.isEnabled = editable }
         refreshMic(editable: editable)
     }
 
+    /// What the mic last showed: it is set again only when that changes, not on every update of the chat.
+    private var shownMic: (dictating: Bool, editable: Bool, handOff: Bool)?
+
     private func refreshMic(editable: Bool) {
+        if let shown = shownMic, shown == (dictating, editable, voice.handOff) { return }
+        shownMic = (dictating, editable, voice.handOff)
         let symbol = dictating ? "mic.fill" : "mic"
         let label = dictating ? "Stop dictation" : "Start dictation"
         mic.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
