@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Testing
 @testable import NextTermCore
 
@@ -176,6 +177,54 @@ import Testing
             }
         }
         #expect(answered)
+    }
+
+    /// A server reached whose certificate or secure connection is refused is said as that, never as out of reach:
+    /// out of reach is tried again on its own (MCPHubReconnectControl), and a bad certificate stays bad until fixed.
+    @Test func aRefusedCertificateIsNotOutOfReach() {
+        let remote = MCPHubRemote(name: "linear", clientVersion: "1.0")
+        let url = URL(string: "https://mcp.example.com/mcp?key=s3cret")!
+        func failure(_ code: URLError.Code) -> MCPHubRemote.Failure { remote.noAnswer(URLError(code), url: url) }
+        for code: URLError.Code in [.serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+                                    .serverCertificateHasUnknownRoot, .clientCertificateRejected, .clientCertificateRequired,
+                                    .secureConnectionFailed] {
+            let said = failure(code)
+            #expect(said.kind == .other, "\(code)")
+            #expect(said.text.contains("doesn't keep trying") && !said.text.contains("can't be reached") && !said.text.contains("s3cret"), "\(said.text)")
+        }
+        #expect(failure(.serverCertificateHasBadDate).text.contains("certificate at https://mcp.example.com/mcp isn't one Next Term can trust"))
+        #expect(failure(.clientCertificateRequired).text.contains("client certificate"))
+        #expect(failure(.secureConnectionFailed).text.contains("secure connection"))
+        for code: URLError.Code in [.cannotConnectToHost, .cannotFindHost, .notConnectedToInternet, .networkConnectionLost, .timedOut] {
+            #expect(failure(code).kind == .unreachable, "\(code)")
+            #expect(failure(code).text.contains("can't be reached"))
+        }
+        #expect(remote.noAnswer(nil, url: url).kind == .unreachable)
+    }
+
+    /// Against a real socket: https to a port that answers the handshake with plain text fails it at once, which is
+    /// no outage.
+    @Test func aHandshakeThatFailsIsNotOutOfReach() throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+                connection.send(content: Data("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".utf8),
+                                completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.start(queue: .global())
+        defer { listener.cancel() }
+        #expect(ready.wait(timeout: .now() + 5) == .success)
+        let port = try #require(listener.port?.rawValue)
+        let remote = MCPHubRemote(name: "plain", clientVersion: "1.0")
+        let url = URL(string: "https://127.0.0.1:\(port)/mcp")!
+        let tried = remote.tools(MCPHubRemote.Endpoint(url: url, headers: [:], keyed: false), until: soon(10))
+        guard case .failure(let failure) = tried else { Issue.record("an https start to a plain-text port succeeded"); return }
+        #expect(failure.kind != .unreachable, "\(failure.text)")
+        #expect(failure.text.contains("doesn't keep trying"), "\(failure.text)")
     }
 
     // MARK: keys

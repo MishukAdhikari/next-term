@@ -676,6 +676,7 @@ extension SelfTest {
         func started(_ which: String) async -> (pid: pid_t, start: RemoteAccessPidRecord.Start)? {
             try? FileManager.default.removeItem(atPath: run.marker)
             funnel.elsewhere = false
+            funnel.loggedOut = false
             remote.turnOn()
             let on = await wait(20) { remote.status.phase == .on }
             guard on, let pid = tunnel?.childPid, let start = RemoteAccessProcesses.start(of: pid) else {
@@ -730,6 +731,20 @@ extension SelfTest {
             let forgotten = RemoteAccessPidRecord.read(in: remote.folder) == nil
             check(ended && forgotten && !remote.isOn && remote.door == nil,
                   "\(label): stop for quit, called directly, ends the stand-in tunnel in place and then deletes its pid record")
+        }
+
+        // Tailscale logged out while Funnel ran: its child's exit reads the status again and stops, rather than
+        // starting `tailscale funnel` again every minute.
+        if let child = await started("fourth") {
+            funnel.loggedOut = true
+            kill(child.pid, SIGTERM)
+            let stop = await wait(5) { stopped() }
+            let said = remote.status.text.contains(RemoteAccessTunnelConfig.TailscaleProblem.notLoggedIn.message)
+            await pause(0.5)
+            check(stop && said && tunnel?.childPid == nil && remote.door == nil,
+                  "\(label): Tailscale logged out stops at the child's exit, saying so, instead of starting it again",
+                  remote.status.text)
+            remote.dismiss()
         }
 
         await remoteAccessWatchdogCheck()
@@ -1151,6 +1166,7 @@ private final class RemoteAccessFunnelStandIn: @unchecked Sendable { // `routed`
     let marker: String
     private let lock = NSLock()
     private var routed = false
+    private var out = false
 
     init(name: String, port: Int, marker: String) {
         self.name = name
@@ -1171,7 +1187,22 @@ private final class RemoteAccessFunnelStandIn: @unchecked Sendable { // `routed`
         }
     }
 
+    /// Tailscale logged out since the start: its status says NeedsLogin.
+    var loggedOut: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return out
+        }
+        set {
+            lock.lock()
+            out = newValue
+            lock.unlock()
+        }
+    }
+
     func status() -> Data? {
+        if loggedOut { return try? JSONSerialization.data(withJSONObject: ["BackendState": "NeedsLogin"]) }
         let names: [String] = ["https", "funnel", "https://tailscale.com/cap/funnel-ports?ports=443"]
         var capabilities: [String: Any] = [:]
         for capability in names { capabilities[capability] = NSNull() }

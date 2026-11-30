@@ -322,6 +322,26 @@ final class RemoteAccessTunnel: RemoteAccessTunnelRunner {
         }
     }
 
+    /// Starts the child again after an exit. Funnel reads Tailscale's status first, as its Turn On did: logged out
+    /// or no longer allowed since stops, rather than starting `tailscale funnel` to fail the same way every minute.
+    private func relaunch(_ run: Run) {
+        guard self.run === run, run.child == nil, let prepared = run.prepared else { return }
+        guard run.kind == .funnel else { return launch(run) }
+        let program = prepared.program
+        let environment = Self.toolEnvironment(loginPath: prepared.loginPath)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let problem = Self.tailscaleStatus(program, environment: environment)
+                .flatMap { Config.funnelRestartProblem(Config.tailscaleStatus($0)) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.run === run, run.child == nil else { return }
+                    guard let problem else { return self.launch(run) }
+                    self.perform(run.watch.restartRefused(problem, at: Date()), in: run)
+                }
+            }
+        }
+    }
+
     /// Starts the child (first, or again after an exit), its watchdog and its pid record.
     private func launch(_ run: Run) {
         guard self.run === run, run.child == nil, let prepared = run.prepared else { return }
@@ -354,9 +374,10 @@ final class RemoteAccessTunnel: RemoteAccessTunnelRunner {
         let printed = Pipe()
         process.standardOutput = printed
         process.standardError = printed
-        // ssh's lines are read for what they say, and its exit waits for them (U15). They reach the main thread
-        // after this launch returns, so after the watch knows the child started.
-        let lines = run.kind == .ownServer ? Lines() : nil
+        // ssh's and cloudflared's lines are read for what they say, and their exit waits for them (U15). They reach
+        // the main thread after this launch returns, so after the watch knows the child started. Funnel's say nothing
+        // the watch acts on: Tailscale's status, read again before each restart, does.
+        let lines = run.kind == .funnel ? nil : Lines()
         run.lines = lines
         listen(to: printed, for: run, lines: lines)
         process.terminationHandler = { [weak self] ended in
@@ -384,7 +405,7 @@ final class RemoteAccessTunnel: RemoteAccessTunnelRunner {
         let pid = process.processIdentifier
         guard let start = RemoteAccessProcesses.start(of: pid) else {
             // Gone already. Its termination handler finds no child, so the exit is counted here, and it restarts;
-            // ssh's once its lines are read.
+            // ssh's and cloudflared's once their lines are read.
             perform(run.watch.started(at: Date()), in: run)
             guard let lines else { return perform(run.watch.exited(at: Date()), in: run) }
             lines.afterOutput { [weak self] in
@@ -420,7 +441,7 @@ final class RemoteAccessTunnel: RemoteAccessTunnelRunner {
     /// every line that says why before it (U15).
     private func exited(_ pid: pid_t, in run: Run) {
         guard self.run === run, let child = run.child, child.pid == pid else { return }
-        guard run.kind == .ownServer, let lines = run.lines else { return handleExit(pid, in: run) }
+        guard let lines = run.lines else { return handleExit(pid, in: run) }
         lines.afterOutput { [weak self] in self?.handleExit(pid, in: run) }
     }
 
@@ -440,7 +461,7 @@ final class RemoteAccessTunnel: RemoteAccessTunnelRunner {
             case .report(let event):
                 report?(event)
             case .restart(let wait):
-                run.restart(after: wait) { [weak self] in self?.launch(run) }
+                run.restart(after: wait) { [weak self] in self?.relaunch(run) }
             case .openLoginTab(let inFront):
                 openLoginTab(run, inFront: inFront)
             }
@@ -568,13 +589,21 @@ final class RemoteAccessTunnel: RemoteAccessTunnelRunner {
         }
     }
 
-    /// ssh's output as it comes: each line to the watch, and the ones Settings keeps to the output.
+    /// ssh's or cloudflared's output as it comes: each line to the watch, and the ones Settings keeps to the output.
     private func received(_ data: Data, into lines: Lines, in run: Run) {
         said(lines.reader.read(data), from: lines, in: run)
     }
 
     /// Only the newest child's lines count: one already handled says nothing about the next.
     private func said(_ read: [String], from lines: Lines, in run: Run) {
+        if run.kind == .cloudflare {
+            for line in read {
+                guard self.run === run, run.lines === lines else { return }
+                output.append(Data((line + "\n").utf8))
+                if Config.cloudflaredRefused(line) { perform(run.watch.cloudflaredRefused(at: Date()), in: run) }
+            }
+            return
+        }
         guard let serverPort = run.server?.port else { return }
         for line in read {
             guard self.run === run, run.lines === lines else { return }

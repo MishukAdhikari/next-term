@@ -96,6 +96,8 @@ public struct RemoteAccessTunnelWatch: Sendable {
     public private(set) var awaitingLogin = false
     /// The tunnel was ready once in this run.
     private var wasReady = false
+    /// Cloudflare refused the tunnel in cloudflared's lines, since then; nil once it is ready again.
+    public private(set) var refusedSince: Date?
 
     public init(kind: Config.Kind, host: String?, port: Int, limits: Limits = .standard,
                 server: Config.OwnServer? = nil, askedAt: Date? = nil) {
@@ -128,6 +130,7 @@ public struct RemoteAccessTunnelWatch: Sendable {
     /// decides first; the app hands them all over before the exit.
     public mutating func exited(at now: Date) -> [Output] {
         guard running, !finished else { return [] }
+        if refusedSince != nil, kind == .cloudflare { return finish(.tunnelFailed(Config.cloudflaredRefusedProblem)) }
         if let trouble = sshTrouble, kind == .ownServer, let server {
             switch trouble {
             case .hostKey:
@@ -179,6 +182,20 @@ public struct RemoteAccessTunnelWatch: Sendable {
         }
     }
 
+    /// cloudflared said Cloudflare refuses the tunnel. Its exit then stops (cloudflared gives up by itself after a
+    /// minute or two of its own tries); one still running refused for `Config.refusedFor` without being ready stops too.
+    public mutating func cloudflaredRefused(at now: Date) -> [Output] {
+        guard kind == .cloudflare, running, !finished else { return [] }
+        if refusedSince == nil { refusedSince = now }
+        return []
+    }
+
+    /// Tailscale's status before a Funnel child starts again says it can't until the user acts: it stops.
+    public mutating func restartRefused(_ reason: String, at now: Date) -> [Output] {
+        guard !finished else { return [] }
+        return finish(.tunnelFailed(reason))
+    }
+
     /// The login tab's login got through: ssh starts again at once.
     public mutating func loggedIn(at now: Date) -> [Output] {
         guard awaitingLogin, !finished else { return [] }
@@ -211,12 +228,23 @@ public struct RemoteAccessTunnelWatch: Sendable {
     /// Time passed with no check, between restarts: only the 10 minutes down are counted.
     public mutating func tick(at now: Date) -> [Output] {
         guard !finished else { return [] }
+        if let stop = refusedStop(at: now) { return stop }
         return downNotice(at: now)
+    }
+
+    /// Refused for long enough with cloudflared still running: no answer since has made it ready.
+    private mutating func refusedStop(at now: Date) -> [Output]? {
+        guard let since = refusedSince, now.timeIntervalSince(since) >= Config.refusedFor else { return nil }
+        return finish(.tunnelFailed(Config.cloudflaredRefusedProblem))
     }
 
     /// A health and routing check of the running child.
     public mutating func checked(_ check: Check, at now: Date) -> [Output] {
         guard running, !finished else { return [] }
+        if case .cloudflare(let ready, _) = check, !(ready.map { Config.isReady(status: $0.status, body: $0.body) } ?? false),
+           let stop = refusedStop(at: now) {
+            return stop
+        }
         switch check {
         case .cloudflare(let ready, let config):
             let connected = ready.map { Config.isReady(status: $0.status, body: $0.body) } ?? false
@@ -290,6 +318,7 @@ public struct RemoteAccessTunnelWatch: Sendable {
 
     private mutating func ready(host reported: String?) -> [Output] {
         wasReady = true
+        refusedSince = nil
         attempt = 0
         downSince = nil
         told = false
@@ -456,6 +485,7 @@ public enum RemoteAccessConnectionTest {
     }
 
     public static func failure(_ code: URLError.Code) -> Failure {
+        if URLError.tlsTrouble(code) != nil { return .certificate }
         switch code {
         case .cannotFindHost, .dnsLookupFailed:
             return .noSuchHost
@@ -463,9 +493,6 @@ public enum RemoteAccessConnectionTest {
             return .timedOut
         case .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet:
             return .cannotConnect
-        case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
-             .serverCertificateHasUnknownRoot, .secureConnectionFailed, .clientCertificateRejected:
-            return .certificate
         default:
             return .other
         }
