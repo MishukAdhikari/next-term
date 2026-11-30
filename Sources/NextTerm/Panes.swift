@@ -143,6 +143,7 @@ final class PaneView: NSView {
             box.isHidden = false
             boxAreaHeight?.isActive = false
             box.refreshPlaceholder()
+            updatePromptBoxWorking()
             window?.makeFirstResponder(box.textView)
         } else {
             guard let box = promptBox, !box.isHidden else { return }
@@ -151,6 +152,13 @@ final class PaneView: NSView {
             boxAreaHeight?.isActive = true
             if had { window?.makeFirstResponder(tab.view) }
         }
+    }
+
+    /// The prompt box follows the agent's turn as the chat's composer does: while it works, an empty box offers Stop
+    /// (Esc to the tab) in Send's place, and Send comes back when the turn ends.
+    func updatePromptBoxWorking() {
+        guard let box = promptBox else { return }
+        box.working = LiveChatView.agentWorks(tab)
     }
 
     /// Whether the live chat shows over the terminal.
@@ -164,6 +172,7 @@ final class PaneView: NSView {
         let agent = tab.localAgent
         if let was = boxAgent, was != agent { setPromptBox(shown: false) }
         boxAgent = agent
+        updatePromptBoxWorking()
         let offered = LiveChatView.isOn && LiveChatView.offers(tab)
         if !offered, showsChat { setChat(shown: false) }
         // The first time the tab offers a chat: its start view, else Settings › Agents › Open agent tabs as chat (plan 047).

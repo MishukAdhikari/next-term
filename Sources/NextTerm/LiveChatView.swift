@@ -695,6 +695,21 @@ final class LiveChatView: NSView {
         return tab.status.state == .working
     }
 
+    #if DEBUG
+    /// The composer buttons self-test: a tab's turn as the test sets it, in place of its agent's.
+    static var worksForTest: [UUID: Bool] = [:]
+    #endif
+
+    /// Whether `tab`'s agent works now, as its chat would say: an agent session's own turn while its feed reads it,
+    /// else the tab's state. The prompt box under the terminal offers Stop on the same signal as the chat's composer.
+    static func agentWorks(_ tab: TerminalTab) -> Bool {
+        #if DEBUG
+        if let forced = worksForTest[tab.id] { return forced }
+        #endif
+        if AgentChatWatch.offers(tab), let feed = AgentChatWatch.existingFeed(tab.id) { return feed.session.working }
+        return tab.status.state == .working
+    }
+
     /// The working row, the card, and the note when the screen asks something the card can't show.
     private func refreshState() {
         // A card opened or closed since the transcript was drawn: drawn again, its waiting row marked (this runs again).

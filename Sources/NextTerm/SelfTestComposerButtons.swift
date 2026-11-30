@@ -5,7 +5,7 @@ import NextTermCore
 /// The composer's buttons (plan 050, Composer buttons: always right, always centred): Send, or Stop while the agent
 /// works, sits at the box's right edge and the mic just left of it, both centred to the box's height, in every state:
 /// one line, eight, past eight (the box scrolls), with chips over the text, while working, with and without the mic, and
-/// in a narrow pane. The text's column ends before the buttons. Measured from the views' frames, within half a point.
+/// in a narrow pane. The text's column ends before the buttons. The prompt box under a terminal pane offers Stop on the same signal. Measured from the views' frames, within half a point.
 extension SelfTest {
     static func composerButtonChecks() async {
         guard let app = AppDelegate.shared else { return }
@@ -129,6 +129,43 @@ extension SelfTest {
             check(false, "composer buttons: a test image is made")
         }
         box.text = ""
+        await paneBoxStopChecks(holder: holder, tab: tab)
+    }
+
+    /// The prompt box under a terminal pane (View › Prompt Box) offers Stop on the chat's signal: the tab's turn, read on
+    /// the window's own refresh, as the chat's composer reads it.
+    @MainActor
+    private static func paneBoxStopChecks(holder: TerminalWindowController, tab: TerminalTab) async {
+        guard let pane = holder.paneView(of: tab) else { return check(false, "composer buttons: the terminal has its pane") }
+        defer {
+            LiveChatView.worksForTest.removeValue(forKey: tab.id)
+            pane.setPromptBox(shown: false)
+        }
+        pane.setPromptBox(shown: true)
+        guard let box = pane.promptBox else { return check(false, "composer buttons: the pane's prompt box shows") }
+        box.text = ""
+        LiveChatView.worksForTest[tab.id] = false
+        holder.refresh()
+        check(!box.showsStop && box.send.accessibilityLabel() == "Send", "composer buttons: the pane's box offers Send while the agent waits")
+        LiveChatView.worksForTest[tab.id] = true
+        holder.refresh()
+        check(box.working && box.showsStop && box.send.isEnabled && box.send.accessibilityLabel() == "Stop",
+              "composer buttons: the pane's box offers Stop while the agent works",
+              "working \(box.working), label \(box.send.accessibilityLabel() ?? "none")")
+        box.text = "more"
+        check(!box.showsStop && box.send.accessibilityLabel() == "Send", "composer buttons: words typed in the pane's box bring Send back")
+        box.text = ""
+        check(box.showsStop, "composer buttons: emptied again while it works, the pane's box offers Stop again")
+        // Hidden and shown again mid-turn: it opens on the turn as it is, not on what it last saw.
+        pane.setPromptBox(shown: false)
+        LiveChatView.worksForTest[tab.id] = false
+        pane.setPromptBox(shown: true)
+        check(!box.showsStop && box.send.accessibilityLabel() == "Send", "composer buttons: the pane's box shown again after the turn ended offers Send")
+        LiveChatView.worksForTest[tab.id] = true
+        holder.refresh()
+        LiveChatView.worksForTest[tab.id] = false
+        holder.refresh()
+        check(!box.showsStop && box.send.accessibilityLabel() == "Send", "composer buttons: the turn over, the pane's box offers Send again")
     }
 }
 #endif
