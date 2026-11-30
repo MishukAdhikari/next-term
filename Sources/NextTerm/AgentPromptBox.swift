@@ -16,6 +16,9 @@ import NextTermCore
 /// the box, so the words can be changed before they go; Next Term records nothing. For a terminal Claude Code tab its
 /// menu also hands off to Claude Code's own voice mode.
 /// While the agent works and the box holds nothing to send, Send becomes Stop: Esc to the tab, as the agent stops on it.
+/// A message sent while the agent is busy waits in the tab's queue (ChatQueue, plan 050): its rows show over the box
+/// (`queueView`, placed by the box's host), each with Edit, Send now and Delete, and they go one at a time as turns end.
+/// Stop pauses the queue; ↑ in an empty box edits the last queued message (Return saves it in its place, Esc leaves it).
 /// Send (or Stop) sits at the box's right edge and the mic just left of it, both centred to the box's height in every
 /// state (one line or eight, chips over the text, a narrow pane); the text's column ends before them, so it never
 /// runs under either (plan 050, Composer buttons).
@@ -76,6 +79,10 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     private var reading = false
     /// The self-test's commands, in place of the agent's (the self-test runs in release builds too).
     static var commandsForTest: [ChatCommand]?
+    /// The tab's queued messages, over the box: its host puts it there (the chat's rows, the pane's box area).
+    let queueView = MessageQueueView()
+    /// The queued message open in the box for Edit: Return saves it in its place, Esc leaves it as it was.
+    private(set) var editing: UUID?
 
     init(tab: TerminalTab) {
         self.tab = tab
@@ -199,8 +206,25 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(reviewChanged(_:)), name: ReviewDraft.changed, object: nil)
         // An agent's version, once looked for, may bring the mic.
         NotificationCenter.default.addObserver(self, selector: #selector(versionsChanged), name: AgentCLIManager.changed, object: nil)
+        queueView.onEdit = { [weak self] in self?.edit($0) }
+        queueView.onDelete = { [weak self] id in
+            guard let self, let tab = self.tab else { return }
+            if self.editing == id { self.leaveEdit(clear: true) }
+            ChatQueue.of(tab).remove(id)
+        }
+        queueView.onSendNow = { [weak self] id in
+            guard let self, let tab = self.tab else { return }
+            if self.editing == id { self.saveEdit() }
+            ChatQueue.of(tab).sendNow(id)
+        }
+        queueView.onResume = { [weak self] in
+            guard let tab = self?.tab else { return }
+            ChatQueue.of(tab).resume()
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(queueChanged(_:)), name: ChatQueue.changed, object: nil)
         refreshPlaceholder()
         textChanged()
+        refreshQueue()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -355,6 +379,9 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     func submit() {
         endDictation()
         let text = textView.string
+        if editing != nil { return saveEdit() }
+        // The agent busy, or others waiting: the message waits its turn in the queue (a send that stopped partway goes on).
+        if typedPartway == nil, let tab, ChatQueue.of(tab).holds() { return enqueue(text) }
         if !attachments.isEmpty || typedPartway != nil { return submitWithImages(text) }
         guard let tab, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, MCPControl.canType(tab) else { return }
         let review: [ReviewComment] = reviewToSend(with: text)
@@ -368,7 +395,119 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         textView.string = ""
         textChanged()
         reviewSent(review)
+        ChatQueue.of(tab).wentDirectly(text)
         onSent?(text, command(in: text))
+    }
+
+    // MARK: the queue
+
+    /// Puts the message in the tab's queue, with its images and the review comments it carries, and empties the box.
+    /// Images still being prepared: it waits for them, as a send does.
+    private func enqueue(_ text: String) {
+        guard let tab else { return }
+        let hasWords: Bool = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard hasWords || !attachments.isEmpty else { return }
+        guard attachments.allSatisfy(\.isReady) else {
+            sendWhenReady = true
+            return showNote("Queuing once the images are ready\u{2026}")
+        }
+        sendWhenReady = false
+        let review: [ReviewComment] = reviewToSend(with: text)
+        let preamble: String = review.isEmpty ? "" : ReviewComments.message(review, text: "", relativeTo: canonicalPath(tab.directory))
+        guard ChatQueue.of(tab).enqueue(text: text, preamble: preamble, comments: review.count, attachments: attachments) else {
+            return showNote("Up to \(MessageQueue.most) messages wait in the queue. Send or delete one first.")
+        }
+        last = text
+        attachments = []
+        rebuildStrip()
+        textView.string = ""
+        textChanged()
+        reviewSent(review)
+    }
+
+    /// Edit: the queued message comes into the box, its images as chips; Return saves it in its place. A draft in the
+    /// box stays: it is never lost to an edit.
+    func edit(_ id: UUID) {
+        guard let tab, let message = ChatQueue.of(tab).message(id) else { return }
+        if editing == id {
+            window?.makeFirstResponder(textView)
+            return
+        }
+        if editing != nil { saveEdit() }
+        let draft: Bool = !textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+        if draft { return showNote("Send or clear the message in the box first, then edit the queued one.") }
+        let queue = ChatQueue.of(tab)
+        editing = id
+        queue.editing = id
+        attachments = queue.attachments(of: id)
+        rebuildStrip()
+        textView.string = message.text
+        textView.setSelectedRange(NSRange(location: (message.text as NSString).length, length: 0))
+        textChanged()
+        refreshQueue()
+        let place = queue.queue.place(of: id).map { " \($0.position) of \($0.of)" } ?? ""
+        showNote("Editing queued message\(place) \u{00B7} Return saves it, Esc leaves it as it was")
+        window?.makeFirstResponder(textView)
+    }
+
+    /// Return while editing: the words and chips go back in the message's place; emptied, it is deleted.
+    private func saveEdit() {
+        guard let tab, let id = editing else { return }
+        let queue = ChatQueue.of(tab)
+        let empty: Bool = textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty
+        let text: String = textView.string
+        let kept: [ChatAttachment] = attachments.filter(\.isReady)
+        leaveEdit(clear: true)
+        if empty, queue.message(id)?.comments == 0 { return queue.remove(id) }
+        queue.replace(id, text: text, attachments: kept)
+    }
+
+    /// Leaves the edit: the box empties (the message keeps what it had unless saved).
+    private func leaveEdit(clear: Bool) {
+        guard let tab else { return }
+        editing = nil
+        ChatQueue.of(tab).editing = nil
+        if clear {
+            attachments = []
+            rebuildStrip()
+            textView.string = ""
+            textChanged()
+        }
+        hideNote()
+        refreshQueue()
+        ChatQueue.of(tab).pump()
+    }
+
+    /// Esc while editing.
+    fileprivate func cancelEdit() -> Bool {
+        guard editing != nil else { return false }
+        leaveEdit(clear: true)
+        return true
+    }
+
+    /// ↑ in an empty box: the last queued message, else what was sent last.
+    fileprivate func editLastQueued() -> Bool {
+        guard let tab, editing == nil, let last = ChatQueue.existing(tab.id)?.queue.last else { return false }
+        edit(last.id)
+        return true
+    }
+
+    @objc private func queueChanged(_ notification: Notification) {
+        guard let id = notification.object as? UUID, id == tab?.id else { return }
+        // Deleted, or sent, while open for Edit: the box lets it go.
+        if let editing, ChatQueue.existing(id)?.message(editing) == nil {
+            self.editing = nil
+            hideNote()
+        }
+        refreshQueue()
+    }
+
+    /// The rows follow the queue.
+    func refreshQueue() {
+        guard let tab else { return }
+        let queue: MessageQueue = ChatQueue.existing(tab.id)?.queue ?? MessageQueue()
+        queueView.show(queue, editing: editing)
+        textChanged()
     }
 
     private func submitWithImages(_ text: String) {
@@ -627,6 +766,8 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     /// Esc in an empty box: the terminal gets it.
     fileprivate func escape() {
         guard let tab, MCPControl.canType(tab) else { return }
+        // Stop keeps the queue and pauses it: nothing goes on its own after the user stopped the agent.
+        ChatQueue.existing(tab.id)?.pause()
         tab.view.send(txt: "\u{1b}")
     }
 
@@ -678,9 +819,12 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
             let label: String = stop ? "Stop" : "Send"
             send.image = NSImage(systemSymbolName: stop ? "stop.circle.fill" : "arrow.up.circle.fill", accessibilityDescription: label)?
                 .withSymbolConfiguration(.init(pointSize: 18, weight: .regular))
-            send.toolTip = stop ? "Stop (Esc)" : "Send (Return)"
             send.setAccessibilityLabel(label)
         }
+        // A message sent now would wait in the queue: Send says so, and still reads "Send".
+        let queues: Bool = !stop && (tab.flatMap { ChatQueue.existing($0.id) }.map { $0.holds() } ?? working)
+        let tip: String = stop ? "Stop (Esc)" : (queues ? "Add to the queue (Return): it goes when the agent\u{2019}s turn ends" : "Send (Return)")
+        if send.toolTip != tip { send.toolTip = tip }
         send.isEnabled = ready || stop
         send.contentTintColor = stop ? Theme.system(.label) : (ready ? Theme.system(.accent) : Theme.system(.tertiaryLabel))
         textView.needsDisplay = true
@@ -789,6 +933,8 @@ final class PromptTextView: NSTextView {
             insertNewlineIgnoringFieldEditor(nil)
         case #selector(cancelOperation(_:)):
             escapePressed()
+        case #selector(moveUp(_:)) where string.isEmpty && owner?.editLastQueued() == true:
+            return
         case #selector(moveUp(_:)):
             if string.isEmpty, let last = owner?.recall(), !last.isEmpty {
                 string = last
@@ -810,6 +956,7 @@ final class PromptTextView: NSTextView {
     /// Esc: an empty box sends it to the terminal (an agent stops on it); else the text's selection goes, as Esc does.
     private func escapePressed() {
         if owner?.dictating == true { return owner?.endDictation() ?? () }
+        if owner?.cancelEdit() == true { return }
         if string.isEmpty { owner?.escape() } else { setSelectedRange(NSRange(location: selectedRange().location, length: 0)) }
     }
 

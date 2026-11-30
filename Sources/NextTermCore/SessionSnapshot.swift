@@ -256,6 +256,9 @@ extension SessionSnapshot {
         /// The agent session (`nxtrm agent NAME`) it ran, with the id the session reported: a restore after an update
         /// resumes it (plan 035 U7).
         public var agentSession: AgentSessionRecord?
+        /// The messages waiting in its composer's queue (plan 050): their words and comments, never an image's bytes,
+        /// never one that holds a secret. They come back paused.
+        public var queued: [MessageQueue.Saved]?
 
         public init(id: UUID, folder: String? = nil, userTitle: String? = nil, remote: RemoteTabRecord? = nil, command: Command? = nil,
                     stateBefore: PriorState = .unknown, interrupted: Bool = false, lastSelected: Date = .distantPast,
@@ -1429,7 +1432,7 @@ extension SessionSnapshot.Split: Codable {
 extension SessionSnapshot.Pane: Codable {
     private enum Keys: String, CodingKey {
         case id, folder, userTitle, remote, command, stateBefore, interrupted, lastSelected, agent, scrollback, pending, note, reminted
-        case systemZsh, agentSession
+        case systemZsh, agentSession, queued
     }
 
     public init(from decoder: Decoder) throws {
@@ -1456,6 +1459,7 @@ extension SessionSnapshot.Pane: Codable {
         reminted = c.flag(.reminted)
         systemZsh = c.flag(.systemZsh)
         agentSession = c.optional(SessionSnapshot.AgentSessionRecord.self, .agentSession)
+        queued = c.optional([MessageQueue.Saved].self, .queued).map { Array($0.prefix(MessageQueue.most)) }
         if let budget = decoder.snapshotBudget, !budget.takePane() { throw SessionSnapshot.DecodeError.tooLarge }
     }
 
@@ -1491,6 +1495,7 @@ extension SessionSnapshot.Pane: Codable {
         if reminted { try c.encode(true, forKey: .reminted) }
         try c.encode(systemZsh, forKey: .systemZsh)
         try c.encodeIfPresent(agentSession, forKey: .agentSession)
+        if let queued, !queued.isEmpty { try c.encode(Array(queued.prefix(MessageQueue.most)), forKey: .queued) }
     }
 }
 

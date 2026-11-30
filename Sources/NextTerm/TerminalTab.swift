@@ -987,6 +987,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             // Plan 050 R24: the chat's feed and what the user set in it lived as long as the tab.
             LiveChatWatch.closed(id)
             ChatViewState.forget(id)
+            ChatQueue.forget(id) // its queued messages go with it
             AppDelegate.shared?.statusAccuracy.forget(id.uuidString)
             let key = id.uuidString
             AttentionMetrics.shared.record { $0.forget(key, at: Date()) }

@@ -282,4 +282,15 @@ import Testing
         #expect(back.messages[0].message == "Review\n\nfix it")
         #expect(!MessageQueue.restored([]).paused)
     }
+
+    @Test func theSessionFileKeepsAPanesQueue() throws {
+        var pane = SessionSnapshot.Pane(id: UUID(), folder: "/tmp")
+        pane.queued = [.init(text: "after this", comments: 1, images: 2)]
+        let back = try JSONDecoder().decode(SessionSnapshot.Pane.self, from: JSONEncoder().encode(pane))
+        #expect(back.queued == pane.queued)
+        // None waiting writes nothing, and a file without it reads as none.
+        pane.queued = []
+        let empty = try JSONDecoder().decode(SessionSnapshot.Pane.self, from: JSONEncoder().encode(pane))
+        #expect(empty.queued == nil)
+    }
 }

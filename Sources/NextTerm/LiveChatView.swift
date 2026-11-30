@@ -135,6 +135,14 @@ final class LiveChatView: NSView {
         wantsLayer = true
         // The "/" menu: an agent session's own commands; a command whose screen the chat can't draw shows the terminal.
         if case .session(let feed) = source { composer.sessionCommands = { [weak feed] in feed?.session.commands ?? [] } }
+        // A message the tab's queue sent gets its receipt as one sent from the box does (plan 050, multi-message queue).
+        ChatQueue.of(tab).onSent = { [weak self] text in
+            guard let self else { return }
+            self.state.receipts.sent(text, at: Date(), blocks: self.transcript.blocks)
+            self.refreshState()
+            if case .live(let feed) = self.source { feed.lookSoon() }
+        }
+        composer.refreshQueue()
         composer.onSent = { [weak self] text, command in
             guard let self else { return }
             // Its receipt (plan 050 R41): the words' digest and when they went, matched to the prompt record they become.
@@ -220,7 +228,7 @@ final class LiveChatView: NSView {
         changesPill.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         changesPill.setContentHuggingPriority(.required, for: .horizontal)
         changesPill.isHidden = true
-        let rows = NSStackView(views: [planRow, workingRow, elsewhereRow, card, composer, footRow, budgetBar])
+        let rows = NSStackView(views: [planRow, workingRow, elsewhereRow, card, composer.queueView, composer, footRow, budgetBar])
         rows.orientation = .vertical
         rows.alignment = .leading
         rows.spacing = Self.rowGap
@@ -255,7 +263,7 @@ final class LiveChatView: NSView {
             budgetBar.heightAnchor.constraint(equalToConstant: BudgetBar.height),
             working.widthAnchor.constraint(lessThanOrEqualTo: workingRow.widthAnchor),
             workingTail.widthAnchor.constraint(lessThanOrEqualTo: workingRow.widthAnchor),
-        ] + [planRow, workingRow, elsewhereRow, card, composer, footRow, budgetBar].map { $0.widthAnchor.constraint(equalTo: rows.widthAnchor) })
+        ] + [planRow, workingRow, elsewhereRow, card, composer.queueView, composer, footRow, budgetBar].map { $0.widthAnchor.constraint(equalTo: rows.widthAnchor) })
         self.elsewhereRow = elsewhereRow
 
         transcript.onLink = { [weak self] link in self?.follow(link) }
@@ -777,19 +785,25 @@ final class LiveChatView: NSView {
             state.running = nil
         }
         // The row says the turn's state while it works (plan 050, Turn status); a decision is the card's to say.
+        let asks: Bool = currentWaits() != nil
         let turn = TurnStatus.of(TurnStatus.Evidence(sent: state.receipts.awaitsRecord, working: isWorking, running: progress,
-                                                     asks: currentWaits() != nil, lastRecord: lastRecord?.at, now: now))
+                                                     asks: asks, lastRecord: lastRecord?.at, now: now))
+        // The tab's queue hears the turn and the receipt of what went last from here, where the transcript is read.
+        let queue = ChatQueue.existing(tab.id)
+        queue?.chatSays(turn: turn, asks: asks, accepted: transcriptBound ? !state.receipts.awaitsRecord : nil)
+        let queued: String? = queue?.queue.countWords
         // A message sent that the transcript has not shown yet: "Sent", then what its receipt says when nothing comes
         // (plan 050 R41). Once its record comes, the receipt is under its prompt.
         if turn == .sent {
-            return setProgress(nil, words: state.receipts.pending(bound: transcriptBound, now: now)?.words ?? turn?.words(agent: agent) ?? "")
+            return setProgress(nil, words: state.receipts.pending(bound: transcriptBound, now: now)?.words ?? turn?.words(agent: agent) ?? "",
+                               queued: queued)
         }
         guard let turn, case .working(let step, let silent) = turn else {
             if !workingRow.isHidden { workingRow.isHidden = true }
             return
         }
         let quiet = step == nil ? nil : silent.map { "no output for \(max($0, 1))\(ChatUsageLine.unitSpace)min" }
-        setProgress(step, words: turn.words(agent: agent), quiet: quiet)
+        setProgress(step, words: turn.words(agent: agent), quiet: quiet, queued: queued)
     }
 
     /// When the transcript last changed, and what it held then: silence while it works is said after a minute.
@@ -800,11 +814,13 @@ final class LiveChatView: NSView {
         lastRecord = (blocks.count, blocks.last, Date())
     }
 
-    private func setProgress(_ progress: ChatProgress?, words: String, quiet: String? = nil) {
+    /// `queued`, the queue's count ("2 queued"), goes last: "Working · 2 queued".
+    private func setProgress(_ progress: ChatProgress?, words: String, quiet: String? = nil, queued: String? = nil) {
         if workingRow.isHidden { workingRow.isHidden = false }
-        guard progress != shownProgress || words != shownWorking else { return }
+        let said: String = queued.map { words + ChatUsageLine.separator + $0 } ?? words
+        guard progress != shownProgress || said != shownWorking else { return }
         shownProgress = progress
-        shownWorking = words
+        shownWorking = said
         let size = CGFloat(Self.sizes.secondary)
         let dim: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size), .foregroundColor: Theme.chat(.dim)]
         let line = NSMutableAttributedString()
@@ -830,11 +846,15 @@ final class LiveChatView: NSView {
         } else {
             line.append(NSAttributedString(string: words, attributes: dim))
         }
+        if let queued {
+            line.append(ChatBlockRenderer.separator(dim))
+            line.append(NSAttributedString(string: queued, attributes: dim))
+        }
         let truncates = NSMutableParagraphStyle()
         truncates.lineBreakMode = .byTruncatingTail
         line.addAttribute(.paragraphStyle, value: truncates, range: NSRange(location: 0, length: line.length))
         working.attributedStringValue = line
-        working.setAccessibilityValue(words)
+        working.setAccessibilityValue(said)
         let tail = progress?.tail ?? []
         if tail.isEmpty {
             if !workingTail.isHidden { workingTail.isHidden = true }

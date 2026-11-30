@@ -84,6 +84,8 @@ enum SessionCapture {
             }
             signature.addPane(id: tab.id, directory: tab.directory, running: status.running, command: status.command,
                               title: tab.programTitle, agentSession: session ?? tab.shownSessionID)
+            let queue: [String] = ChatQueue.signature(tab.id)
+            if !queue.isEmpty { signature.add("queue", queue) }
         case .split(let split):
             signature.add("split", [String(split.vertical), split.children.count.description]
                 + split.dividers.map { (divider: CGFloat) -> String in String(Double(divider)) })
@@ -144,11 +146,14 @@ enum SessionCapture {
     static func pane(_ tab: TerminalTab, project: String?, scrollback: UUID?) -> SessionSnapshot.Pane {
         if var restored = tab.restoredRecord, restored.pending?.state == .pending {
             restored.scrollback = scrollback
+            restored.queued = ChatQueue.saved(tab.id)
             return restored
         }
         let status = tab.status
         var pane = SessionSnapshot.Pane(id: tab.id, userTitle: tab.userTitle, command: command(tab), stateBefore: state(tab),
                                         interrupted: interrupted(tab), lastSelected: tab.lastSelected, scrollback: scrollback)
+        // The messages waiting in its queue: their words, never their images (MessageQueue.saved leaves secrets out).
+        pane.queued = ChatQueue.saved(tab.id)
         if let remote = tab.remote {
             let keep = remote.keep.shown(fellBack: tab.fellBack)
             pane.remote = RemoteTabRecord(hostID: remote.host.id, destination: remote.host.destination, port: remote.host.port,

@@ -15,6 +15,8 @@ final class PaneView: NSView {
     private var boxAreaHeight: NSLayoutConstraint?
     /// The prompt box, made the first time it shows.
     private(set) var promptBox: AgentPromptBox?
+    /// The box and the queued messages over it.
+    private var boxColumn: NSStackView?
     /// While its agent has a live chat (plan 041): the terminal and chat buttons, floating small in the pane's top-right
     /// corner over the terminal and the chat. It takes no row of its own.
     let chatStrip = LiveChatStrip()
@@ -130,17 +132,30 @@ final class PaneView: NSView {
             let box = promptBox ?? {
                 let box = AgentPromptBox(tab: tab)
                 box.translatesAutoresizingMaskIntoConstraints = false
-                boxArea.addSubview(box)
+                // The tab's queued messages sit over the box, in the same column; with none they take no room.
+                let queue = box.queueView
+                queue.translatesAutoresizingMaskIntoConstraints = false
+                let column = NSStackView(views: [queue, box])
+                column.orientation = .vertical
+                column.alignment = .leading
+                column.spacing = 6
+                column.detachesHiddenViews = true
+                column.translatesAutoresizingMaskIntoConstraints = false
+                boxArea.addSubview(column)
+                boxColumn = column
                 NSLayoutConstraint.activate([
-                    box.topAnchor.constraint(equalTo: boxArea.topAnchor, constant: 4),
-                    box.leadingAnchor.constraint(equalTo: boxArea.leadingAnchor),
-                    box.trailingAnchor.constraint(equalTo: boxArea.trailingAnchor),
-                    box.bottomAnchor.constraint(equalTo: boxArea.bottomAnchor, constant: -8),
+                    column.topAnchor.constraint(equalTo: boxArea.topAnchor, constant: 4),
+                    column.leadingAnchor.constraint(equalTo: boxArea.leadingAnchor),
+                    column.trailingAnchor.constraint(equalTo: boxArea.trailingAnchor),
+                    column.bottomAnchor.constraint(equalTo: boxArea.bottomAnchor, constant: -8),
+                    box.widthAnchor.constraint(equalTo: column.widthAnchor),
+                    queue.widthAnchor.constraint(equalTo: column.widthAnchor),
                 ])
                 promptBox = box
                 return box
             }()
             box.isHidden = false
+            boxColumn?.isHidden = false
             boxAreaHeight?.isActive = false
             box.refreshPlaceholder()
             updatePromptBoxWorking()
@@ -149,6 +164,7 @@ final class PaneView: NSView {
             guard let box = promptBox, !box.isHidden else { return }
             let had = window?.firstResponder === box.textView
             box.isHidden = true
+            boxColumn?.isHidden = true
             boxAreaHeight?.isActive = true
             if had { window?.makeFirstResponder(tab.view) }
         }
@@ -157,6 +173,8 @@ final class PaneView: NSView {
     /// The prompt box follows the agent's turn as the chat's composer does: while it works, an empty box offers Stop
     /// (Esc to the tab) in Send's place, and Send comes back when the turn ends.
     func updatePromptBoxWorking() {
+        // The tab's queue looks at the turn too, the chat hidden or not (ChatQueue).
+        ChatQueue.existing(tab.id)?.pump()
         guard let box = promptBox else { return }
         box.working = LiveChatView.agentWorks(tab)
     }
