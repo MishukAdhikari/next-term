@@ -42,9 +42,6 @@ enum MarkdownBlocksRenderer {
         var codeAttributes: [NSAttributedString.Key: Any]?
         /// Every paragraph's extra indent, for a block quote's text.
         var leading: CGFloat = 0
-        /// A whole document read in the editor's Preview: links to files and `#anchors` are kept as well as web links,
-        /// and images show as their alt text, dimmed.
-        var isDocument = false
     }
 
     /// `block` appended to `out`, each paragraph ending in a line break.
@@ -56,20 +53,18 @@ enum MarkdownBlocksRenderer {
             let paragraph = self.paragraph(style, before: out.length == 0 ? 0 : style.headingBefore, after: style.headingAfter)
             prose(paragraph, style)
             let start = out.length
-            append(out, text, font: .systemFont(ofSize: size, weight: .semibold), color: style.color, style: paragraph, markdown: true,
-                   document: style.isDocument)
+            append(out, text, font: .systemFont(ofSize: size, weight: .semibold), color: style.color, style: paragraph, markdown: true)
             out.addAttribute(.markdownHeading, value: level, range: NSRange(location: start, length: out.length - start))
         case let .bullet(depth, text):
             append(out, (depth == 0 ? "\u{2022}" : "\u{25E6}") + "\t" + text, font: body, color: style.color,
-                   style: prose(list(style, depth: depth), style), markdown: true, document: style.isDocument)
+                   style: prose(list(style, depth: depth), style), markdown: true)
         case let .numbered(depth, number, text):
-            append(out, number + ".\t" + text, font: body, color: style.color, style: prose(list(style, depth: depth), style), markdown: true,
-                   document: style.isDocument)
+            append(out, number + ".\t" + text, font: body, color: style.color, style: prose(list(style, depth: depth), style), markdown: true)
         case let .paragraph(depth, text):
             let paragraph = self.paragraph(style, before: 0, after: style.paragraphAfter)
             paragraph.firstLineHeadIndent = style.leading + CGFloat(depth) * style.indentStep
             paragraph.headIndent = paragraph.firstLineHeadIndent
-            append(out, text, font: body, color: style.color, style: prose(paragraph, style), markdown: true, document: style.isDocument)
+            append(out, text, font: body, color: style.color, style: prose(paragraph, style), markdown: true)
         case let .code(text):
             code(text, style: style, into: out)
         }
@@ -125,8 +120,8 @@ enum MarkdownBlocksRenderer {
     }
 
     static func append(_ out: NSMutableAttributedString, _ text: String, font: NSFont, color: NSColor,
-                       style: NSParagraphStyle, markdown: Bool = false, document: Bool = false) {
-        let line = markdown ? inline(text, font: font, color: color, document: document)
+                       style: NSParagraphStyle, markdown: Bool = false) {
+        let line = markdown ? inline(text, font: font, color: color)
             : NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
         let piece = NSMutableAttributedString(attributedString: line)
         piece.append(NSAttributedString(string: "\n", attributes: [.font: font]))
@@ -134,9 +129,9 @@ enum MarkdownBlocksRenderer {
         out.append(piece)
     }
 
-    /// Bold, italics, code and links inside one block. Only web links are followed, but in a `document`, where a link to
-    /// a file or an `#anchor` is kept too, and an image's alt text is dimmed.
-    static func inline(_ text: String, font: NSFont, color: NSColor, document: Bool = false) -> NSAttributedString {
+    /// Bold, italics, strikethrough, code and web links inside one block. (The editor's Preview draws its own, with
+    /// every link it opens: MarkdownDocumentRenderer.)
+    static func inline(_ text: String, font: NSFont, color: NSColor) -> NSAttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         guard let parsed = try? AttributedString(markdown: text, options: options) else {
             return NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
@@ -157,15 +152,12 @@ enum MarkdownBlocksRenderer {
                     let descriptor = runFont.fontDescriptor.withSymbolicTraits(runFont.fontDescriptor.symbolicTraits.union(traits))
                     runFont = NSFont(descriptor: descriptor, size: runFont.pointSize) ?? runFont
                 }
+                if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             }
             if let link = run.link, ["https", "http"].contains(link.scheme?.lowercased() ?? "") {
                 attributes[.link] = link
                 attributes[.toolTip] = link.absoluteString
-            } else if document, let link = run.link, link.scheme == nil || link.scheme?.lowercased() == "mailto" {
-                attributes[.link] = link
-                attributes[.toolTip] = link.relativeString
             }
-            if document, run.imageURL != nil { attributes[.foregroundColor] = Theme.system(.secondaryLabel) }
             attributes[.font] = runFont
             out.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: attributes))
         }
@@ -266,7 +258,7 @@ enum MarkdownBlocksRenderer {
         var rendered: [[NSAttributedString]] = []
         for (index, row) in cells.enumerated() {
             let rowFont = header && index == 0 ? bold : font
-            rendered.append(row.map { inline($0, font: rowFont, color: style.color, document: style.isDocument) })
+            rendered.append(row.map { inline($0, font: rowFont, color: style.color) })
         }
         var widths: [CGFloat] = []
         for (index, row) in rendered.enumerated() where !isRule[index] {

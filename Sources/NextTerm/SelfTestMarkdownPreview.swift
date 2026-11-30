@@ -104,13 +104,15 @@ extension SelfTest {
         let codeFont = code.location == NSNotFound ? nil : storage.attribute(.font, at: code.location, effectiveRange: nil) as? NSFont
         check(codeFont?.isFixedPitch == true || codeFont?.fontDescriptor.symbolicTraits.contains(.monoSpace) == true,
               "markdown preview: the code block is in a monospaced font", codeFont?.fontName ?? "none")
-        check(code.location != NSNotFound && storage.attribute(.chatPanel, at: code.location, effectiveRange: nil) != nil,
-              "markdown preview: the code block sits on the chat's code panel")
+        check(code.location != NSNotFound && (storage.attribute(.markdownDecoration, at: code.location, effectiveRange: nil) as? MarkdownDecoration)
+                .map { if case .codePanel = $0.kind { return true } else { return false } } == true,
+              "markdown preview: the code block sits on a tinted panel")
         let guide = (shown as NSString).range(of: "the guide"), web = (shown as NSString).range(of: "web link")
         check(guide.location != NSNotFound && (storage.attribute(.link, at: guide.location, effectiveRange: nil) as? URL)?.relativeString == "guide.md#usage"
               && web.location != NSNotFound && (storage.attribute(.link, at: web.location, effectiveRange: nil) as? URL)?.host == "example.com",
               "markdown preview: a web link and a link to a file are links")
-        check(shown.contains("The project logo") && !shown.contains("logo.png"), "markdown preview: an image shows as its alt text")
+        check(shown.contains("The\u{00A0}project\u{00A0}logo") && !shown.contains("logo.png"),
+              "markdown preview: an image that isn't there shows as a chip of its alt text")
         check(reading.textView.accessibilityLabel() == "Preview of README.md" && reading.textView.usesFindBar && !reading.textView.isEditable,
               "markdown preview: a read-only text area VoiceOver names Preview of README.md, with a find bar")
         check(reading.scroll(toAnchor: "usage"), "markdown preview: an #anchor scrolls to its heading")
@@ -266,6 +268,9 @@ extension SelfTest {
         c.editorArea.itemMoved(from: canonicalPath(renamed.path), to: canonicalPath(readme.path))
         check(again.readingStrip != nil && again.readingStrip?.superview === again,
               "markdown preview: renamed back to README.md, the control returns")
+
+        // A README with every element a GitHub README uses, in the reading look (SelfTestMarkdownReadme).
+        await markdownReadmeChecks(c, folder: folder)
 
         // Too large: Preview says so and the file stays on Edit.
         let big = folder.appendingPathComponent("big.md")

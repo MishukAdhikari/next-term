@@ -1,101 +1,13 @@
 import Foundation
 
-/// A Markdown file read in the editor's Preview (the Edit | Preview switch): the text made ready for the renderer, the
-/// files shown in Preview, and the way back from a place in the rendered text to a line of the file.
+/// A Markdown file read in the editor's Preview (the Edit | Preview switch): the files shown in Preview, and the way back
+/// from a place in the rendered text to a line of the file. MarkdownDocument reads the file into blocks.
 public enum MarkdownReading {
-    /// Front matter at the top (`---` to `---` or `...`) left out, and outside fenced code: images as their alt text in
-    /// italics (nothing is fetched), HTML links as Markdown links, an HTML image as its alt text, and the other common
-    /// HTML tags of a README (`<p align>`, `<div>`, `<br>`, `<details>`, …) dropped, their text kept.
-    public static func prepare(_ markdown: String) -> String {
-        var lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
-        if lines.first?.trimmingCharacters(in: .whitespaces) == "---",
-           let end = lines.dropFirst().firstIndex(where: { ["---", "..."].contains($0.trimmingCharacters(in: .whitespaces)) }) {
-            lines.removeSubrange(0...end)
-        }
-        var fenced = false
-        var out: [String] = []
-        out.reserveCapacity(lines.count)
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                fenced.toggle()
-                out.append(line)
-                continue
-            }
-            guard !fenced, line.contains("<") || line.contains("![") else {
-                out.append(line)
-                continue
-            }
-            let plain = plainLine(line)
-            // A line that held only tags reads as a blank line, ending the paragraph above it.
-            out.append(plain.trimmingCharacters(in: .whitespaces).isEmpty ? "" : plain)
-        }
-        return out.joined(separator: "\n")
-    }
-
-    private static let image = try? NSRegularExpression(pattern: #"!\[([^\]]*)\]\([^)]*\)"#)
-    private static let htmlImage = try? NSRegularExpression(pattern: #"<img\b[^>]*?\balt\s*=\s*["']([^"']*)["'][^>]*>"#, options: [.caseInsensitive])
-    private static let htmlLink = try? NSRegularExpression(pattern: #"<a\b[^>]*?\bhref\s*=\s*["']([^"']*)["'][^>]*>(.*?)</a\s*>"#, options: [.caseInsensitive])
-    private static let tags = try? NSRegularExpression(
-        pattern: #"</?(?:p|div|span|img|br|hr|a|picture|source|details|summary|center|sub|sup|kbd|b|i|em|strong|u|h[1-6]|table|thead|tbody|tr|td|th|ul|ol|li|code|pre)\b[^>]*/?>"#,
-        options: [.caseInsensitive])
-
-    private static func plainLine(_ line: String) -> String {
-        var text = line
-        func replace(_ regex: NSRegularExpression?, _ template: (NSTextCheckingResult, NSString) -> String) {
-            guard let regex else { return }
-            let ns = text as NSString
-            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-            guard !matches.isEmpty else { return }
-            let out = NSMutableString(string: text)
-            for match in matches.reversed() { out.replaceCharacters(in: match.range, with: template(match, ns)) }
-            text = out as String
-        }
-        func group(_ match: NSTextCheckingResult, _ n: Int, _ ns: NSString) -> String {
-            match.range(at: n).location == NSNotFound ? "" : ns.substring(with: match.range(at: n))
-        }
-        func quiet(_ alt: String) -> String {
-            let words = alt.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "*", with: "")
-            return words.isEmpty ? "" : "*" + words + "*"
-        }
-        replace(image) { match, ns in quiet(group(match, 1, ns)) }
-        replace(htmlImage) { match, ns in quiet(group(match, 1, ns)) }
-        replace(htmlLink) { match, ns in
-            let words = group(match, 2, ns).trimmingCharacters(in: .whitespaces)
-            let destination = group(match, 1, ns)
-            return words.isEmpty ? "" : "[\(words)](\(destination))"
-        }
-        replace(tags) { _, _ in "" }
-        return text
-    }
-
-    /// The ATX headings' lines (`# …` to `###### …`), 0-based, in order, outside fenced code and front matter: the
-    /// headings the renderer draws, so the nth drawn heading is on the nth of these lines.
+    /// The headings' lines (0-based), in order, as the Preview draws them (MarkdownDocument): ATX (`# …`), setext (text
+    /// over `===` or `---`) and HTML (`<h2>`) headings, nested ones in quotes and lists too, none in code or front
+    /// matter. The nth drawn heading is on the nth of these lines.
     public static func headingLines(of markdown: String) -> [Int] {
-        var lines: [Int] = []
-        var fenced = false
-        let all = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
-        var first = 0
-        if all.first?.trimmingCharacters(in: .whitespaces) == "---",
-           let end = all.dropFirst().firstIndex(where: { ["---", "..."].contains($0.trimmingCharacters(in: .whitespaces)) }) {
-            first = end + 1
-        }
-        for (number, raw) in all.enumerated() where number >= first {
-            var trimmed = raw.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                fenced.toggle()
-                continue
-            }
-            if fenced { continue }
-            // A heading in a quote is drawn as one too.
-            while trimmed.hasPrefix(">") { trimmed = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces) }
-            let hashes = trimmed.prefix { $0 == "#" }.count
-            if (1...6).contains(hashes), trimmed.dropFirst(hashes).first == " ",
-               !trimmed.dropFirst(hashes).trimmingCharacters(in: CharacterSet(charactersIn: "# ")).isEmpty {
-                lines.append(number)
-            }
-        }
-        return lines
+        MarkdownDocument.headingLines(MarkdownDocument.parse(markdown).blocks)
     }
 
     /// The line of `markdown` (0-based) that a place in the rendered text comes from, about: after the heading the place

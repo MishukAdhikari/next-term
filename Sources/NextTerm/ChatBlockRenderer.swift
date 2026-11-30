@@ -102,8 +102,6 @@ struct ChatBlockRenderer {
     var agent: AgentIdentity?
     /// A streaming message's paragraphs drawn already, by its block id (plan 050 KTD8).
     let streamed = StreamedRuns()
-    /// Messages are a whole Markdown file read in the editor's Preview: links to files and anchors kept, images dimmed.
-    var readsDocument = false
 
     /// Each prose line's height, as a multiple of the font's own: about 134% of the size for the system font, inside
     /// Practical Typography's 120–145%.
@@ -330,7 +328,7 @@ struct ChatBlockRenderer {
         }
     }
 
-    /// An agent's message, or a Markdown file in the editor's Preview (`readsDocument`), as the chat draws it.
+    /// An agent's message, as the chat draws it.
     func message(_ markdown: String, keepingBreak: Bool = false, into out: NSMutableAttributedString) {
         var style = MarkdownBlocksRenderer.Style()
         style.body = body
@@ -348,7 +346,6 @@ struct ChatBlockRenderer {
         style.codeAfter = 14
         style.codeInset = 12
         style.codeAttributes = [.chatPanel: ChatPanel(.code)]
-        style.isDocument = readsDocument
         let text = MarkdownBlocksRenderer.message(markdown, style: style, quoteAttributes: [.chatPanel: ChatPanel(.quote)],
                                                   keepingBreak: keepingBreak)
         // Code wraps by character: a long command or path breaks at the column's edge, never past it.

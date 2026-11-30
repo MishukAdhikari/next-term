@@ -1,18 +1,23 @@
 import AppKit
 import NextTermCore
 
-/// A Markdown file's Preview: the file read as the chat reads an agent's message (MarkdownBlocksRenderer through
-/// ChatBlockRenderer: the same sizes, code panels, quote bars, tables and prose measure), read-only and selectable, in
-/// place of the editor's text. Web links open in the browser, a link to a file opens it in the editor (a Markdown one
-/// straight in Preview), and an `#anchor` scrolls to its heading. Images show as their alt text; nothing is fetched. The
-/// file's changes, typed or from disk (an agent's write), are drawn again shortly after, only while the Preview shows,
-/// and where the reader was stays where it was. Escape, or a double-click on the text, goes back to Edit at about that
-/// place.
+/// A Markdown file's Preview: the file read as a README reads on GitHub, natively, in the reading look of the shared
+/// Markdown renderer (MarkdownDocumentRenderer: a centred column about 70 characters wide, 14-point text at about 1.5
+/// lines, code coloured by the editor's syntax engine, local images drawn, web images as chips, GitHub's HTML, callouts
+/// and task lists), read-only and selectable. Web links open in the browser, a link to a file opens it in the editor (a
+/// Markdown one straight in Preview), and an `#anchor` scrolls to its heading. Nothing is fetched. The file's changes,
+/// typed or from disk (an agent's write), are drawn again shortly after, only while the Preview shows, and where the
+/// reader was stays where it was. A large file is drawn off the main thread. Escape, or a double-click on the text, goes
+/// back to Edit at that place.
 final class MarkdownReadingView: NSView, NSTextViewDelegate {
     /// The room above the text: the Edit | Preview control sits in it, over no line.
     static let topMargin: CGFloat = LiveChatStrip.inset * 2 + LiveChatStrip.size.height
     /// How long typing or a write waits before the Preview is drawn again: a burst of changes draws once.
     static let coalesce: TimeInterval = 0.15
+    /// A file up to this many UTF-16 units is drawn at once, on the main thread (a few milliseconds); a longer one off it,
+    /// shown when it is ready.
+    static let drawnAtOnce = 150_000
+    private static let queue = DispatchQueue(label: "Next Term Markdown Preview", qos: .userInitiated)
 
     let document: EditorDocument
     let scrollView = NSScrollView()
@@ -22,17 +27,29 @@ final class MarkdownReadingView: NSView, NSTextViewDelegate {
     /// A link was clicked: its destination as written.
     var onLink: ((URL) -> Void)?
 
-    /// The file's text as last drawn, and at what measure and sizes.
+    /// The file's text as last drawn, and at what column and sizes.
     private var drawnText: String?
-    private var drawnCap: CGFloat??
+    private var drawnColumn: CGFloat?
     private var drawnSizes: ChatTextSizes?
+    /// What was drawn changes with the column's width (images, tables).
+    private var dependsOnWidth = false
     private var pending: DispatchWorkItem?
+    /// The latest draw asked for: a draw off the main thread that finds a newer one asked for is dropped.
+    private var generation = 0
+    private(set) var drawingOffMain = false
+    private var offMainDraw: (text: String, column: CGFloat, sizes: ChatTextSizes)?
+    private var redrawAfter = false
+    private var colours: ReadingCodeColours?
+    /// An anchor asked for while the file was still being drawn.
+    private var pendingAnchor: String?
     private var sizes: ChatTextSizes { LiveChatView.sizes }
 
     init(document: EditorDocument) {
         self.document = document
         let storage = NSTextStorage()
         let layout = NSLayoutManager()
+        // A long README lays out only what shows.
+        layout.allowsNonContiguousLayout = true
         storage.addLayoutManager(layout)
         let container = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = true
@@ -54,7 +71,7 @@ final class MarkdownReadingView: NSView, NSTextViewDelegate {
         textView.isHorizontallyResizable = false
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.textContainerInset = NSSize(width: CGFloat(ChatColumn.margin), height: Self.topMargin)
+        textView.textContainerInset = NSSize(width: MarkdownBlocksRenderer.Reading.sideMargin, height: Self.topMargin)
         // The renderer colours links; they only get the hand.
         textView.linkTextAttributes = [.cursor: NSCursor.pointingHand]
         textView.delegate = self
@@ -88,28 +105,38 @@ final class MarkdownReadingView: NSView, NSTextViewDelegate {
 
     deinit { NotificationCenter.default.removeObserver(self) }
 
-    override func layout() {
-        // The chat's column: a calm margin either side, prose stopping at its measure where the pane is wider.
-        let column = ChatColumn.layout(width: Double(bounds.width))
-        let side = CGFloat(column.leading)
-        if textView.textContainerInset.width != side {
-            textView.textContainerInset = NSSize(width: side, height: Self.topMargin)
-        }
-        super.layout()
-        let visible = scrollView.contentSize.width
-        if visible > 0, textView.frame.width != visible { textView.setFrameSize(NSSize(width: visible, height: textView.frame.height)) }
-        // Prose takes its measure, or loses it, only as the column crosses it: not on every resize.
-        if !isHidden, drawnCap.map({ $0 != proseCap(columnWidth: column.width) }) ?? true { render() }
+    /// The editor's text size over its standard, for the reading look's sizes.
+    private var scale: CGFloat { CGFloat(sizes.body / ChatTextSizes.standard) }
+
+    /// The reading column for a pane `width` wide: about 70 characters of the body font, centred, with room either side;
+    /// the pane's width less that room where it is narrower. The side's room is the text's inset.
+    func column(width: CGFloat) -> (side: CGFloat, width: CGFloat) {
+        let average = ChatBlockRenderer.averageCharacterWidth(body: (14 * scale).rounded())
+        let measure = (average * MarkdownBlocksRenderer.Reading.measure).rounded()
+        let side = max(MarkdownBlocksRenderer.Reading.sideMargin, ((width - measure) / 2).rounded(.down))
+        return (side, max(width - 2 * side, 120))
     }
 
-    private func proseCap(columnWidth: Double) -> CGFloat? {
-        let average = ChatBlockRenderer.averageCharacterWidth(body: CGFloat(sizes.body))
-        return ChatColumn.proseCap(columnWidth: columnWidth, averageCharacterWidth: Double(average)).map { CGFloat($0) }
+    override func layout() {
+        let visible = scrollView.contentSize.width > 0 ? scrollView.contentSize.width : bounds.width
+        let place = column(width: visible)
+        if textView.textContainerInset.width != place.side {
+            textView.textContainerInset = NSSize(width: place.side, height: Self.topMargin)
+        }
+        super.layout()
+        if visible > 0, textView.frame.width != visible { textView.setFrameSize(NSSize(width: visible, height: textView.frame.height)) }
+        guard !isHidden else { return }
+        if drawnText == nil {
+            render()
+        } else if dependsOnWidth, let drawnColumn, abs(drawnColumn - place.width) > 0.5 {
+            // Images and tables fit the new width once the pane stops moving.
+            schedule()
+        }
     }
 
     // MARK: drawing
 
-    /// The Preview came into view: drawn now if the file, the measure or the sizes changed since.
+    /// The Preview came into view: drawn now if the file, the column or the sizes changed since.
     func shown() {
         pending?.cancel()
         pending = nil
@@ -119,6 +146,10 @@ final class MarkdownReadingView: NSView, NSTextViewDelegate {
     /// The file's text changed: drawn again after a short wait, while the Preview shows; else when it next shows.
     @objc private func documentEdited(_ notification: Notification) {
         guard document.storage.editedMask.contains(.editedCharacters), !isHidden, window != nil else { return }
+        schedule()
+    }
+
+    private func schedule() {
         pending?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.pending = nil
@@ -128,31 +159,118 @@ final class MarkdownReadingView: NSView, NSTextViewDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.coalesce, execute: work)
     }
 
-    /// Draws the file at the column's measure, unless what shows already is it. Where the reader was stays.
+    /// The repository's top above a folder, for `/`-rooted image paths, by folder.
+    private static var roots: [String: String?] = [:]
+
+    private static func root(of folder: String) -> String? {
+        if let known = roots[folder] { return known }
+        var place = folder
+        var found: String?
+        while place.count > 1 {
+            if FileManager.default.fileExists(atPath: place + "/.git") { found = place; break }
+            place = (place as NSString).deletingLastPathComponent
+        }
+        roots[folder] = found
+        return found
+    }
+
+    /// Draws the file in the column, unless what shows already is it. Where the reader was stays.
     func render() {
         // Past the size limit the file is not drawn: the editor goes back to Edit (CodeEditorView.readingTextChanged).
         guard document.storage.length <= MarkdownSyntax.previewMaxLength else { return }
-        let text = document.storage.string
-        let column = ChatColumn.layout(width: Double(scrollView.contentSize.width > 0 ? scrollView.contentSize.width : bounds.width))
-        let cap = proseCap(columnWidth: column.width)
+        let text = String(document.storage.string)
+        let place = column(width: scrollView.contentSize.width > 0 ? scrollView.contentSize.width : bounds.width)
         let sizes = self.sizes
-        if text == drawnText, let drawnCap, drawnCap == cap, sizes == drawnSizes { return }
-        var renderer = ChatBlockRenderer(sizes: sizes)
-        renderer.proseCap = cap
-        renderer.readsDocument = true
-        let out = NSMutableAttributedString()
-        renderer.message(MarkdownReading.prepare(text), into: out)
+        if text == drawnText, sizes == drawnSizes, !dependsOnWidth || drawnColumn == place.width { return }
+        // The same draw already under way off the main thread: let it finish rather than start again.
+        // Only the column changed (the pane settling as the file opens): that one shows first, then this, if it matters.
+        if drawingOffMain, let asked = offMainDraw, asked.text == text, asked.sizes == sizes {
+            if asked.column != place.width { redrawAfter = true }
+            return
+        }
+        var reading = MarkdownBlocksRenderer.Reading()
+        reading.scale = scale
+        reading.columnWidth = place.width
+        reading.folder = (document.path as NSString).deletingLastPathComponent
+        reading.root = Self.root(of: reading.folder)
+        generation += 1
+        let wanted = generation
+        let whole = (text as NSString).length <= Self.drawnAtOnce
+        if whole {
+            // A short file draws at once, unless a picture of it must be decoded first: that is done off the main thread.
+            let parsed = MarkdownDocument.parse(text)
+            let decodes = parsed.images.contains { !$0.isRemote && ReadingImages.shared.needsDecoding($0.source, folder: reading.folder, root: reading.root) }
+            if !decodes {
+                drawingOffMain = false
+                offMainDraw = nil
+                apply(MarkdownBlocksRenderer.document(parsed, reading: reading), text: text, column: place.width, sizes: sizes, whole: true)
+                return
+            }
+        }
+        drawingOffMain = true
+        offMainDraw = (text, place.width, sizes)
+        #if DEBUG
+        offMainStarts += 1
+        #endif
+        Self.queue.async { [weak self] in
+            let result = MarkdownBlocksRenderer.document(text, reading: reading)
+            DispatchQueue.main.async {
+                guard let self, self.generation == wanted else { return }
+                self.drawingOffMain = false
+                self.offMainDraw = nil
+                self.apply(result, text: text, column: place.width, sizes: sizes, whole: whole)
+            }
+        }
+    }
+
+    private func apply(_ result: MarkdownBlocksRenderer.ReadingResult, text: String, column: CGFloat, sizes: ChatTextSizes, whole: Bool) {
+        colours?.cancel()
+        #if DEBUG
+        let started = Date()
+        defer { applyTimes.append(Date().timeIntervalSince(started)) }
+        #endif
         let clip = scrollView.contentView
         let kept = clip.bounds.origin.y
-        textView.textStorage?.setAttributedString(out)
-        if let layout = textView.layoutManager, let container = textView.textContainer { layout.ensureLayout(for: container) }
+        #if DEBUG
+        let replacing = Date()
+        #endif
+        // A new text storage in place of the old, rather than the old one's text replaced: replacing a long file's text
+        // where it was laid out (its tables, its code colours) takes the main thread seconds; a new one, milliseconds.
+        if let layout = textView.layoutManager, let old = textView.textStorage, old.length > 0 {
+            layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: old.length))
+            layout.replaceTextStorage(NSTextStorage(attributedString: result.text))
+        } else {
+            textView.textStorage?.setAttributedString(result.text)
+        }
+        #if DEBUG
+        replaceTimes.append(Date().timeIntervalSince(replacing))
+        #endif
+        if let layout = textView.layoutManager, let container = textView.textContainer {
+            if whole {
+                layout.ensureLayout(for: container)
+            } else {
+                // A long file: only where the reader is now, the rest as it scrolls.
+                layout.ensureLayout(forBoundingRect: NSRect(x: 0, y: kept, width: container.size.width, height: clip.bounds.height * 2), in: container)
+            }
+            colours = ReadingCodeColours(runs: result.code, layout: layout)
+            colours?.run(budget: 0.03)
+        }
         textView.sizeToFit()
         let top = min(kept, max(0, textView.frame.height - clip.bounds.height))
         clip.scroll(to: NSPoint(x: 0, y: top))
         scrollView.reflectScrolledClipView(clip)
         drawnText = text
-        drawnCap = .some(cap)
+        drawnColumn = column
         drawnSizes = sizes
+        dependsOnWidth = result.dependsOnWidth
+        if redrawAfter {
+            redrawAfter = false
+            if dependsOnWidth { schedule() }
+        }
+        if let anchor = pendingAnchor {
+            pendingAnchor = nil
+            scroll(toAnchor: anchor)
+        }
         #if DEBUG
         renders += 1
         #endif
@@ -163,6 +281,9 @@ final class MarkdownReadingView: NSView, NSTextViewDelegate {
         drawnSizes = nil
         if !isHidden { render() }
     }
+
+    /// Whether the code's colours are all on.
+    var codeColoured: Bool { colours?.finished ?? true }
 
     // MARK: places
 
@@ -181,26 +302,30 @@ final class MarkdownReadingView: NSView, NSTextViewDelegate {
         return ranges
     }
 
+    /// Where a link's `#anchor` lands (a heading's, by GitHub's rules, a footnote's, an HTML `id`), if anywhere.
+    func location(ofAnchor anchor: String) -> Int? {
+        var wanted = (anchor.removingPercentEncoding ?? anchor).lowercased()
+        if wanted.hasPrefix("user-content-") { wanted.removeFirst("user-content-".count) }
+        guard let storage = textView.textStorage, storage.length > 0 else { return nil }
+        var found: Int?
+        storage.enumerateAttribute(.markdownAnchor, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
+            guard let anchors = value as? [String], anchors.contains(wanted) else { return }
+            found = range.location
+            stop.pointee = true
+        }
+        return found
+    }
+
     /// Scrolls the heading a link's `#anchor` names to the top; false when there is none by that name.
     @discardableResult
     func scroll(toAnchor anchor: String) -> Bool {
-        let wanted = (anchor.removingPercentEncoding ?? anchor).lowercased()
-        let text = (textView.textStorage?.string ?? "") as NSString
-        var used: [String: Int] = [:]
-        for range in headingRanges() {
-            var slug = MarkdownOutline.slug(text.substring(with: range).trimmingCharacters(in: .whitespaces))
-            if let seen = used[slug] {
-                used[slug] = seen + 1
-                slug += "-\(seen + 1)"
-            } else {
-                used[slug] = 0
-            }
-            if slug == wanted {
-                scroll(toCharacter: range.location)
-                return true
-            }
+        guard let location = location(ofAnchor: anchor) else {
+            // Still being drawn (a file just opened at an anchor): there once it shows.
+            if drawingOffMain { pendingAnchor = anchor }
+            return drawingOffMain
         }
-        return false
+        scroll(toCharacter: location)
+        return true
     }
 
     /// The line holding `location` at the top of the view, a little below the control.
@@ -222,12 +347,13 @@ final class MarkdownReadingView: NSView, NSTextViewDelegate {
         return layout.characterIndexForGlyph(at: glyph)
     }
 
-    /// The file's line (0-based) that a place in the Preview comes from, about: under the same heading, the line with
-    /// the paragraph's first words.
+    /// The file's line (0-based) that a place in the Preview comes from: its paragraph's, as drawn (a code line's own);
+    /// for text drawn without one, about, by the heading it falls under and its first words.
     func sourceLine(at location: Int) -> Int {
         let text = (textView.textStorage?.string ?? "") as NSString
-        guard text.length > 0 else { return 0 }
+        guard text.length > 0, let storage = textView.textStorage else { return 0 }
         let place = min(max(0, location), text.length - 1)
+        if let line = storage.attribute(.markdownSourceLine, at: place, effectiveRange: nil) as? Int { return line }
         let heading = headingRanges().lastIndex { $0.location <= place }
         var words = text.substring(with: text.paragraphRange(for: NSRange(location: place, length: 0)))
         // A list item's marker or number, before its tab.
@@ -254,12 +380,17 @@ final class MarkdownReadingView: NSView, NSTextViewDelegate {
     }
 
     #if DEBUG
-    /// For the self-test: how many times the file was drawn.
+    /// For the self-test: how many times the file was drawn, how many draws began off the main thread, and how long each
+    /// draw's main-thread part took.
     var renders = 0
+    var offMainStarts = 0
+    var applyTimes: [TimeInterval] = []
+    var replaceTimes: [TimeInterval] = []
     #endif
 }
 
-/// The Preview's text view: the chat's panels under its text; Escape and a double-click go back to Edit.
+/// The Preview's text view: its panels, bars and boxes under its text (MarkdownDocumentRenderer), copies as plain text;
+/// Escape and a double-click go back to Edit.
 final class MarkdownReadingTextView: NSTextView {
     var onEscape: (() -> Void)?
     var onDoubleClick: ((Int) -> Void)?
@@ -269,7 +400,7 @@ final class MarkdownReadingTextView: NSTextView {
         guard let storage = textStorage, let layout = layoutManager, let container = textContainer, storage.length > 0 else { return }
         let glyphs = layout.glyphRange(forBoundingRect: rect.insetBy(dx: 0, dy: -40), in: container)
         let visible = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
-        drawChatPanels(in: (storage.string as NSString).paragraphRange(for: visible))
+        drawMarkdownDecorations(in: storage.mutableString.paragraphRange(for: visible))
     }
 
     override func keyDown(with event: NSEvent) {
