@@ -116,15 +116,14 @@ public struct ChatDecision: Equatable, Sendable {
     }
 
     /// The call the open card asks about in `blocks`: the one with `callID` when the request names it. Else (a terminal
-    /// agent's screen, which names no call) the call still open, not counting one whose subagent's call runs under it;
-    /// with several open (parallel calls), the one whose command `question` names, and none when that is not one call:
-    /// the card then leaves out the preview and risk rather than describe another call.
+    /// agent's screen, which names no call) the call still open, not counting one whose subagent's call runs under it
+    /// or one left running in the background (which never waits on the user); with several open (parallel calls), the
+    /// one whose command `question` names, and none when that is not one call: the card then leaves out the preview and
+    /// risk rather than describe another call.
     public static func waitingTool(in blocks: [ChatBlock], callID: String?, question: String? = nil) -> ChatTool? {
         let tools = ChatTool.tools(in: blocks)
         if let callID { return tools.last { $0.callID == callID } }
-        let open: [ChatTool] = tools.filter { (tool: ChatTool) -> Bool in
-            tool.status.isOpen && !ChatTool.tools(in: tool.children).contains { $0.status.isOpen }
-        }
+        let open = openCalls(tools)
         guard open.count > 1 else { return open.first }
         guard let question, !question.isEmpty else { return nil }
         let named: [ChatTool] = open.filter { (tool: ChatTool) -> Bool in
@@ -134,6 +133,36 @@ public struct ChatDecision: Equatable, Sendable {
             return !command.isEmpty && question.contains(command)
         }
         return named.count == 1 ? named.first : nil
+    }
+
+    /// The row that reads "Waiting for you": the card's call when `waitingTool` finds it. Else, with several calls open
+    /// and a question naming none, the one open call whose tool asks before it runs (a command, an edit, a fetch, an
+    /// MCP tool), when only one does: the reads and searches beside it run without asking. Never a guess between two
+    /// that could ask; the card's preview stays empty either way, as `waitingTool` leaves it.
+    public static func blockedTool(in blocks: [ChatBlock], callID: String?, question: String? = nil) -> ChatTool? {
+        if let tool = waitingTool(in: blocks, callID: callID, question: question) { return tool }
+        guard callID == nil else { return nil }
+        let asking: [ChatTool] = openCalls(ChatTool.tools(in: blocks)).filter(asksFirst)
+        return asking.count == 1 ? asking.first : nil
+    }
+
+    /// The calls still open that could be what the agent waits on: not a subagent's parent while a call of its own runs,
+    /// and not one left running in the background.
+    static func openCalls(_ tools: [ChatTool]) -> [ChatTool] {
+        tools.filter { (tool: ChatTool) -> Bool in
+            tool.status.isOpen && !tool.background && !ChatTool.tools(in: tool.children).contains { $0.status.isOpen }
+        }
+    }
+
+    /// Whether the agent asks the user before it runs `tool`: not for reading, searching or planning, and not for
+    /// starting a subagent (its own calls ask).
+    static func asksFirst(_ tool: ChatTool) -> Bool {
+        switch tool.kind {
+        case "read", "search", "think": return false
+        default:
+            let name = ChatRisk.split(title: tool.title).name ?? tool.title
+            return !["Task", "Agent"].contains(name)
+        }
     }
 
     /// `blocks` with `tool`'s row marked as waiting for the user, at whatever depth it is.

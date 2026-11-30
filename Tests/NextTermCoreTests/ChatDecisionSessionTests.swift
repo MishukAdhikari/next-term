@@ -169,6 +169,36 @@ import Testing
         #expect(ChatDecision.waitingTool(in: [row("b", "Bash(ls)")], callID: nil)?.callID == "b")
     }
 
+    /// Several calls open and a question naming none: the card shows no guessed preview, but the row still reads
+    /// "Waiting for you" when only one of them asks before it runs (a Read beside a Bash); two that could ask, none.
+    @Test func theBlockedRowIsMarkedWhenOnlyOneOpenCallAsks() throws {
+        func row(_ id: String, _ title: String, _ kind: String, background: Bool = false) -> ChatBlock {
+            var tool = ChatTool(callID: id, title: title, kind: kind, status: .inProgress, output: "", expanded: false)
+            tool.background = background
+            return ChatBlock(id: id, content: .tool(tool))
+        }
+        let question = "Do you want to proceed?"
+        let mixed: [ChatBlock] = [row("r", "Read(/work/a.swift)", "read"), row("g", "Grep(TODO)", "search"),
+                                  row("b", "Bash(make)", "execute")]
+        #expect(ChatDecision.waitingTool(in: mixed, callID: nil, question: question) == nil)
+        let blocked = try #require(ChatDecision.blockedTool(in: mixed, callID: nil, question: question))
+        #expect(blocked.callID == "b")
+        let marked = ChatTool.tools(in: ChatDecision.markWaiting(mixed, tool: blocked))
+        #expect(marked.filter(\.waiting).map(\.callID) == ["b"])
+        // Two that could ask: neither is marked.
+        let two: [ChatBlock] = [row("a", "Bash(make)", "execute"), row("e", "Edit(/work/a.swift)", "edit")]
+        #expect(ChatDecision.blockedTool(in: two, callID: nil, question: question) == nil)
+        // A subagent's launch never asks; a background command never waits.
+        let launch: [ChatBlock] = [row("t", "Task(review)", "other"), row("bg", "Bash(npm run dev)", "execute", background: true),
+                                   row("w", "WebFetch(https://example.com)", "fetch")]
+        #expect(ChatDecision.blockedTool(in: launch, callID: nil, question: question)?.callID == "w")
+        // The card's own call wins, and a request that names a call never falls back.
+        #expect(ChatDecision.blockedTool(in: two, callID: nil, question: "Run make?")?.callID == "a")
+        #expect(ChatDecision.blockedTool(in: mixed, callID: "gone", question: question) == nil)
+        // A background command alone is no open call at all.
+        #expect(ChatDecision.waitingTool(in: [row("bg", "Bash(npm run dev)", "execute", background: true)], callID: nil) == nil)
+    }
+
     @Test func aChangeShowsItsFirstLinesAndTheRestOnOpenDiff() {
         let lines: [String] = (1...30).map { "+line \($0)" }
         let preview = ChatDecision.Preview.diff([LiveChat.Diff(path: "a.swift", lines: lines)])

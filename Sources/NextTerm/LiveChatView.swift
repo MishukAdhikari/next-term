@@ -449,7 +449,9 @@ final class LiveChatView: NSView {
         shownWaits = waits
         let needsYou = TurnStatus.of(TurnStatus.Evidence(asks: waits != nil))?.isLoud == true
         waitingTool = needsYou ? waits.flatMap { ChatDecision.waitingTool(in: shown, callID: $0.callID, question: tab.status.question) } : nil
-        if let waitingTool { shown = ChatDecision.markWaiting(shown, tool: waitingTool) }
+        // The row can be told where the card's preview can't: the one open call that asks before it runs.
+        let blocked = waitingTool ?? (needsYou ? waits.flatMap { ChatDecision.blockedTool(in: shown, callID: $0.callID, question: tab.status.question) } : nil)
+        if let blocked { shown = ChatDecision.markWaiting(shown, tool: blocked) }
         // Each message sent from here says what became of it, under its prompt (plan 050 R41).
         shown = state.receipts.mark(shown, cardOpen: waits != nil)
         let agent = identity
