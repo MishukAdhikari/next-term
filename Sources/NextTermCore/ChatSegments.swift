@@ -66,6 +66,14 @@ public struct ChatSegments: Equatable, Sendable {
         return first
     }
 
+    /// What VoiceOver says for `block`, whose drawn text is `text`: its row's words, and for one of the agent's messages
+    /// the agent's name once before them (plan 050 U31), so a rotor through the conversation says who wrote each.
+    public static func label(_ text: String, of block: ChatBlock, agent: AgentIdentity?) -> String {
+        let words = label(text)
+        guard let agent, case .message = block.content else { return words }
+        return agent.reply(words)
+    }
+
     /// The attachment character a drawn symbol is, and the object replacement it stands as in plain text.
     private static let marks = CharacterSet(charactersIn: "\u{FFFC}")
 }

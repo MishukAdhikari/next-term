@@ -145,7 +145,7 @@ extension SelfTest {
         let place = Typography.shortened(c.placeName(of: back), to: 60)
         app.lastSoundAt = .distantPast
         let done = posted(agent("claude", after: 60), active: true)
-        check(done?.content.body == "claude is waiting for you" && done?.content.title == title,
+        check(done?.content.body == "Claude Code is waiting for you" && done?.content.title == title,
               "notifications: an agent finishing in a background tab notifies while Next Term is in front",
               done.map { "\($0.content.title) | \($0.content.body)" } ?? "nothing posted")
         let subtitle = place == title ? "" : place
@@ -168,21 +168,21 @@ extension SelfTest {
         MCPControl.driven.insert(back.id)
         check(posted(agent("opencode", after: 60), active: true) == nil, "an agent finishing in a tab another agent drives does not notify in Next Term")
         let drivenAway = posted(agent("opencode", after: 60), active: false)
-        check(drivenAway?.content.body == "opencode is waiting for you", "but does from another app", drivenAway?.content.body ?? "nothing posted")
+        check(drivenAway?.content.body == "OpenCode is waiting for you", "but does from another app", drivenAway?.content.body ?? "nothing posted")
         check(posted(decision("opencode"), active: true) != nil, "and its decisions notify in Next Term too")
         await keyPressChecks(c, back)
         check(posted(agent("amp", after: 60), active: true) != nil, "once you have typed in it, its agent finishing notifies you again")
 
         // A decision, whatever the threshold; off, none.
         let asked = posted(decision("claude"), active: true)
-        check(asked?.content.title == "claude needs your decision" && asked?.content.body == "Do you want to make this edit to notes.md?",
+        check(asked?.content.title == "Claude Code needs your decision" && asked?.content.body == "Do you want to make this edit to notes.md?",
               "a decision notifies while Next Term is in front, with the question", asked?.content.title ?? "nothing posted")
         // A stand-in permission whose chat knows the call: the body names the tool and the command, then the question (R20).
         var permission = decision("claude")
         permission.question = "Allow?"
         permission.action = "Bash: swift build -c release"
         let named = posted(permission, active: true)
-        check(named?.content.title == "claude needs your decision" && named?.content.body == "Bash: swift build -c release \u{00B7} Allow?",
+        check(named?.content.title == "Claude Code needs your decision" && named?.content.body == "Bash: swift build -c release \u{00B7} Allow?",
               "a decision whose call the chat knows names the tool and the command", named?.content.body ?? "nothing posted")
         defaults.set(false, forKey: NotificationSettings.Key.decisions)
         check(posted(decision("gemini"), active: false) == nil, "with “When an agent needs your decision” off, it does not")
@@ -331,7 +331,7 @@ extension SelfTest {
         check(await wait(4) { tab.status.state == .working && tab.status.screenSynced }, "notifications: a real agent works in a background tab",
               tab.status.state.rawValue)
         let posted = await wait(12) {
-            app.testNotifications.contains { $0.identifier == tab.id.uuidString && $0.content.body == "claude is waiting for you" }
+            app.testNotifications.contains { $0.identifier == tab.id.uuidString && $0.content.body == "Claude Code is waiting for you" }
         }
         check(posted, "and notifies when it finishes, with Next Term in front", "\(app.testNotifications.suffix(3).map(\.content.body))")
         if !NSApp.isActive { note("notifications: the app lost the front while the agent worked") }

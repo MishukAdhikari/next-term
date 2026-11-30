@@ -46,6 +46,8 @@ final class LiveChatView: NSView {
     let card = ChatDecisionCard()
     let planRow = ChatPlanRow(labelWithString: "")
     let composer: AgentPromptBox
+    /// Which agent this is (plan 050 U31): its mark, name and model, top left.
+    let identityRow = ChatIdentityRow()
     /// "Working…" while the agent works, or the call it runs with its time: "Bash · swift build · 2 min 14 s" (plan 050
     /// R25).
     private let working = NSTextField(labelWithString: "")
@@ -226,16 +228,22 @@ final class LiveChatView: NSView {
         // The first line starts under the floating terminal and chat buttons, not beside them.
         transcript.scrollView.automaticallyAdjustsContentInsets = false
         transcript.scrollView.contentInsets = NSEdgeInsets(top: Self.toggleRoom, left: 0, bottom: 0, right: 0)
-        for view in [transcript, rows] as [NSView] {
+        for view in [transcript, rows, identityRow] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        // Room on the right for the floating terminal and chat buttons, and a gap before them.
+        let buttons = LiveChatStrip.size.width + LiveChatStrip.inset + LiveChatStrip.scrollerRoom + 8
         // The column (ChatColumn), as constraints that move with the view and so can never make it, its pane or the
         // window wider: from the leading margin, the width less both margins.
         let fill = rows.widthAnchor.constraint(equalTo: widthAnchor, constant: -2 * Self.margin)
         fill.priority = .init(999)
         NSLayoutConstraint.activate([
             transcript.topAnchor.constraint(equalTo: topAnchor),
+            identityRow.topAnchor.constraint(equalTo: topAnchor, constant: LiveChatStrip.inset),
+            identityRow.heightAnchor.constraint(equalToConstant: LiveChatStrip.size.height),
+            identityRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.margin - 2),
+            identityRow.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -buttons),
             transcript.leadingAnchor.constraint(equalTo: leadingAnchor),
             transcript.trailingAnchor.constraint(equalTo: trailingAnchor),
             rows.topAnchor.constraint(equalTo: transcript.bottomAnchor, constant: Self.composerGap),
@@ -283,8 +291,9 @@ final class LiveChatView: NSView {
     static let rowGap: CGFloat = 6
     /// Under the composer.
     static let bottomMargin: CGFloat = 10
-    /// Above the conversation, with its own 16 pt: the first line sits 34 pt down, clear of the floating buttons.
-    static let toggleRoom: CGFloat = 18
+    /// Above the conversation, with its own 16 pt: the first line sits 40 pt down, clear of the floating buttons and of
+    /// the agent's header beside them (a prompt's panel, 8 pt above its words, starts below the header's 28 pt).
+    static let toggleRoom: CGFloat = 24
     private static var margin: CGFloat { CGFloat(ChatColumn.margin) }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -441,6 +450,9 @@ final class LiveChatView: NSView {
         if let waitingTool { shown = ChatDecision.markWaiting(shown, tool: waitingTool) }
         // Each message sent from here says what became of it, under its prompt (plan 050 R41).
         shown = state.receipts.mark(shown, cardOpen: waits != nil)
+        let agent = identity
+        transcript.agent = agent
+        identityRow.show(agent, model: model, sizes: Self.sizes)
         transcript.show(shown, sizes: Self.sizes, offersTerminal: true, keepsPlace: prepended)
         noteTurnEnd(in: shown)
         let plan = ChatPresentation.planLine(shown)
@@ -448,6 +460,25 @@ final class LiveChatView: NSView {
         if planRow.isHidden != (plan == nil) { planRow.isHidden = plan == nil }
         composer.refreshPlaceholder() // a session names its agent once it reports
         refreshState()
+    }
+
+    /// Which agent the chat is with (plan 050 U31): a session's own (its catalog id and the name it gave), else the
+    /// agent the tab runs, else the program by its name.
+    var identity: AgentIdentity {
+        if case .session = source, let report = AgentSessionSocket.reports[tab.id] {
+            if let id = report.agentID, !id.isEmpty { return .of(id: id, advertised: report.agent) }
+            if let named = AgentIdentity.of(name: report.agent) { return named }
+        }
+        if let kind = tab.localAgent { return AgentIdentity(kind: kind) }
+        let name = TerminalWindowController.agentName(of: tab)
+        return AgentIdentity.of(name: name) ?? .of(id: "", advertised: name)
+    }
+
+    /// The model the header's pill names: what the transcript last recorded, else what the session reported.
+    private var model: String? {
+        if let model = usage?.model, !model.isEmpty { return model }
+        if case .session = source { return AgentSessionSocket.reports[tab.id]?.model }
+        return nil
     }
 
     /// The agent's name as the chat says it: the session's own agent, or the tab's.
@@ -951,4 +982,86 @@ final class ChatPlanRow: NSTextField {
         }
         super.keyDown(with: event)
     }
+}
+
+/// Which agent the chat is with, at a glance (plan 050 U31): its mark in its own colour, its name, and the model in a
+/// small pill beside it, top left over the conversation, opposite the terminal and chat buttons. It says only who; the
+/// turn's state is said under the newest prompt. On the chat's own paper, so text scrolled under it never shows through.
+final class ChatIdentityRow: NSView {
+    private let mark = NSImageView()
+    private let name = NSTextField(labelWithString: "")
+    private let model = NSTextField(labelWithString: "")
+    private let pill = NSView()
+    private(set) var shown: (agent: AgentIdentity, model: String?)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        mark.imageScaling = .scaleProportionallyDown
+        mark.setContentHuggingPriority(.required, for: .horizontal)
+        name.lineBreakMode = .byTruncatingTail
+        name.setContentCompressionResistancePriority(.defaultLow + 1, for: .horizontal)
+        model.lineBreakMode = .byTruncatingMiddle
+        model.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        pill.wantsLayer = true
+        pill.layer?.cornerRadius = 4
+        pill.layer?.borderWidth = 0.5
+        model.translatesAutoresizingMaskIntoConstraints = false
+        pill.addSubview(model)
+        NSLayoutConstraint.activate([
+            model.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 5),
+            model.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -5),
+            model.topAnchor.constraint(equalTo: pill.topAnchor, constant: 1),
+            model.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -1),
+        ])
+        let row = NSStackView(views: [mark, name, pill])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        row.detachesHiddenViews = true
+        row.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        for view in [mark, name, model] as [NSView] { view.setAccessibilityElement(false) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        themedBackground(Theme.background)
+        pill.themedBorder(Theme.chat(.faint))
+    }
+
+    /// Shows `agent` and `model` at `sizes`, set only when either changes.
+    func show(_ agent: AgentIdentity, model words: String?, sizes: ChatTextSizes) {
+        let words = words.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        if let shown, shown.agent == agent, shown.model == words, name.font?.pointSize == CGFloat(sizes.secondary) { return }
+        shown = (agent, words)
+        let size = CGFloat(sizes.secondary)
+        mark.image = Theme.agentSymbol(agent, size: size)
+        name.font = .systemFont(ofSize: size, weight: .semibold)
+        name.textColor = Theme.chat(.text)
+        name.stringValue = agent.name
+        model.font = .monospacedSystemFont(ofSize: max(size - 1, 9), weight: .regular)
+        model.textColor = Theme.chat(.dim)
+        model.stringValue = words ?? ""
+        pill.isHidden = words == nil
+        toolTip = words.map { "\(agent.name) \u{00B7} \($0)" } ?? agent.name
+        setAccessibilityLabel(words.map { "\(agent.name), model \($0)" } ?? agent.name)
+    }
+
+    #if DEBUG
+    /// For the self-test: the name and the model as shown.
+    var words: (name: String, model: String?) { (name.stringValue, pill.isHidden ? nil : model.stringValue) }
+    #endif
 }

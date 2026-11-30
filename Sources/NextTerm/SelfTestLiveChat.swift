@@ -144,6 +144,9 @@ extension SelfTest {
         #endif
         chat.refresh()
         await screenshot(window, suffix: "live-chat")
+        #if DEBUG
+        await liveChatIdentityCheck(chat, window: window)
+        #endif
 
         // Layout: a 400-character unbroken line, as code and as a word, wraps inside the view at any width.
         let unbroken = String(repeating: "abcdefghij/", count: 37).prefix(400)
@@ -320,6 +323,45 @@ extension SelfTest {
 
     /// A subagent's rows under its Task (plan 050 R13), in the live chat's own view: folded, the Task row says how many
     /// tools its subagent used and that one failed; unfolded, the failed one shows under it, set in.
+    #if DEBUG
+    /// Which agent this is, at a glance (plan 050 U31): the header names the tab's agent with its mark, its replies carry
+    /// its accent and the user's prompts none, and Claude Code, Codex and OpenCode, light and dark, are screenshots to
+    /// tell apart. The chat is drawn as its own agent's again after.
+    @MainActor static func liveChatIdentityCheck(_ chat: LiveChatView, window: NSWindow) async {
+        let own = chat.identity
+        check(own.name == "Command Code" && chat.identityRow.words.name == "Command Code" && !chat.identityRow.isHidden,
+              "live chat: the header names the tab\u{2019}s agent", chat.identityRow.words.name)
+        let storage = chat.transcript.textView.textStorage ?? NSTextStorage()
+        var accented = false, promptAccented = false
+        for block in chat.shownBlocks {
+            guard let range = chat.transcript.range(of: block.id), range.length > 0 else { continue }
+            let marked = storage.attribute(.chatAccent, at: range.location, effectiveRange: nil) != nil
+            switch block.content {
+            case .message: accented = accented || marked
+            case .prompt: promptAccented = promptAccented || marked
+            default: break
+            }
+        }
+        check(accented && !promptAccented, "live chat: the agent\u{2019}s replies carry its accent, the user\u{2019}s prompts none")
+        let saved = window.appearance
+        for kind in [AgentKind.claude, .codex, .opencode] {
+            let agent = AgentIdentity(kind: kind)
+            chat.transcript.agent = agent
+            chat.identityRow.show(agent, model: kind == .claude ? "selftest-model" : nil, sizes: LiveChatView.sizes)
+            chat.transcript.show(chat.shownBlocks, sizes: LiveChatView.sizes, offersTerminal: true)
+            check(chat.identityRow.words.name == agent.name, "live chat: the header shows \(agent.name)", chat.identityRow.words.name)
+            for (look, name) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
+                window.appearance = NSAppearance(named: look)
+                window.contentView?.layoutSubtreeIfNeeded()
+                await screenshot(window, suffix: "-identity-\(kind.rawValue)-\(name)")
+            }
+        }
+        window.appearance = saved
+        chat.refresh()
+        check(chat.identityRow.words.name == own.name, "live chat: drawn as its own agent again", chat.identityRow.words.name)
+    }
+    #endif
+
     @MainActor static func liveChatSubagentCheck(_ chat: LiveChatView) {
         func items(_ records: [[String: Any]], from: Int, subagent: LiveChat.Subagent? = nil) -> [LiveChat.Item] {
             records.enumerated().flatMap { (index: Int, record: [String: Any]) -> [LiveChat.Item] in

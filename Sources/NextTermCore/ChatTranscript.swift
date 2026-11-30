@@ -615,11 +615,13 @@ public enum ChatTranscript {
     /// as written, `∴ Thought for 12 s` and its text, a tool row as `✓ Bash(ls) · done` and its whole output, its
     /// changes, the plan's checklist, answers, notes, quiet rows, markers and closing lines. It reads the blocks alone:
     /// what the user folded or unfolded in the view changes nothing here. Nothing is cut to a width. The last
-    /// `lastLines` lines.
-    public static func plainText(_ blocks: [ChatBlock], lastLines: Int) -> String {
+    /// `lastLines` lines. With `agent` (plan 050 U31), each of the agent's messages is led by its name once, on a line
+    /// of its own ("Claude Code:"); without it the lines are the session tab's, word for word.
+    public static func plainText(_ blocks: [ChatBlock], lastLines: Int, agent: AgentIdentity? = nil) -> String {
         guard lastLines > 0 else { return "" }
         var lines: [String] = []
         for block in blocks {
+            if let agent, case .message = block.content { lines.append(agent.name + ":") }
             lines += plainLines(block)
             // Its pictures, as the words that stand for them.
             lines += Array(repeating: ACPSession.imageMarker, count: block.images.count)

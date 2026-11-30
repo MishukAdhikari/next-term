@@ -48,7 +48,7 @@ extension SelfTest {
               tab.status.question ?? tab.status.state.rawValue)
         let quotes: (UNNotificationRequest) -> Bool = { request in
             guard request.identifier == tab.id.uuidString else { return false }
-            return request.content.title == "opencode needs your decision" && request.content.body == asked
+            return request.content.title == "OpenCode needs your decision" && request.content.body == asked
         }
         let posted = await wait(4) { app.testNotifications.contains(where: quotes) }
         let recent: [String] = app.testNotifications.suffix(3).map { "\($0.content.title) | \($0.content.body)" }

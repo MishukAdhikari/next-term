@@ -5,6 +5,9 @@ extension NSAttributedString.Key {
     /// A chat transcript's tinted panel or bar behind a run of paragraphs (`ChatPanel`), drawn by the transcript's text
     /// view under the text.
     static let chatPanel = NSAttributedString.Key("NextTermChatPanel")
+    /// The agent's accent beside one of its messages (plan 050 U31): a thin rule in its mark's colour (an NSColor), drawn
+    /// by the transcript's text view in the margin before the text. The text keeps its own colours.
+    static let chatAccent = NSAttributedString.Key("NextTermChatAccent")
 }
 
 /// One panel behind a run of a chat transcript's text: the user's prompt, a code block, a tool's output, a quote's bar,
@@ -95,6 +98,8 @@ struct ChatBlockRenderer {
     /// (`proseMeasure`), or nil when the column is no wider than that. Messages and prompts take it; code, output,
     /// paths, tables and rows keep the whole width.
     var proseCap: CGFloat?
+    /// The agent the chat is with (plan 050 U31): its messages carry its accent. Nil draws none.
+    var agent: AgentIdentity?
     /// A streaming message's paragraphs drawn already, by its block id (plan 050 KTD8).
     let streamed = StreamedRuns()
 
@@ -208,6 +213,10 @@ struct ChatBlockRenderer {
         case .prompt(let text): prompt(text, into: out)
         case .message(let markdown, let streaming):
             if streaming { streamingMessage(markdown, id: block.id, into: out) } else { message(markdown, into: out) }
+            // The agent's rule beside its words; the user's own prompts stay neutral.
+            if let agent, out.length > 0 {
+                out.addAttribute(.chatAccent, value: Theme.chatMark(agent), range: NSRange(location: 0, length: out.length))
+            }
         case .thought(let thought): self.thought(thought, id: block.id, into: out)
         case .tool(let tool): self.tool(tool, id: block.id, into: out)
         case .group(let group): self.group(group, id: block.id, into: out)

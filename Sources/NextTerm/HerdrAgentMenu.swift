@@ -335,6 +335,9 @@ enum HerdrAgentMenu {
                 entry.toolTip = mask.mask(item.tooltip)
                 // Acknowledged or snoozed: its urgency mark goes (plan 050 R22).
                 entry.image = StatusGlyph.image(for: item.needsYou && !item.urgent ? .idle : item.state)
+                // Its agent's mark before its name, as the chat's header shows it (plan 050 U31).
+                let agent = AgentIdentity.of(name: item.name)
+                entry.attributedTitle = marked(entry.title, agent: agent)
                 menu.addItem(entry)
                 // Holding ⌥: Peek at it instead, which moves nothing.
                 let peek = NSMenuItem(title: "Peek at " + entry.title, action: #selector(Target.peek(_:)), keyEquivalent: digit)
@@ -344,12 +347,30 @@ enum HerdrAgentMenu {
                 peek.representedObject = entry.representedObject
                 peek.indentationLevel = 1
                 peek.image = entry.image
+                peek.attributedTitle = marked(peek.title, agent: agent)
                 menu.addItem(peek)
                 if let answers = answerItem(item) { menu.addItem(answers) }
                 for row in triageItems(item, in: section) { menu.addItem(row) }
             }
         }
         return menu
+    }
+
+    /// A row's words led by its agent's mark in the agent's colour (plan 050 U31); nil, the plain title, for a name that
+    /// is no agent Next Term knows (a herdr agent the user renamed). The name stays in the words, so typing it still
+    /// selects the row and the colour is never the only sign.
+    static func marked(_ title: String, agent: AgentIdentity?) -> NSAttributedString? {
+        guard let agent, let image = Theme.agentSymbol(agent, size: 10) else { return nil }
+        let font = NSFont.menuFont(ofSize: 0)
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        let side = font.capHeight + 2
+        let width = image.size.height > 0 ? side * image.size.width / image.size.height : side
+        attachment.bounds = NSRect(x: 0, y: (font.capHeight - side) / 2, width: width, height: side)
+        let text = NSMutableAttributedString(attachment: attachment)
+        text.append(NSAttributedString(string: " " + title))
+        text.addAttribute(.font, value: font, range: NSRange(location: 0, length: text.length))
+        return text
     }
 
     /// Under an item of Needs You: Acknowledge (its urgency goes, it stays listed), and with ⌥ Snooze Until New Activity

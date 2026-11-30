@@ -43,8 +43,8 @@ extension SelfTest {
         let first = chat.transcript.range(of: filler[3].id), second = chat.transcript.range(of: filler[4].id)
         let next = chat.transcript.rotorStep(.messages, from: first, forward: true)
         let back = chat.transcript.rotorStep(.messages, from: second, forward: false)
-        check(next?.range == second && back?.range == first && next?.label == "Message 4 of the accessibility check.",
-              "chat: the Messages rotor gives the next message from one, and the one before from the next, by its words",
+        check(next?.range == second && back?.range == first && next?.label == "\(chat.identity.name): Message 4 of the accessibility check.",
+              "chat: the Messages rotor gives the next message from one, and the one before from the next, by its agent and its words",
               "next \(String(describing: next)), back \(String(describing: back))")
         if let rotor = textView.accessibilityCustomRotors().first, let first {
             let parameters = NSAccessibilityCustomRotor.SearchParameters()

@@ -154,6 +154,21 @@ enum Theme {
         }
     }
 
+    /// An agent's mark on the chat's paper (plan 050 U31): its palette colour, moved until it stands 3:1 on the
+    /// background in light and dark (`AgentIdentity.mark(in:)`). It follows the appearance and the theme as it draws.
+    static func chatMark(_ agent: AgentIdentity) -> NSColor {
+        NSColor(name: nil) { appearance in NSColor(hex: agent.mark(in: palette(for: appearance))) }
+    }
+
+    /// An agent's symbol in its chat mark's colour, at `size` points, for a header, a menu row or a notice's line.
+    static func agentSymbol(_ agent: AgentIdentity, size: CGFloat, weight: NSFont.Weight = .semibold) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [chatMark(agent)]))
+        let image = NSImage(systemSymbolName: agent.symbol, accessibilityDescription: agent.name)
+            ?? NSImage(systemSymbolName: "circle.fill", accessibilityDescription: agent.name)
+        return image?.withSymbolConfiguration(config)
+    }
+
     /// Git Log's lane colour for `index`, from the palette, darkened on light paper as `mark` does.
     static func graphLane(_ index: Int) -> NSColor {
         NSColor(name: nil) { appearance in

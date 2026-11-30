@@ -37,6 +37,10 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate, NSAccessibilityCusto
     /// they changed, so streaming costs it nothing.
     private var segments: ChatSegments?
 
+    /// The agent the chat is with (plan 050 U31): its messages carry its accent, and VoiceOver names it on each. Set
+    /// before `show`; a change draws everything again there.
+    var agent: AgentIdentity?
+
     /// A link on Next Term's own scheme was clicked (or Space or Return on a row).
     var onLink: ((ChatLink) -> Void)?
 
@@ -172,9 +176,10 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate, NSAccessibilityCusto
         let own = held.flatMap(anchor(of:))
         held = nil
         let anchor = own ?? (keepsPlace || !pinned ? topBlock() : nil)
-        let restyled = sizes != renderer.sizes || offersTerminal != renderer.offersTerminal
+        let restyled = sizes != renderer.sizes || offersTerminal != renderer.offersTerminal || agent != renderer.agent
         if restyled {
             renderer = ChatBlockRenderer(sizes: sizes, showAll: showAll, offersTerminal: offersTerminal)
+            renderer.agent = agent
             // Another size, another measure.
             renderer.proseCap = proseCap(columnWidth: ChatColumn.layout(width: Double(bounds.width)).width)
             clear()
@@ -476,7 +481,7 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate, NSAccessibilityCusto
         let current = range.flatMap { block(at: $0.location) }.flatMap { places[$0.id] }
         guard let index = segments?.step(kind, from: current, forward: forward), let found = self.range(of: blocks[index].id) else { return nil }
         let text = (textView.string as NSString).substring(with: found)
-        return (found, ChatSegments.label(text))
+        return (found, ChatSegments.label(text, of: blocks[index], agent: agent))
     }
 
     // MARK: links
@@ -693,6 +698,10 @@ final class ChatTextView: NSTextView {
             guard let panel = value as? ChatPanel else { return }
             draw(panel, characters: range, layout: layout, container: container)
         }
+        storage.enumerateAttribute(.chatAccent, in: paragraphs, options: []) { value, range, _ in
+            guard let colour = value as? NSColor else { return }
+            drawAccent(colour, characters: range, layout: layout, container: container)
+        }
         if hasKeyboard, let block = blockAt?(selectedRange().location), let whole = blockRange?(block.id),
            case let range = NSIntersectionRange(whole, paragraphs), range.length > 0 {
             // Only the part near the rect: a long block's outline costs no layout off screen.
@@ -718,6 +727,18 @@ final class ChatTextView: NSTextView {
         guard top <= bottom else { return .zero }
         let origin = textContainerOrigin
         return NSRect(x: origin.x, y: origin.y + top, width: container.size.width, height: bottom - top)
+    }
+
+    /// The agent's rule beside one of its messages (plan 050 U31): 2 points wide, halfway into the margin before the
+    /// column, from its first line to its last, so it never crosses the text or a code block's panel.
+    private func drawAccent(_ colour: NSColor, characters: NSRange, layout: NSLayoutManager, container: NSTextContainer) {
+        var range = characters
+        if range.length > 1, (textStorage?.string as NSString?)?.character(at: NSMaxRange(range) - 1) == 10 { range.length -= 1 }
+        let box = lineBox(range, layout: layout, container: container)
+        guard box.height > 0 else { return }
+        let x = max(1, box.minX - textContainerInset.width / 2 - 1)
+        colour.setFill()
+        NSBezierPath(roundedRect: NSRect(x: x, y: box.minY + 2, width: 2, height: max(2, box.height - 4)), xRadius: 1, yRadius: 1).fill()
     }
 
     private func draw(_ panel: ChatPanel, characters: NSRange, layout: NSLayoutManager, container: NSTextContainer) {

@@ -2096,7 +2096,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // A program's notice straight after Next Term's own for the tab says less: the decision, or the finish, stays.
         let uptime = ProcessInfo.processInfo.systemUptime
         if notice.fromProgram, ProgramNotice.isRepeat(lastOwnNoticeAt: ownNoticeAt[tab.id], now: uptime) { return }
-        let program = Typography.shortened(notice.program, to: 60)
+        // An agent by its name, as its chat's header, Go to Agent and the tab bar name it (plan 050 U31): "Claude Code".
+        let named = notice.kind == .agent ? AgentIdentity.of(program: notice.program)?.name : nil
+        let program = Typography.shortened(named ?? notice.program, to: 60)
         let title = Typography.shortened(tab.title, to: 80)
         // Which project the tab is in (or its folder), unless its title says it already.
         let place = Typography.shortened(controller.placeName(of: tab), to: 60)
