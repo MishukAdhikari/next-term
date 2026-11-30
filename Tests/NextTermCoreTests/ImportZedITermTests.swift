@@ -498,7 +498,7 @@ import Testing
             ])
             #expect(plan.recentProjects.isEmpty)
             #expect(plan.skipped == [
-                SkippedItem("iTerm2 key mappings (2)", "terminal key mappings aren't brought over"),
+                SkippedItem("iTerm2 key mappings (2)", "only the ones that send a text-editing key's bytes (⌘⌫, ⌥⌫, ⌘←…) are brought over"),
                 paneNote,
             ])
         }
@@ -652,8 +652,12 @@ import Testing
         expected.palette = fixtureColours
         expected.customDirectory = "No"
         expected.scrollbackLines = 1000
+        expected.otherKeyMappings = 1 // its one mapping sends text, which is counted, never kept
         #expect(parsed.profile == expected)
-        #expect(parsed.globalKeyMappings == 2)
+        // The global ⌥→ sends Esc f, Move Word Right's bytes; the other global mapping is only counted.
+        #expect(parsed.globalKeyMappings == 1)
+        #expect(parsed.globalTextEditingKeys == [ImportITerm2.TextEditingKey(command: "terminal.wordRight",
+                                                                             chord: KeyChord(key: "\u{F703}", option: true))])
 
         let plan = try iTermPlan(root)
         for secret in ["AKIA", "hunter2", "secret-keyboard-text", "prod-db", "private-folder", "global-secret-text",
@@ -661,7 +665,8 @@ import Testing
             #expect(!shown(plan).contains(secret), "\(secret) leaked into the plan")
         }
 
-        // The keys read are none of those the design forbids, and none SecretGuard flags. A folder (Working
+        // The keys read are none of those the design forbids, and none SecretGuard flags ("Keyboard Map" is read apart,
+        // only to compare its text with the text-editing commands' bytes: ImportITerm2.textEditingKeys). A folder (Working
         // Directory) is kept only when Custom Directory says new tabs use it: here it says No.
         let forbidden = ["Command", "Custom Command", "Triggers", "Keyboard Map", "Bound Hosts"]
         for key in ImportITerm2.profileKeys + ImportITerm2.colourKeys {
@@ -686,7 +691,7 @@ import Testing
             return ImportITerm2.plan(for: app, home: home, usKeyboard: true, fonts: testFonts)
         }
         func settings(_ extra: [String: Any]) throws -> [ImportedSetting] { try plan(extra).settings.map(\.setting) }
-        let keyMaps = SkippedItem("iTerm2 key mappings (2)", "terminal key mappings aren't brought over")
+        let keyMaps = SkippedItem("iTerm2 key mappings (2)", "only the ones that send a text-editing key's bytes (⌘⌫, ⌥⌫, ⌘←…) are brought over")
         // iTerm2's defaults for the folder (home) and the scrollback (1,000 lines) aren't news.
         #expect(try plan([:]).settings.isEmpty)
         #expect(try plan([:]).skipped == [keyMaps, paneNote])

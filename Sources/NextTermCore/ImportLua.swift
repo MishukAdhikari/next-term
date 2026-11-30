@@ -237,7 +237,9 @@ enum LuaTokens {
                 case "z":
                     while index + 1 < scalars.count, [" ", "\t", "\n", "\r"].contains(scalars[index + 1]) { index += 1 }
                 default:
-                    // \\ \" \' as themselves; \ddd, \xhh and \u{…} are kept as written (no setting needs them).
+                    // \\ \" \' as themselves; \ddd, \xhh and \u{…} are kept as written, backslash and all (read by
+                    // TerminalTextEditing for a SendString).
+                    if escaped == "x" || escaped == "u" || ("0"..."9").contains(Character(escaped)) { value.append("\\") }
                     value.append(escaped)
                 }
                 index += 1

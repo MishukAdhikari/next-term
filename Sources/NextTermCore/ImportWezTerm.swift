@@ -310,6 +310,9 @@ public enum ImportWezTerm {
             return argument?.string.flatMap { directions[$0] }
         case "CopyTo": return argument?.string?.hasPrefix("Clipboard") == true ? "copy:" : nil
         case "PasteFrom": return argument?.string == "Clipboard" ? "paste:" : nil
+        case "SendString":
+            // Only when it is exactly what one of the terminal's text-editing commands sends; other text is never kept.
+            return argument?.string.flatMap { TerminalTextEditing.command(sendingEscaped: $0, decimal: true) }
         case "ClearScrollback": return "clearBuffer:"
         case "Search": return "performFindPanelAction:#1"
         case "IncreaseFontSize": return "increaseFontSize:"

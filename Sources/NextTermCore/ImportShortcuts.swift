@@ -169,7 +169,7 @@ public enum ImportShortcuts {
 
     /// A preview row: ticked unless the key is the shell's (then it can't be ticked at all) or macOS's.
     static func row(_ command: String, _ chord: KeyChord?, source: String, removed: [KeyChord] = [], note: String? = nil) -> PlannedShortcut {
-        let title = titles[command] ?? command
+        let title = titles[command] ?? TerminalTextEditing.commands.first { $0.id == command }?.title ?? command
         guard let chord else {
             // Taking a key away is ticked only when the other app named the key (settled against Next Term's
             // own key later); "every key" is too vague to do unasked.
@@ -178,6 +178,10 @@ public enum ImportShortcuts {
         }
         if isShellKey(chord) {
             return PlannedShortcut(command: command, title: title, chord: chord, source: source, allowed: false, note: shellNote)
+        }
+        if !KeyBindings.isUsable(chord, for: command) {
+            return PlannedShortcut(command: command, title: title, chord: chord, source: source, allowed: false,
+                                   note: join(unusable(chord) ?? "\(chord.display) can't be a shortcut here", note))
         }
         if let use = macOSKeys[chord] {
             return PlannedShortcut(command: command, title: title, chord: chord, source: source, ticked: false,

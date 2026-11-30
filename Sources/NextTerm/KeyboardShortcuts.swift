@@ -350,7 +350,7 @@ final class KeyboardShortcuts {
         let defaults = self.defaults
         for shortcut in shortcuts where shortcut.allowed && defaults[shortcut.command] != nil {
             if let chord = shortcut.chord {
-                guard chord.isUsable, !ImportShortcuts.isShellKey(chord) else { continue }
+                guard KeyBindings.isUsable(chord, for: shortcut.command), !ImportShortcuts.isShellKey(chord) else { continue }
                 for owner in bindings.owners(of: chord, defaults: defaults, except: shortcut.command) {
                     bindings.set(nil, for: owner, default: defaults[owner] ?? nil)
                 }
