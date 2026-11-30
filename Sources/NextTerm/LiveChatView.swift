@@ -103,6 +103,8 @@ final class LiveChatView: NSView {
     private let liveBuilder = LiveChat.BlockBuilder()
     private let sessionBuilder = ChatTranscript.SessionBuilder()
     private let pass = ChatPresentation.Pass()
+    /// The Changes pill's count, read again from the pass's first changed block.
+    private let tally = ChatChanges.Tally()
     /// The feed's changes, applied once a frame.
     private lazy var coalescer = ChatFrameCoalescer(view: self) { [weak self] in self?.applyFeed() }
     /// The feed changed while nobody could see the chat: it builds once when it shows.
@@ -496,7 +498,9 @@ final class LiveChatView: NSView {
     /// What the session waits on now: its own request (a session), or what the agent's screen asks (a live chat), with
     /// the call it asks about, its risk and preview, and whether it was rejected before (plan 050 R16–R19).
     private func decision() -> (decision: ChatDecision?, asksElsewhere: Bool, question: String?) {
-        let earlier = ChatTool.tools(in: transcript.blocks)
+        // The calls before it (whether this one was rejected before), read only while something is asked: this runs
+        // every update.
+        var earlier: [ChatTool] { ChatTool.tools(in: transcript.blocks) }
         if case .session(let feed) = source {
             guard let pending = feed.session.pending else { return (nil, false, nil) }
             var decision = ChatDecision.from(permission: pending, agent: agentName)
@@ -575,9 +579,10 @@ final class LiveChatView: NSView {
         if footRow.isHidden != hidden { footRow.isHidden = hidden }
     }
 
-    /// The Changes pill from the blocks as built (their paths whole), set only when what it counts changes.
+    /// The Changes pill from the blocks as built (their paths whole), set only when what it counts changes. After the
+    /// pass, whose first changed block the tally reads again from.
     private func refreshChanges(_ blocks: [ChatBlock]) {
-        let now = ChatChanges.of(blocks, folder: tab.directory)
+        let now = tally.of(blocks, unchanged: pass.unchanged, folder: tab.directory)
         guard now != changes || changesPill.isHidden != (now.session.isEmpty) else { return }
         changes = now
         if let words = ChatChanges.pill(now.lastTurn) {

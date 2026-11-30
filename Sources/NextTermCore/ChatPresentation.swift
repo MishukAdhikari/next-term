@@ -64,6 +64,9 @@ public enum ChatPresentation {
         private var context: (folder: String?, home: String?, expanded: Set<String>)?
         /// The blocks of the last pass the pass before had already: its first block that may differ.
         public private(set) var kept = 0
+        /// How many blocks the last pass was given that the pass before was given too, the same, from the same folder
+        /// and unfolded rows: what reads them again after it (ChatChanges.Tally) starts from.
+        public private(set) var unchanged = 0
 
         public init() {}
 
@@ -75,8 +78,10 @@ public enum ChatPresentation {
                 while same < shorter, input[same] == blocks[same] { same += 1 }
                 turns.removeAll { $0.input >= same }
                 resume = turns.last
+                unchanged = same
             } else {
                 turns = []
+                unchanged = 0
             }
             var out: [ChatBlock] = Array(output.prefix(resume?.output ?? 0))
             kept = out.count

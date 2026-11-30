@@ -57,19 +57,82 @@ public struct ChatChanges: Equatable, Sendable {
     /// the last turn is the latest one with a change, so a new prompt doesn't empty the pill before its turn changes
     /// anything. `folder` is the tab's.
     public static func of(_ blocks: [ChatBlock], folder: String?) -> ChatChanges {
-        var turns: [[ChatChange]] = [[]]
-        for block in blocks {
-            switch block.content {
-            case .prompt: turns.append([])
-            case .change(let change): turns[turns.count - 1].append(change)
-            case .tool(let tool): turns[turns.count - 1] += ChatPresentation.changes(in: tool.children)
-            default: break
+        Tally().of(blocks, unchanged: 0, folder: folder)
+    }
+
+    /// The changes of a chat that updates as the agent writes (plan 050 R27): the turns before the last are kept with
+    /// their changes summed, and the last turn's with the block each came from, so an update reads the blocks again only
+    /// from the first one that changed. It gives what `of` gives.
+    public final class Tally {
+        /// The turns before the last: each one's first block (the first block, then each prompt) and its changes.
+        private var closed: [(start: Int, changes: [ChatChange])] = []
+        /// Every change of `closed`, in order, and those of the latest of them with any.
+        private var closedAll: [ChatChange] = []
+        private var closedLast: [ChatChange] = []
+        /// The last turn: its first block, and its changes with the block each came from.
+        private var open: (start: Int, changes: [(at: Int, change: ChatChange)]) = (0, [])
+        /// How many blocks the last call read, and what it gave, from which folder.
+        private var read = 0
+        private var result: (folder: String?, changes: ChatChanges)?
+
+        public init() {}
+
+        /// `unchanged`: how many blocks `blocks` starts with that the last call's had, the same (the pass's
+        /// `unchanged`); 0 reads them all.
+        public func of(_ blocks: [ChatBlock], unchanged: Int, folder: String?) -> ChatChanges {
+            let same = min(unchanged, blocks.count, read)
+            // The first block to read: the first changed one, or the start of the turn read again.
+            var from = same
+            var changed = false
+            if same <= open.start {
+                // A block of a turn before the last changed (or the first): from the turn holding it, whose changes
+                // are read again, with the sums of those before it.
+                while let last = closed.last, last.start >= same { closed.removeLast() }
+                let start = closed.popLast()?.start ?? 0
+                open = (start, [])
+                closedAll = closed.flatMap { $0.changes }
+                closedLast = closed.last { !$0.changes.isEmpty }?.changes ?? []
+                from = start
+                changed = true
+            } else if let first = open.changes.firstIndex(where: { $0.at >= same }) {
+                open.changes.removeSubrange(first...)
+                changed = true
             }
+            for index in from..<blocks.count {
+                switch blocks[index].content {
+                case .prompt where index > open.start:
+                    let changes: [ChatChange] = open.changes.map { $0.change }
+                    closed.append((open.start, changes))
+                    if !changes.isEmpty {
+                        closedAll += changes
+                        closedLast = changes
+                    }
+                    open = (index, [])
+                    changed = true
+                case .change(let change):
+                    open.changes.append((index, change))
+                    changed = true
+                case .tool(let tool) where !tool.children.isEmpty:
+                    let found: [ChatChange] = ChatPresentation.changes(in: tool.children)
+                    if !found.isEmpty { changed = true }
+                    for change in found { open.changes.append((index, change)) }
+                default: break
+                }
+            }
+            read = blocks.count
+            if !changed, let result, result.folder == folder { return result.changes }
+            let openChanges: [ChatChange] = open.changes.map { $0.change }
+            let all: [ChatChange] = closedAll + openChanges
+            let changes: ChatChanges
+            if all.isEmpty {
+                changes = .none
+            } else {
+                let last: [ChatChange] = openChanges.isEmpty ? closedLast : openChanges
+                changes = ChatChanges(lastTurn: ChatChanges.files(last, folder: folder), session: ChatChanges.files(all, folder: folder))
+            }
+            result = (folder, changes)
+            return changes
         }
-        let all: [ChatChange] = turns.flatMap { $0 }
-        guard !all.isEmpty else { return .none }
-        let last: [ChatChange] = turns.last { !$0.isEmpty } ?? []
-        return ChatChanges(lastTurn: files(last, folder: folder), session: files(all, folder: folder))
     }
 
     /// One file per path, its counts summed, in the order first changed.

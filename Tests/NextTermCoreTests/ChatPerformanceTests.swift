@@ -50,9 +50,12 @@ import Testing
 
     @Test func keptBuildersGiveWhatAFreshBuildGives() {
         var random = Seeded(state: 42)
+        var appends = 0
         for sequence in 0..<200 {
             let builder = LiveChat.BlockBuilder()
             let pass = ChatPresentation.Pass()
+            let tally = ChatChanges.Tally()
+            defer { appends += builder.appends }
             var items: [LiveChat.Item] = []
             var calls: [String] = []
             var expanded: Set<String> = []
@@ -83,9 +86,40 @@ import Testing
                 #expect(kept == fresh, "sequence \(sequence)")
                 let shown = pass.shown(kept, folder: "/p", home: "/h", expanded: expanded)
                 #expect(shown == ChatPresentation.shown(fresh, folder: "/p", home: "/h", expanded: expanded), "sequence \(sequence)")
+                // The Changes pill's tally, read again from the pass's first changed block: what a whole read gives.
+                #expect(tally.of(kept, unchanged: pass.unchanged, folder: "/p") == ChatChanges.of(fresh, folder: "/p"), "sequence \(sequence)")
                 if kept != fresh { return }
             }
         }
+        // Words, thoughts and notes appended after the last build took the short way, some of the time.
+        #expect(appends > 50)
+    }
+
+    /// Words appended while a message waits in the queue: the queue stays at the foot, under them, as a whole build
+    /// puts it; words appended after that, with nothing queued, take the short way.
+    @Test func wordsAfterTheQueueKeepItAtTheFoot() {
+        let builder = LiveChat.BlockBuilder()
+        var items: [LiveChat.Item] = [
+            .init(id: "u1", kind: .user("Fix it")),
+            .init(id: "m1", kind: .text("Looking.")),
+            .init(id: "q1", kind: .queued("And the tests", shown: true)),
+        ]
+        _ = builder.blocks(items)
+        items.append(.init(id: "m2", kind: .text("Still looking.")))
+        let queued = builder.blocks(items)
+        #expect(queued == LiveChat.blocks(items) && builder.appends == 0)
+        #expect(queued.last?.id.hasPrefix("queued:") == true)
+        items.append(.init(id: "x1", kind: .unqueued("And the tests")))
+        _ = builder.blocks(items)
+        items.append(.init(id: "m3", kind: .text("Found it.")))
+        items.append(.init(id: "h1", kind: .thinking("Why", seconds: 2)))
+        let appended = builder.blocks(items)
+        #expect(appended == LiveChat.blocks(items) && builder.appends == 1)
+        // The same items again: the last build's blocks, short way too.
+        #expect(builder.blocks(items) == appended && builder.appends == 2)
+        // A call after them reads the whole chat again.
+        items.append(.init(id: "t1", kind: .tool(.init(id: "c1", name: "Bash", summary: "make"))))
+        #expect(builder.blocks(items) == LiveChat.blocks(items) && builder.appends == 2)
     }
 
     /// A session's kept builder, as a reply streams and tools change: what a fresh build gives.

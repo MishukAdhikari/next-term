@@ -202,9 +202,11 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate, NSAccessibilityCusto
             renderer.proseCap = proseCap(columnWidth: ChatColumn.layout(width: Double(bounds.width)).width)
             clear()
         }
-        let change = ChatTranscript.diff(old: blocks, new: new)
+        // The blocks both lists start with, walked once for the diff and the update.
+        let head = ChatTranscript.commonHead(blocks, new)
+        let change = ChatTranscript.diff(old: blocks, new: new, head: head)
         guard !change.isEmpty else { return }
-        apply(change, new: new)
+        apply(change, new: new, head: head)
         if let own {
             // The user's own fold: the row stays put, and the pill never shows for it.
             restore(own, raisesJump: false)
@@ -352,7 +354,7 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate, NSAccessibilityCusto
         let anchor = isAtBottom ? nil : topBlock()
         let all = blocks
         clear()
-        apply(ChatTranscript.diff(old: [], new: all), new: all)
+        apply(ChatTranscript.diff(old: [], new: all), new: all, head: 0)
         if let anchor { restore(anchor) } else { scrollToEnd() }
         #if DEBUG
         redraws += 1
@@ -364,12 +366,10 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate, NSAccessibilityCusto
         redrawAll()
     }
 
-    private func apply(_ change: ChatTranscript.Change, new: [ChatBlock]) {
+    /// `head`: how many blocks `blocks` and `new` start with that are the same (ChatTranscript.commonHead). They are
+    /// left as they are, unwalked: an update at the end costs the end.
+    private func apply(_ change: ChatTranscript.Change, new: [ChatBlock], head: Int) {
         guard let storage = textView.textStorage else { return }
-        // The blocks both lists start with are left as they are, unwalked: an update at the end costs the end.
-        let shorter = min(blocks.count, new.count)
-        var head = 0
-        while head < shorter, blocks[head] == new[head] { head += 1 }
         let removed = Set(change.removed)
         let inserted = Set(change.inserted)
         var dirty = Set(change.updated)

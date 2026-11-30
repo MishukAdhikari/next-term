@@ -40,10 +40,21 @@ extension LiveChat {
         private var cache: [String: (inputs: Inputs, blocks: [ChatBlock])] = [:]
         /// The item ids the last build used: an item no longer in the chat is let go.
         private var used = 0
+        /// The last build: what it was built from and what it gave, for the next to start from when it only adds to it.
+        private var last: (items: [Item], expanded: Set<String>, earlier: ChatMarker?, exited: Bool, blocks: [ChatBlock])?
+        /// How many builds took the short way: the items before were the last build's, and those after changed nothing
+        /// of theirs (what the tests count).
+        public private(set) var appends = 0
 
         public init() {}
 
         public func blocks(_ items: [Item], expanded: Set<String> = [], earlier: ChatMarker? = nil, exited: Bool = false) -> [ChatBlock] {
+            if let blocks = appended(items, expanded: expanded, earlier: earlier, exited: exited) {
+                appends += 1
+                last = (items, expanded, earlier, exited, blocks)
+                used = items.count
+                return blocks
+            }
             let tree = Tree(items)
             var blocks: [ChatBlock] = []
             if let earlier { blocks.append(ChatBlock(id: LiveChat.earlierID, content: .marker(earlier))) }
@@ -55,7 +66,53 @@ extension LiveChat {
                 cache = cache.filter { ids.contains($0.key) }
             }
             used = items.count
+            last = (items, expanded, earlier, exited, blocks)
             return blocks
+        }
+
+        /// The blocks without reading the whole chat again (plan 050 R27), when the items are the last build's (from the
+        /// same unfolded rows, marker and agent) with only items after them that stand alone: the conversation's own
+        /// words, thoughts, notes and quiet rows, which change no block before them and take nothing from the rest. Those
+        /// add their blocks after the last build's. Nil for anything else (a call, an answer, a prompt, a turn's end, a
+        /// subagent's item, the queue at the foot), which reads the whole chat again.
+        private func appended(_ items: [Item], expanded: Set<String>, earlier: ChatMarker?, exited: Bool) -> [ChatBlock]? {
+            guard let last, items.count >= last.items.count, expanded == last.expanded, earlier == last.earlier,
+                  exited == last.exited else { return nil }
+            // The queue's prompts and note stay at the foot: blocks after them would go above them.
+            if let tail = last.blocks.last, tail.id.hasPrefix("queued:") { return nil }
+            let old = last.items
+            for index in old.indices where old[index] != items[index] { return nil }
+            var blocks = last.blocks
+            for item in items[old.count...] {
+                guard item.isMain, let made = standalone(item, expanded: expanded) else { return nil }
+                blocks += made
+            }
+            return blocks
+        }
+
+        /// The blocks of an item that stands alone (see `appended`): built here, by both ways, so they are the same. Nil
+        /// for any other kind.
+        func standalone(_ item: Item, expanded: Set<String>) -> [ChatBlock]? {
+            var inputs = Inputs(item)
+            switch item.kind {
+            case .text(let text):
+                return cached(inputs) { [ChatBlock(id: item.id, content: .message(markdown: text, streaming: false))] }
+            case .thinking(let text, let seconds):
+                inputs.expanded = expanded.contains(item.id)
+                return cached(inputs) {
+                    [ChatBlock(id: item.id, content: .thought(ChatThought(text: text, folded: !inputs.expanded, seconds: seconds,
+                                                                         thinking: false)))]
+                }
+            case .compacted:
+                return cached(inputs) { [ChatBlock(id: item.id, content: .quiet(ChatQuiet.compacted))] }
+            case .quiet(let quiet):
+                inputs.expanded = expanded.contains(item.id)
+                return cached(inputs) { [ChatBlock(id: item.id, content: .quiet(quiet.expanded(inputs.expanded)))] }
+            case .error(let text):
+                return cached(inputs) { [ChatBlock(id: item.id, content: .note(text: text, tone: .error))] }
+            default:
+                return nil
+            }
         }
 
         /// The blocks of `item` built from `inputs`: the ones kept when they were built from the same, else `make`'s.
@@ -168,14 +225,8 @@ extension LiveChat {
                         (inputs.mark ? [ChatBlock(id: "stopped:" + item.id, content: .quiet(.stopped))] : [])
                             + [ChatBlock(id: item.id, content: .prompt(text: text), images: images)]
                     }
-                case .text(let text):
-                    blocks += builder.cached(inputs) { [ChatBlock(id: item.id, content: .message(markdown: text, streaming: false))] }
-                case .thinking(let text, let seconds):
-                    inputs.expanded = expanded.contains(item.id)
-                    blocks += builder.cached(inputs) {
-                        [ChatBlock(id: item.id, content: .thought(ChatThought(text: text, folded: !inputs.expanded, seconds: seconds,
-                                                                             thinking: false)))]
-                    }
+                case .text, .thinking, .compacted, .quiet, .error:
+                    blocks += builder.standalone(item, expanded: expanded) ?? []
                 case .tool(let call):
                     let result = call.id.flatMap { results[$0] }
                     let exit = call.id.flatMap { outcome.exits[$0] }
@@ -230,11 +281,6 @@ extension LiveChat {
                     if outcome.stopLines.contains(index) {
                         blocks += builder.cached(inputs) { [ChatBlock(id: item.id, content: .quiet(.stopped))] }
                     }
-                case .compacted:
-                    blocks += builder.cached(inputs) { [ChatBlock(id: item.id, content: .quiet(ChatQuiet.compacted))] }
-                case .quiet(let quiet):
-                    inputs.expanded = expanded.contains(item.id)
-                    blocks += builder.cached(inputs) { [ChatBlock(id: item.id, content: .quiet(quiet.expanded(inputs.expanded)))] }
                 case .turnEnd(let durationMs):
                     // A stopped turn already ended in its Stopped line.
                     guard !outcome.quietEnds.contains(index) else { break }
@@ -244,8 +290,6 @@ extension LiveChat {
                     }
                     inputs.text = words
                     blocks += builder.cached(inputs) { [ChatBlock(id: item.id, content: .turnEnded(words: words, usage: nil, reason: .endTurn))] }
-                case .error(let text):
-                    blocks += builder.cached(inputs) { [ChatBlock(id: item.id, content: .note(text: text, tone: .error))] }
                 case .queued(let text, let shown):
                     waiting.append((item.id, text, shown))
                 case .unqueued(let text):

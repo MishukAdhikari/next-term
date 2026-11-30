@@ -582,9 +582,21 @@ public enum ChatTranscript {
     /// The blocks both start and end with, the same by id and value, are left out first: an update that appends or
     /// changes the last few blocks costs a walk to them, not a diff of the whole transcript (plan 050 KTD8).
     public static func diff(old: [ChatBlock], new: [ChatBlock]) -> Change {
+        diff(old: old, new: new, head: commonHead(old, new))
+    }
+
+    /// How many blocks `old` and `new` start with that are the same.
+    public static func commonHead(_ old: [ChatBlock], _ new: [ChatBlock]) -> Int {
         let shorter = min(old.count, new.count)
         var head = 0
         while head < shorter, old[head] == new[head] { head += 1 }
+        return head
+    }
+
+    /// `diff(old:new:)` with the blocks both start with counted already (`commonHead`), so a view that needs that count
+    /// too walks them once.
+    public static func diff(old: [ChatBlock], new: [ChatBlock], head: Int) -> Change {
+        let shorter = min(old.count, new.count)
         var tail = 0
         while tail < shorter - head, old[old.count - 1 - tail] == new[new.count - 1 - tail] { tail += 1 }
         let old = old[head..<(old.count - tail)]
