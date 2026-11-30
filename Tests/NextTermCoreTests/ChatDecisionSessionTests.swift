@@ -148,6 +148,27 @@ import Testing
         #expect(ChatDecision.waitingTool(in: blocks, callID: nil) == nil)
     }
 
+    /// A terminal agent's screen names no call: with two Bash calls open, the card takes the one its question names, and
+    /// none (no preview, no risk) when the question names neither; a subagent's open parent never counts.
+    @Test func withParallelCallsOpenTheCardTakesOnlyTheOneItsQuestionNames() {
+        func row(_ id: String, _ title: String, children: [ChatBlock] = []) -> ChatBlock {
+            ChatBlock(id: id, content: .tool(ChatTool(callID: id, title: title, kind: "execute", status: .inProgress, output: "",
+                                                      expanded: false, children: children)))
+        }
+        let blocks: [ChatBlock] = [row("a", "Bash(rm -rf build)"), row("b", "Bash(ls)")]
+        #expect(ChatDecision.waitingTool(in: blocks, callID: nil, question: "Run rm -rf build?")?.callID == "a")
+        #expect(ChatDecision.waitingTool(in: blocks, callID: nil, question: "Do you want to proceed?") == nil)
+        #expect(ChatDecision.waitingTool(in: blocks, callID: nil) == nil)
+        let card = ChatDecision.from(question: "Do you want to proceed?", choices: ["Yes", "No"], highlighted: 0, escape: 1)
+            .about(ChatDecision.waitingTool(in: blocks, callID: nil, question: "Do you want to proceed?"), folder: "/work/proj",
+                   earlier: [], confirming: false)
+        #expect(card.preview == nil && card.risk == nil)
+        // One call open: it, as before, even under a Task whose subagent runs it.
+        let nested: [ChatBlock] = [row("t", "Task(review)", children: [row("c", "Bash(rm -rf build)")])]
+        #expect(ChatDecision.waitingTool(in: nested, callID: nil, question: "Do you want to proceed?")?.callID == "c")
+        #expect(ChatDecision.waitingTool(in: [row("b", "Bash(ls)")], callID: nil)?.callID == "b")
+    }
+
     @Test func aChangeShowsItsFirstLinesAndTheRestOnOpenDiff() {
         let lines: [String] = (1...30).map { "+line \($0)" }
         let preview = ChatDecision.Preview.diff([LiveChat.Diff(path: "a.swift", lines: lines)])

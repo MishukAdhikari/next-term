@@ -78,10 +78,13 @@ final class ChatDecisionCard: ChatCardView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    /// Shows `decision`. A new request (another title or other choices) restarts the 400 ms guard and the selection.
-    /// `agent` names who asks; `draftWaits`: the input holds a draft, so the card says Tab reaches it.
-    func show(_ decision: ChatDecision, agent: String, sizes: ChatTextSizes, draftWaits: Bool) {
-        let isNew = self.decision.map { $0.title != decision.title || $0.choices != decision.choices } ?? true
+    /// Shows `decision`. A new request (another id, title or choices, or `fresh`: the card shows again after it was
+    /// hidden) restarts the 400 ms guard and the selection. `agent` names who asks; `draftWaits`: the input holds a
+    /// draft, so the card says Tab reaches it.
+    func show(_ decision: ChatDecision, agent: String, sizes: ChatTextSizes, draftWaits: Bool, fresh: Bool = false) {
+        let isNew = fresh || self.decision.map {
+            $0.requestID != decision.requestID || $0.title != decision.title || $0.choices != decision.choices
+        } ?? true
         if isNew {
             shownAt = Date()
             announced = false

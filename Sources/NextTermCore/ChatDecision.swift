@@ -38,6 +38,9 @@ public struct ChatDecision: Equatable, Sendable {
     public var askedAgain = false
     /// An Allow always is being asked on the Mac: the card takes no key or click meanwhile (plan 050 R17).
     public var confirming = false
+    /// Which request this is (a session's request id, or the screen's question id): a choice made on the card answers
+    /// only this one, and a new request in the same words is still new.
+    public var requestID: String? = nil
 
     /// What the card shows "Yes" does.
     public struct Preview: Equatable, Sendable {
@@ -112,12 +115,25 @@ public struct ChatDecision: Equatable, Sendable {
         return (parts.name ?? "") + "\u{0}" + parts.input.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// The call the open card asks about in `blocks`: the one with `callID` when the request names it, else the last
-    /// call still open (a terminal agent's screen asks about the call it is about to run).
-    public static func waitingTool(in blocks: [ChatBlock], callID: String?) -> ChatTool? {
+    /// The call the open card asks about in `blocks`: the one with `callID` when the request names it. Else (a terminal
+    /// agent's screen, which names no call) the call still open, not counting one whose subagent's call runs under it;
+    /// with several open (parallel calls), the one whose command `question` names, and none when that is not one call:
+    /// the card then leaves out the preview and risk rather than describe another call.
+    public static func waitingTool(in blocks: [ChatBlock], callID: String?, question: String? = nil) -> ChatTool? {
         let tools = ChatTool.tools(in: blocks)
         if let callID { return tools.last { $0.callID == callID } }
-        return tools.last { $0.status.isOpen }
+        let open: [ChatTool] = tools.filter { (tool: ChatTool) -> Bool in
+            tool.status.isOpen && !ChatTool.tools(in: tool.children).contains { $0.status.isOpen }
+        }
+        guard open.count > 1 else { return open.first }
+        guard let question, !question.isEmpty else { return nil }
+        let named: [ChatTool] = open.filter { (tool: ChatTool) -> Bool in
+            let parts = ChatRisk.split(title: tool.title)
+            let command = (parts.name != nil ? parts.input : ChatRisk.commandWords(tool.shownTitle, kind: tool.kind))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return !command.isEmpty && question.contains(command)
+        }
+        return named.count == 1 ? named.first : nil
     }
 
     /// `blocks` with `tool`'s row marked as waiting for the user, at whatever depth it is.

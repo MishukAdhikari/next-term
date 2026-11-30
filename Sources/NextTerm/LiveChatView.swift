@@ -446,7 +446,7 @@ final class LiveChatView: NSView {
         let waits = currentWaits()
         shownWaits = waits
         let needsYou = TurnStatus.of(TurnStatus.Evidence(asks: waits != nil))?.isLoud == true
-        waitingTool = needsYou ? waits.flatMap { ChatDecision.waitingTool(in: shown, callID: $0.callID) } : nil
+        waitingTool = needsYou ? waits.flatMap { ChatDecision.waitingTool(in: shown, callID: $0.callID, question: tab.status.question) } : nil
         if let waitingTool { shown = ChatDecision.markWaiting(shown, tool: waitingTool) }
         // Each message sent from here says what became of it, under its prompt (plan 050 R41).
         shown = state.receipts.mark(shown, cardOpen: waits != nil)
@@ -499,18 +499,23 @@ final class LiveChatView: NSView {
         let earlier = ChatTool.tools(in: transcript.blocks)
         if case .session(let feed) = source {
             guard let pending = feed.session.pending else { return (nil, false, nil) }
-            let decision = ChatDecision.from(permission: pending, agent: agentName)
+            var decision = ChatDecision.from(permission: pending, agent: agentName)
                 .about(waitingTool, folder: tab.directory, earlier: earlier, confirming: AgentSessionSocket.confirming.contains(tab.id))
+            decision.requestID = Self.requestID(pending)
             return (decision, false, decision.question)
         }
         guard let question = tab.status.question else { return (nil, false, nil) }
         guard let menu = MCPControl.fieldMenu(tab, question: question), !menu.choices.isEmpty else { return (nil, true, question) }
         var diffs: [LiveChat.Diff] = []
         if case .live(let feed) = source, let waitingTool { diffs = LiveChat.proposedDiffs(of: waitingTool.callID, in: feed.items) }
-        let decision = ChatDecision.from(question: question, choices: menu.choices, highlighted: menu.highlighted ?? 0, escape: menu.escape)
+        var decision = ChatDecision.from(question: question, choices: menu.choices, highlighted: menu.highlighted ?? 0, escape: menu.escape)
             .about(waitingTool, diffs: diffs, folder: tab.directory, earlier: earlier, confirming: false)
+        decision.requestID = MCPControl.questionID(tab)
         return (decision, false, question)
     }
+
+    /// A session's request as the card keeps it, to tell it from the next.
+    private static func requestID(_ pending: ACPSession.Permission) -> String { String(describing: pending.requestID) }
 
     /// What the agent recorded: its transcript's last request (the context gauge's reader), or a session's usage_update.
     private var usage: AgentUsage? {
@@ -696,7 +701,8 @@ final class LiveChatView: NSView {
         if let question = asked.question {
             if let decision = asked.decision {
                 if card.decision != decision || card.isHidden {
-                    card.show(decision, agent: agent, sizes: Self.sizes, draftWaits: draft)
+                    // Shown again after it was hidden: a request of its own, so the guard and the selection start again.
+                    card.show(decision, agent: agent, sizes: Self.sizes, draftWaits: draft, fresh: card.isHidden)
                 } else {
                     card.setDraftWaits(draft)
                 }
@@ -838,11 +844,15 @@ final class LiveChatView: NSView {
         if had { window?.makeFirstResponder(composer.textView) }
     }
 
-    /// A choice on the card: answered as answer_agent answers, if the question is still the one shown.
+    /// A choice on the card: answered as answer_agent answers, if the question is still the one shown. A request that
+    /// took the shown one's place since the card was drawn gets nothing: the choice was made for the other.
     private func answer(_ index: Int) {
+        let shown: String? = card.decision?.requestID
         if case .session(let feed) = source {
             // The session's menu, as its keys pick: the digit, or past nine the arrows from the highlight and Return.
-            guard let pending = feed.session.pending, pending.options.indices.contains(index), MCPControl.canType(tab) else {
+            guard let pending = feed.session.pending, shown == Self.requestID(pending), pending.options.indices.contains(index),
+                  MCPControl.canType(tab) else {
+                refreshState()
                 return NSSound.beep()
             }
             tab.view.onKeyboard?()
@@ -855,7 +865,11 @@ final class LiveChatView: NSView {
             AppDelegate.shared?.statusAccuracy.shouldClear(tab.id.uuidString, at: TerminalTab.now)
             return
         }
-        guard let id = MCPControl.questionID(tab) else { return NSSound.beep() }
+        // answer_agent with the id of the question shown: it answers nothing if the screen asks another by now.
+        guard let id = shown, id == MCPControl.questionID(tab) else {
+            refreshState()
+            return NSSound.beep()
+        }
         MCPControl.call("answer_agent", ["tab_id": tab.id.uuidString.lowercased(), "question_id": id, "choice": index + 1],
                         caller: nil) { [weak self] result in
             DispatchQueue.main.async {
