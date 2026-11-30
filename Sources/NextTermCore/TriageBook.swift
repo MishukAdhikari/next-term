@@ -17,6 +17,8 @@ public struct TriageBook: Equatable, Sendable {
         var state: TabState
         var needsSince: TimeInterval?
         var question: String?
+        /// The question's own id (a tab's question id, herdr's serial): the same words asked again are a new question.
+        var questionID: String?
     }
 
     public struct Entry: Equatable, Sendable {
@@ -37,24 +39,27 @@ public struct TriageBook: Equatable, Sendable {
 
     /// The state shown by the agent at `key` now. True when that is new activity: it began to need the user, or needs
     /// them in a new way (another state, a new question, a new finish). An agent that needs the user no more is
-    /// forgotten.
+    /// forgotten. `questionID` tells a question asked again in the same words from the one before it.
     @discardableResult
     public mutating func observe(key: String, state: TabState, needsSince: TimeInterval?, question: String?,
-                                 now: TimeInterval) -> Bool {
+                                 questionID: String? = nil, now: TimeInterval) -> Bool {
         guard Self.needsYou(state) else {
             entries[key] = nil
             return false
         }
-        let seen = Seen(state: state, needsSince: needsSince, question: question)
+        let seen = Seen(state: state, needsSince: needsSince, question: question, questionID: questionID)
         guard var entry = entries[key] else {
             entries[key] = Entry(acknowledgedAt: nil, snoozed: false, lastActivity: needsSince ?? now, readAt: nil, seen: seen)
             return true
         }
         let before = entry.seen
-        let asked = state == .attention && question != nil && before.question != nil && question != before.question
+        let reworded = question != nil && before.question != nil && question != before.question
+        let reasked = questionID != nil && before.questionID != nil && questionID != before.questionID
+        let asked = state == .attention && (reworded || reasked)
         let finished = needsSince != nil && before.needsSince != nil && needsSince != before.needsSince
         let fresh = state != before.state || asked || finished
-        entry.seen = Seen(state: state, needsSince: needsSince ?? before.needsSince, question: question ?? before.question)
+        entry.seen = Seen(state: state, needsSince: needsSince ?? before.needsSince, question: question ?? before.question,
+                          questionID: questionID ?? before.questionID)
         if fresh {
             entry.acknowledgedAt = nil
             entry.snoozed = false
@@ -68,7 +73,8 @@ public struct TriageBook: Equatable, Sendable {
     public mutating func observe(_ items: [AgentQueue.Item], now: TimeInterval) {
         var given: Set<String> = []
         for item in items where given.insert(item.key).inserted {
-            observe(key: item.key, state: item.state, needsSince: item.needsSince, question: item.question, now: now)
+            observe(key: item.key, state: item.state, needsSince: item.needsSince, question: item.question,
+                    questionID: item.questionID, now: now)
         }
         entries = entries.filter { (entry: (key: String, value: Entry)) -> Bool in given.contains(entry.key) }
     }

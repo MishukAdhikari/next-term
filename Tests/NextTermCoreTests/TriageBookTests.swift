@@ -87,6 +87,25 @@ import Testing
         #expect(book.entries.isEmpty && book.shownState("Z", .attention) == .attention)
     }
 
+    @Test func theSameWordsAskedAgainBetweenTwoLooksWakeASnoozedAgent() {
+        var book = TriageBook()
+        book.observe(key: "A", state: .attention, needsSince: 10, question: "Allow?", questionID: "q1", now: 10)
+        book.snooze("A")
+        // The same question, the same id: still snoozed.
+        let same = book.observe(key: "A", state: .attention, needsSince: 10, question: "Allow?", questionID: "q1", now: 11)
+        #expect(!same)
+        #expect(book.isSnoozed("A"))
+        // Answered and asked again in the same words before the next look: another id, new activity.
+        let again = book.observe(key: "A", state: .attention, needsSince: 10, question: "Allow?", questionID: "q2", now: 12)
+        #expect(again)
+        #expect(!book.isSnoozed("A") && book.since("A") == 12)
+        // A look that does not know the id changes nothing.
+        book.acknowledge("A", now: 13)
+        let unknown = book.observe(key: "A", state: .attention, needsSince: 10, question: "Allow?", now: 14)
+        #expect(!unknown)
+        #expect(book.isAcknowledged("A"))
+    }
+
     @Test func withoutABookTheQueueIsAsBefore() {
         let queue = AgentQueue([item("A", .done, since: 1), item("B", .attention, since: 9)])
         #expect(queue.needsYou.map(\.name) == ["B", "A"] && queue.needsYou.allSatisfy(\.urgent))

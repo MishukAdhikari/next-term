@@ -44,8 +44,9 @@ enum HerdrAgentMenu {
     /// The state the agent at `key` shows in the marks (tab bar, window column, Welcome window) and to Go to Next Agent
     /// Needing You: what it shows now, as idle once the user acknowledged or snoozed it. The book sees it first, so new
     /// activity there undoes either at once.
-    static func triaged(_ key: String, _ state: TabState, needsSince: TimeInterval?, question: String?) -> TabState {
-        book.observe(key: key, state: state, needsSince: needsSince, question: question, now: TerminalTab.now)
+    static func triaged(_ key: String, _ state: TabState, needsSince: TimeInterval?, question: String?,
+                        questionID: String? = nil) -> TabState {
+        book.observe(key: key, state: state, needsSince: needsSince, question: question, questionID: questionID, now: TerminalTab.now)
         return book.shownState(key, state)
     }
 
@@ -87,11 +88,13 @@ enum HerdrAgentMenu {
             }
             for row in machine.tracker.rows {
                 let question = machine.tracker.question(row.pane)
-                items.append(AgentQueue.Item(target: .machine(tab: tab.id.uuidString, machine: machine.id, pane: row.pane),
-                                             key: machineKey(tab.herdrPlace, machine.id, row.pane), name: row.name, group: group,
-                                             state: row.state, words: row.words, needsSince: row.needsSince, workSince: row.workSince,
-                                             question: question?.text, choices: question?.choices ?? [],
-                                             tooltip: row.tooltip(now: TerminalTab.now)))
+                var item = AgentQueue.Item(target: .machine(tab: tab.id.uuidString, machine: machine.id, pane: row.pane),
+                                           key: machineKey(tab.herdrPlace, machine.id, row.pane), name: row.name, group: group,
+                                           state: row.state, words: row.words, needsSince: row.needsSince, workSince: row.workSince,
+                                           question: question?.text, choices: question?.choices ?? [],
+                                           tooltip: row.tooltip(now: TerminalTab.now))
+                item.questionID = question.map { String($0.serial) }
+                items.append(item)
             }
         }
         return items
@@ -123,10 +126,12 @@ enum HerdrAgentMenu {
         return tab.herdrRows.map { row -> AgentQueue.Item in
             let question = tracker.question(row.pane)
             let name = row.disambiguation.map { "\(row.name) (\($0))" } ?? row.name
-            return AgentQueue.Item(target: .herdr(tab: tab.id.uuidString, pane: row.pane), key: herdrKey(tab.herdrPlace, row.pane),
-                                   name: name, group: group, state: row.state, words: row.words, needsSince: row.needsSince,
-                                   workSince: row.workSince, onScreen: tracker.isOnScreen(row.pane), question: question?.text,
-                                   choices: question?.choices ?? [], tooltip: row.tooltip(now: TerminalTab.now))
+            var item = AgentQueue.Item(target: .herdr(tab: tab.id.uuidString, pane: row.pane), key: herdrKey(tab.herdrPlace, row.pane),
+                                       name: name, group: group, state: row.state, words: row.words, needsSince: row.needsSince,
+                                       workSince: row.workSince, onScreen: tracker.isOnScreen(row.pane), question: question?.text,
+                                       choices: question?.choices ?? [], tooltip: row.tooltip(now: TerminalTab.now))
+            item.questionID = question.map { String($0.serial) }
+            return item
         }
     }
 
@@ -152,7 +157,9 @@ enum HerdrAgentMenu {
                 let herdrTab = tracker.agents.first { $0.paneID == row.pane }?.tabID
                 let inView = herdrTab != nil && herdrTab == tracker.focusedTab
                 let key = herdrKey(place, row.pane)
-                let state = triaged(key, row.state, needsSince: row.needsSince, question: tracker.question(row.pane)?.text)
+                let asked = tracker.question(row.pane)
+                let state = triaged(key, row.state, needsSince: row.needsSince, question: asked?.text,
+                                    questionID: asked.map { String($0.serial) })
                 agents.append(WindowIndex.Agent(key: key, target: .herdr(tab: tab.id.uuidString, pane: row.pane),
                                                 tab: tab.id, state: state, inView: inView))
             }
@@ -162,7 +169,9 @@ enum HerdrAgentMenu {
             for machine in watch.machines where machine.reachable {
                 for row in machine.tracker.rows {
                     let key = machineKey(tab.herdrPlace, machine.id, row.pane)
-                    let state = triaged(key, row.state, needsSince: row.needsSince, question: machine.tracker.question(row.pane)?.text)
+                    let asked = machine.tracker.question(row.pane)
+                    let state = triaged(key, row.state, needsSince: row.needsSince, question: asked?.text,
+                                        questionID: asked.map { String($0.serial) })
                     agents.append(WindowIndex.Agent(key: key, target: .machine(tab: tab.id.uuidString, machine: machine.id, pane: row.pane),
                                                     tab: tab.id, state: state))
                 }
@@ -196,11 +205,13 @@ enum HerdrAgentMenu {
         let controller = MCPControl.controller(of: tab)
         let name = TerminalWindowController.agentName(of: tab)
         let words = tab.ownStateDescription ?? (status.state == .working ? "Working" : "Idle")
-        return AgentQueue.Item(target: .tab(tab.id.uuidString), key: tabKey(tab), name: name.isEmpty ? tab.title : name,
-                               group: tab.remote?.host.name ?? AgentQueue.thisMac, state: status.state, words: words,
-                               needsSince: tab.needsSince ?? tab.pullRequestNewsAt, onScreen: controller?.isOnScreen(tab) ?? false,
-                               question: status.question, action: tab.blockedAction, tooltip: tab.tooltip,
-                               pullRequest: tab.pullRequestNews)
+        var item = AgentQueue.Item(target: .tab(tab.id.uuidString), key: tabKey(tab), name: name.isEmpty ? tab.title : name,
+                                   group: tab.remote?.host.name ?? AgentQueue.thisMac, state: status.state, words: words,
+                                   needsSince: tab.needsSince ?? tab.pullRequestNewsAt, onScreen: controller?.isOnScreen(tab) ?? false,
+                                   question: status.question, action: tab.blockedAction, tooltip: tab.tooltip,
+                                   pullRequest: tab.pullRequestNews)
+        item.questionID = MCPControl.questionID(tab)
+        return item
     }
 
     /// "web-1", or "web-1 — review" for a named herdr session.

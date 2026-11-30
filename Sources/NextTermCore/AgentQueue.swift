@@ -47,6 +47,8 @@ public struct AgentQueue: Equatable, Sendable {
         public var onScreen: Bool
         /// The question it waits on, and its choices when they were read.
         public var question: String?
+        /// The question's own id, so the same words asked again count as a new question (TriageBook).
+        public var questionID: String?
         public var choices: [String]
         /// What the decision would let it do, when the chat knows (plan 050 R20): "Bash: swift build -c release".
         public var action: String?

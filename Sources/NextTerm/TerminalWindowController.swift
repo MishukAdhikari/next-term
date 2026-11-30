@@ -1343,7 +1343,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
             let lost: Bool = tab.remoteLink == .disconnected
             // An agent the user acknowledged or snoozed in Go to Agent shows without its urgency mark (plan 050 R22).
             let state: TabState = HerdrAgentMenu.triaged(HerdrAgentMenu.tabKey(tab), tab.status.state, needsSince: tab.needsSince,
-                                                         question: tab.status.question)
+                                                         question: tab.status.question, questionID: MCPControl.questionID(tab))
             return WindowIndex.Tab(id: tab.id, title: title, state: state, disconnected: lost, showsAgents: tab.followsHerdr)
         }
         let destination: String? = project == nil ? activeTab?.remote?.host.destination : nil
