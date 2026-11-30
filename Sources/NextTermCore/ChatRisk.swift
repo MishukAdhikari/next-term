@@ -88,17 +88,62 @@ public enum ChatRisk {
 
     // MARK: commands
 
-    /// The worst of a command line's parts: a pipe, `&&`, `||` or `;` starts another.
+    /// The worst of a command line's parts: a pipe, `&&`, `||` or `;` starts another. A command run inside it (`$(…)`,
+    /// backticks, `<(…)`, `>(…)`) counts as its own line, so `echo "$(rm -rf x)"` deletes files.
     static func command(_ line: String, folder: String?) -> Assessment {
         let segments = segments(of: line)
         guard !segments.isEmpty else { return runsCommand }
-        let ranked: [Assessment] = [destructiveGit, deletes, network, writesOutside, runsCommand, editsProject, readsOnly]
         var worst = readsOnly
-        for words in segments {
-            let found = segment(words, folder: folder)
-            if let a = ranked.firstIndex(of: found), let b = ranked.firstIndex(of: worst), a < b { worst = found }
-        }
+        for words in segments { worst = worse(worst, segment(words, folder: folder)) }
+        for inner in substitutions(in: line) { worst = worse(worst, command(inner, folder: folder)) }
         return worst
+    }
+
+    /// The riskier of two assessments.
+    private static func worse(_ a: Assessment, _ b: Assessment) -> Assessment {
+        let ranked: [Assessment] = [destructiveGit, deletes, network, writesOutside, runsCommand, editsProject, readsOnly]
+        guard let x = ranked.firstIndex(of: a), let y = ranked.firstIndex(of: b) else { return a }
+        return y < x ? b : a
+    }
+
+    /// The commands a line runs inside itself: the text of each outermost `$(…)`, `<(…)`, `>(…)` and backtick pair, outside
+    /// single quotes (where they are only text). `$((…))` is arithmetic and runs nothing.
+    static func substitutions(in line: String) -> [String] {
+        let characters = Array(line)
+        var found: [String] = []
+        var index = 0
+        var single = false
+        var double = false
+        while index < characters.count {
+            let character = characters[index]
+            if single {
+                if character == "'" { single = false }
+            } else if character == "\\" {
+                index += 1
+            } else if character == "\"" {
+                double.toggle()
+            } else if character == "'", !double {
+                single = true
+            } else if character == "`" {
+                var end = index + 1
+                while end < characters.count, characters[end] != "`" { end += 1 }
+                found.append(String(characters[(index + 1)..<min(end, characters.count)]))
+                index = end
+            } else if "$<>".contains(character), index + 1 < characters.count, characters[index + 1] == "(" {
+                let arithmetic = character == "$" && index + 2 < characters.count && characters[index + 2] == "("
+                var depth = 1
+                var end = index + 2
+                while end < characters.count {
+                    if characters[end] == "(" { depth += 1 }
+                    if characters[end] == ")" { depth -= 1; if depth == 0 { break } }
+                    end += 1
+                }
+                if !arithmetic { found.append(String(characters[(index + 2)..<min(end, characters.count)])) }
+                index = end
+            }
+            index += 1
+        }
+        return found.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     private static let readCommands: Set<String> = [
@@ -145,9 +190,16 @@ public enum ChatRisk {
         return runsCommand
     }
 
-    private static func git(_ args: [String], outside: Bool) -> Assessment {
+    /// git's own options before its verb, each with the value it takes: `git -C /other reset --hard` is a reset.
+    private static let gitValueOptions: Set<String> = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]
+
+    private static func git(_ given: [String], outside: Bool) -> Assessment {
+        var args = given
+        while let first = args.first, first.hasPrefix("-") {
+            args.removeFirst(gitValueOptions.contains(first) ? min(2, args.count) : 1)
+        }
         let flags = args.filter { $0.hasPrefix("-") }
-        guard let verb = args.first(where: { !$0.hasPrefix("-") }) else { return readsOnly }
+        guard let verb = args.first else { return readsOnly }
         switch verb {
         case "reset" where flags.contains("--hard"):
             return destructiveGit
@@ -246,7 +298,13 @@ public enum ChatRisk {
         let trimmed = path.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return true }
         guard trimmed.hasPrefix("/") || trimmed.hasPrefix("~") else {
-            return !trimmed.hasPrefix("../") && trimmed != ".."
+            // A `..` anywhere may climb out: `src/../../etc/x` is outside.
+            var depth = 0
+            for part in trimmed.split(separator: "/") where part != "." {
+                depth += part == ".." ? -1 : 1
+                if depth < 0 { return false }
+            }
+            return true
         }
         guard let folder, !folder.isEmpty else { return false }
         let full = (trimmed as NSString).expandingTildeInPath
