@@ -393,10 +393,11 @@ public final class MCPHubRemote: @unchecked Sendable {
             return .failure(Failure(reason))
         }
         guard let response = exchange.response else {
-            if (exchange.error as? URLError)?.code == .timedOut { return .failure(Failure("\(name) didn't answer Next Term's \(what) in time.", kind: late)) }
+            let failure = NetworkFailure(exchange.error)
+            if failure == .timedOut { return .failure(Failure("\(name) didn't answer Next Term's \(what) in time.", kind: late)) }
             // A connection that dropped before any answer (a kept-alive one the server or a proxy had closed, or a busy
             // Mac's): tried once more, while time is left, for everything but a tool's call, which might have run.
-            if !retried, method != "tools/call", (exchange.error as? URLError)?.code == .networkConnectionLost, deadline.timeIntervalSinceNow > 0.5 {
+            if !retried, method != "tools/call", failure == .dropped, deadline.timeIntervalSinceNow > 0.5 {
                 return post(request: method, params, endpoint: endpoint, until: deadline, retried: true)
             }
             return .failure(noAnswer(exchange.error, url: endpoint.url))
@@ -497,16 +498,16 @@ public final class MCPHubRemote: @unchecked Sendable {
     func noAnswer(_ error: Error?, url: URL) -> Failure {
         let why = error.map { ": " + $0.localizedDescription } ?? "."
         let unreachable = Failure("\(name) can't be reached at \(Self.shown(url))\(why)", kind: .unreachable)
-        guard let code = (error as? URLError)?.code, let trouble = URLError.tlsTrouble(code) else { return unreachable }
+        guard let failure = NetworkFailure(error), failure.needsUser else { return unreachable }
         let never = " Next Term doesn't keep trying it on its own."
-        switch trouble {
+        switch failure {
         case .certificate:
             return Failure("\(name)'s certificate at \(Self.shown(url)) isn't one Next Term can trust (expired, self-signed or "
                 + "for another name)\(why) Ask the user to fix the server's certificate or the URL." + never)
         case .clientCertificate:
             return Failure("\(name) at \(Self.shown(url)) asks for a client certificate, which Next Term doesn't send\(why) Ask "
                 + "the user for a URL of it that doesn't." + never)
-        case .secureConnection:
+        default:
             return unreachable
         }
     }

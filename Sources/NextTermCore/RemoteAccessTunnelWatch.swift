@@ -495,16 +495,12 @@ public enum RemoteAccessConnectionTest {
     }
 
     public static func failure(_ code: URLError.Code) -> Failure {
-        if URLError.tlsTrouble(code) != nil { return .certificate }
-        switch code {
-        case .cannotFindHost, .dnsLookupFailed:
-            return .noSuchHost
-        case .timedOut:
-            return .timedOut
-        case .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet:
-            return .cannotConnect
-        default:
-            return .other
+        switch NetworkFailure(code) {
+        case .noSuchHost: return .noSuchHost
+        case .timedOut: return .timedOut
+        case .cannotConnect, .dropped, .offline: return .cannotConnect
+        case .certificate, .clientCertificate, .handshake: return .certificate
+        case .badAddress, .other: return .other
         }
     }
 
