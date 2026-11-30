@@ -205,10 +205,11 @@ extension SelfTest {
         func kept(_ pane: PaneView, _ id: String, _ place: (id: String, offset: CGFloat)?) -> Bool {
             guard pane.showsChat, let chat = pane.liveChat, let row = Self.everydayTool(chat, "run-\(id)"), row.tool.expanded == true,
                   let place, let now = chat.transcript.topBlock() else { return false }
-            // The same block at the top, also after the window changed size (full screen, a tab bar over it) and the text
-            // wrapped again. Where in it is noted: a change of height can leave it a line off.
-            if abs(now.offset - place.offset) > 1 { note(String(format: "everyday: chat %@ reads its top block %.0f pt off", id, now.offset - place.offset)) }
-            return now.id == place.id
+            // The same block at the top, at the same height within 2 pt, also after the window changed size (full screen,
+            // a tab bar over it) and the text wrapped again.
+            let drift: CGFloat = now.offset - place.offset
+            if abs(drift) > 2 { note(String(format: "everyday: chat %@ reads its top block %.1f pt off", id, drift)) }
+            return now.id == place.id && abs(drift) <= 2
         }
         let windowsBefore: Int = NSApp.windows.filter { $0.isVisible && $0.windowController is TerminalWindowController }.count
 

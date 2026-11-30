@@ -678,6 +678,19 @@ final class ChatTextView: NSTextView {
         if hasKeyboard { needsDisplay = true }
     }
 
+    /// A live resize ends (full screen in or out, a tab merged or torn off): NSTextView scrolls back to the text it showed
+    /// as the resize began, after the transcript already put the block the user reads back at the top (its layout), and
+    /// that block sat 20 to 160 pt lower. Where the view is scrolled is the transcript's alone: the scroll is undone.
+    override func viewDidEndLiveResize() {
+        let clip = enclosingScrollView?.contentView
+        let kept: NSPoint? = clip?.bounds.origin
+        super.viewDidEndLiveResize()
+        if let clip, let kept, clip.bounds.origin != kept {
+            clip.scroll(to: kept)
+            enclosingScrollView?.reflectScrolledClipView(clip)
+        }
+    }
+
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if flags.isEmpty, event.charactersIgnoringModifiers == " " || event.keyCode == 36 || event.keyCode == 76 {
