@@ -476,12 +476,24 @@ public enum ImportITerm2 {
         }
         plan.skipped += dynamic.skipped
         if let note = preferences.customFolder { plan.skipped.append(note) }
-        if preferences.globalKeyMappings > 0 {
-            let count = preferences.globalKeyMappings
-            plan.skipped.append(SkippedItem("iTerm2 key mappings (\(count))", "terminal key mappings aren't brought over"))
+        plan.shortcuts += textEditingRows(preferences)
+        let others = preferences.globalKeyMappings + (preferences.profile?.otherKeyMappings ?? 0)
+        if others > 0 {
+            plan.skipped.append(SkippedItem("iTerm2 key mappings (\(others))",
+                                            "only the ones that send a text-editing key's bytes (⌘⌫, ⌥⌫, ⌘←…) are brought over"))
         }
         plan.skipped.append(paneKeys)
         return plan
+    }
+
+    /// The terminal's text-editing commands on the keys iTerm2 gives them: the profile's mappings, then the global
+    /// ones on keys the profile leaves alone.
+    static func textEditingRows(_ preferences: Preferences) -> [PlannedShortcut] {
+        let own = preferences.profile?.textEditingKeys ?? []
+        let ownChords = Set(own.map(\.chord))
+        let global = preferences.globalTextEditingKeys.filter { !ownChords.contains($0.chord) }
+        return own.map { ImportShortcuts.row($0.command, $0.chord, source: "Profiles › Keys: \($0.chord.display)") }
+            + global.map { ImportShortcuts.row($0.command, $0.chord, source: "Keys › Key Bindings: \($0.chord.display)") }
     }
 
     /// iTerm2's Next/Previous Pane keys are Indent/Outdent here (§2.2).
@@ -515,12 +527,42 @@ public enum ImportITerm2 {
         var blinkingCursor: Bool?
         /// The default profile is a dynamic one, merged over its parent.
         var dynamic = false
+        /// Its key mappings that send exactly what one of the terminal's text-editing commands sends (iTerm2's
+        /// Natural Text Editing preset), and how many others it has (counted, never read).
+        var textEditingKeys: [TextEditingKey] = []
+        var otherKeyMappings = 0
+    }
+
+    /// A key mapping that is one of the terminal's text-editing commands.
+    struct TextEditingKey: Equatable {
+        let command: String
+        let chord: KeyChord
+    }
+
+    /// The mappings in an iTerm2 key map ("Keyboard Map" or "GlobalKeyMap") that send a text-editing command's bytes,
+    /// in key order, and how many others there are. Their text is looked at only to compare it.
+    static func textEditingKeys(_ map: Any?) -> (keys: [TextEditingKey], others: Int) {
+        guard let map = map as? [String: Any] else { return ([], 0) }
+        var keys: [TextEditingKey] = []
+        var others = 0
+        for (key, value) in map.sorted(by: { $0.key < $1.key }) {
+            guard let entry = value as? [String: Any], let action = entry["Action"] as? Int, let text = entry["Text"] as? String,
+                  let command = TerminalTextEditing.command(iTerm2Action: action, text: text),
+                  let chord = TerminalTextEditing.iTerm2Chord(key) else {
+                others += 1
+                continue
+            }
+            keys.append(TextEditingKey(command: command, chord: chord))
+        }
+        return (keys, others)
     }
 
     struct Preferences: Equatable {
         var profile: Profile?
-        /// How many entries `GlobalKeyMap` has (counted, never read).
+        /// How many entries `GlobalKeyMap` has besides the text-editing ones (counted, never read).
         var globalKeyMappings = 0
+        /// `GlobalKeyMap`'s text-editing keys; the profile's own mapping of a key wins over one here, as in iTerm2.
+        var globalTextEditingKeys: [TextEditingKey] = []
         /// A note when iTerm2 loads its settings from a custom folder or URL.
         var customFolder: SkippedItem?
 
@@ -529,7 +571,9 @@ public enum ImportITerm2 {
             guard let root = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any] else {
                 return nil
             }
-            globalKeyMappings = (root["GlobalKeyMap"] as? [String: Any])?.count ?? 0
+            let global = ImportITerm2.textEditingKeys(root["GlobalKeyMap"])
+            globalKeyMappings = global.others
+            globalTextEditingKeys = global.keys
             customFolder = ImportITerm2.customFolderNote(root)
             let found = ImportITerm2.defaultProfile(root, dynamic: dynamic)
             profile = found.map { values, isDynamic in
@@ -583,6 +627,9 @@ public enum ImportITerm2 {
         profile.unlimitedScrollback = values["Unlimited Scrollback"] as? Bool ?? false
         profile.cursorType = values["Cursor Type"] as? Int
         profile.blinkingCursor = values["Blinking Cursor"] as? Bool
+        let keys = textEditingKeys(values["Keyboard Map"])
+        profile.textEditingKeys = keys.keys
+        profile.otherKeyMappings = keys.others
         return profile
     }
 

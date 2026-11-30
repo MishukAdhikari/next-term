@@ -513,7 +513,14 @@ public enum ImportGhostty {
                 plan.skipped.append(SkippedItem(label, refusedSequence))
                 continue
             }
-            guard let command = actions[action] else {
+            // `unbind` of a key Ghostty gives a text-editing command by default: the user wanted that key without it.
+            if action == "unbind", let command = TerminalTextEditing.ghosttyDefault(trigger),
+               case .chord(let chord) = key(trigger, usKeyboard: usKeyboard) {
+                plan.shortcuts.append(ImportShortcuts.row(command, nil, source: "keybind \(trigger) → unbind", removed: [chord]))
+                continue
+            }
+            // Text to send is shown only when it is exactly what one of the terminal's text-editing commands sends.
+            guard let command = actions[action] ?? TerminalTextEditing.command(ghosttyAction: action) else {
                 unmatched += 1
                 continue
             }

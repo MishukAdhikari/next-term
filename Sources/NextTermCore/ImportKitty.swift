@@ -413,6 +413,11 @@ public enum ImportKitty {
         let args = Array(action.dropFirst())
         if let plain = plainActions[name] { return args.isEmpty ? plain : nil }
         switch name {
+        case "send_text":
+            // `send_text all \x15`: text the keyboard mode `all` or `normal` sends, when it is exactly what one of
+            // the terminal's text-editing commands sends (any other text is never kept).
+            guard args.count >= 2, args[0].split(separator: ",").contains(where: { $0 == "all" || $0 == "normal" }) else { return nil }
+            return TerminalTextEditing.command(sendingEscaped: args.dropFirst().joined(separator: " "))
         case "goto_tab":
             guard let n = args.first.flatMap({ Int($0) }), (1...8).contains(n) else { return nil }
             return "selectTabByNumber:#\(n)"

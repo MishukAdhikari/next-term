@@ -180,7 +180,10 @@ public enum ImportAlacritty {
 
         func sanitizedBinding(_ binding: TOMLValue) -> TOMLValue {
             guard var table = binding.table else { return binding }
+            // `chars` stays only as the id of the text-editing command whose bytes it is exactly.
+            let editing = table["chars"]?.string.flatMap { TerminalTextEditing.command(sending: Array($0.utf8)) }
             for key in ["command", "chars"] where table[key] != nil { table[key] = .bool(true) }
+            if let editing { table["chars"] = .string(editing) }
             return .table(table)
         }
 
@@ -333,7 +336,9 @@ public enum ImportAlacritty {
                 commands += 1
                 continue
             }
-            guard let action = table["action"]?.string, let command = actions[action.lowercased()] else {
+            let editing = table["chars"]?.string // a text-editing command's id (`sanitizedBinding`)
+            let action = table["action"]?.string ?? (editing == nil ? "" : "chars")
+            guard let command = editing ?? actions[action.lowercased()] else {
                 unmatched += 1
                 continue
             }

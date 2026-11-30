@@ -62,6 +62,13 @@ extension SelfTest {
         written = []
         pressKey(window, "\u{7F}", code: 51, flags: [.control, .option])
         check(written == [0x15], "text-editing keys: Delete to Line Start on ⌃⌥⌫ sends ⌃U there", "\(written)")
+        // An import (another terminal's key mapping) can put one on a key with ⌥ alone, which no menu shortcut takes.
+        shortcuts.setImported([PlannedShortcut(command: "terminal.deleteToLineStart", title: "Delete to Line Start",
+                                               chord: KeyChord(key: "\u{8}", shift: true, option: true),
+                                               source: "keybind alt+shift+backspace → text:\\x15")])
+        written = []
+        pressKey(window, "\u{7F}", code: 51, flags: [.shift, .option])
+        check(written == [0x15], "text-editing keys: Delete to Line Start imported on ⇧⌥⌫ sends ⌃U there", "\(written)")
         shortcuts.bindings = savedBindings
         shortcuts.apply()
         view.interceptInput = intercept

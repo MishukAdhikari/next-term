@@ -3,7 +3,7 @@ import Foundation
 // iTerm2's dynamic profiles: JSON or plist files in ~/Library/Application Support/iTerm2/DynamicProfiles, each with a
 // "Profiles" list. The default profile can be one of them (its Guid isn't in the preferences' own list), so each is
 // merged over its parent as iTerm2 merges it, and the default Guid is matched there. Only the profile keys the import
-// uses are kept from a file: commands, triggers, key maps and the rest are dropped as soon as it is parsed. Files
+// uses are kept from a file: commands, triggers and the rest are dropped as soon as it is parsed. Files
 // are read only from that folder, never through a link out of it.
 
 extension ImportITerm2 {
@@ -15,7 +15,8 @@ extension ImportITerm2 {
     static let dynamicKeys: Set<String> = {
         var keys = Set(profileKeys + colourKeys)
         for key in colourKeys { keys.insert(key + " (Dark)") }
-        keys.formUnion(["Name", "Dynamic Profile Parent Name", "Dynamic Profile Parent GUID"])
+        // "Keyboard Map" only for its text-editing keys (`textEditingKeys`); no other mapping's text is kept.
+        keys.formUnion(["Name", "Dynamic Profile Parent Name", "Dynamic Profile Parent GUID", "Keyboard Map"])
         return keys
     }()
 
