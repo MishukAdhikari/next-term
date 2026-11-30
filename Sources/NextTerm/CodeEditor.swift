@@ -7,6 +7,9 @@ final class CodeTextView: NSTextView {
     weak var document: EditorDocument?
     static let currentLine = Theme.currentLine
 
+    /// The text hidden behind a Markdown file's Preview takes no keyboard: typing there would change the file unseen.
+    override var acceptsFirstResponder: Bool { enclosingScrollView?.isHidden != true && super.acceptsFirstResponder }
+
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         guard let layoutManager, let textContainer, selectedRange().length == 0, window?.firstResponder === self else { return }
@@ -69,6 +72,8 @@ final class CodeTextView: NSTextView {
     private var holdsReveal = false
 
     override func becomeFirstResponder() -> Bool {
+        // A window's makeFirstResponder asks this, not acceptsFirstResponder: hidden behind a Preview, it refuses.
+        guard enclosingScrollView?.isHidden != true else { return false }
         defer {
             needsDisplay = true
             onSelectionMoved?(false)

@@ -130,6 +130,8 @@ final class MarkdownReadingView: NSView, NSTextViewDelegate {
 
     /// Draws the file at the column's measure, unless what shows already is it. Where the reader was stays.
     func render() {
+        // Past the size limit the file is not drawn: the editor goes back to Edit (CodeEditorView.readingTextChanged).
+        guard document.storage.length <= MarkdownSyntax.previewMaxLength else { return }
         let text = document.storage.string
         let column = ChatColumn.layout(width: Double(scrollView.contentSize.width > 0 ? scrollView.contentSize.width : bounds.width))
         let cap = proseCap(columnWidth: column.width)
@@ -315,8 +317,18 @@ extension CodeEditorView {
         strip.onPick = { [weak self] preview in self?.setReading(preview) }
         readingStrip = strip
         readingStripTop = top
+        readingWatches = []
         watchFindBar(scrollView)
+        if let reading {
+            addSubview(strip, positioned: .above, relativeTo: reading)
+            reading.textView.setAccessibilityLabel("Preview of \(document.name)")
+            watchFindBar(reading.scrollView)
+        }
+        NotificationCenter.default.removeObserver(self, name: NSTextStorage.didProcessEditingNotification, object: document.storage)
+        NotificationCenter.default.addObserver(self, selector: #selector(readingTextChanged(_:)), name: NSTextStorage.didProcessEditingNotification,
+                                               object: document.storage)
         refreshReadingStrip()
+        updateReadingCorner()
         if canPreviewMarkdown, AppDelegate.shared?.markdownReadingChoices.showsPreview(document.path) == true {
             setReading(true, remember: false)
         }
@@ -325,7 +337,7 @@ extension CodeEditorView {
     /// Shows the Preview or the text (`line`, 0-based: the text scrolled to it), remembered for the file. A file too
     /// large stays on Edit.
     func setReading(_ on: Bool, line: Int? = nil, remember: Bool = true) {
-        guard isMarkdownFile else { return }
+        // Going back to Edit always works, even for a file renamed away from Markdown while its Preview showed.
         if on, !canPreviewMarkdown {
             refreshReadingStrip()
             return NSSound.beep()
@@ -350,6 +362,38 @@ extension CodeEditorView {
     }
 
     func toggleReading() { setReading(!showsReading) }
+
+    /// The file was renamed or moved: a name that is no longer Markdown loses the control and goes back to Edit, a name
+    /// that became Markdown gets the control (and the Preview, if that path last showed it).
+    func readingFollowsName() {
+        if isMarkdownFile {
+            if readingStrip == nil { return setUpReading() }
+            reading?.textView.setAccessibilityLabel("Preview of \(document.name)")
+            return refreshReadingStrip()
+        }
+        guard readingStrip != nil || showsReading else { return }
+        if showsReading { setReading(false, remember: false) }
+        NotificationCenter.default.removeObserver(self, name: NSTextStorage.didProcessEditingNotification, object: document.storage)
+        readingStrip?.removeFromSuperview()
+        readingStrip = nil
+        readingStripTop = nil
+        readingWatches = []
+        updateReadingCorner()
+    }
+
+    /// The file's text changed: as it grows past the size limit the Preview gives way to Edit and its button turns off,
+    /// and the button comes back as it shrinks under it.
+    @objc func readingTextChanged(_ notification: Notification) {
+        guard document.storage.editedMask.contains(.editedCharacters), let strip = readingStrip else { return }
+        let fits = canPreviewMarkdown
+        guard strip.chatButton.isEnabled != fits || (!fits && showsReading) else { return }
+        // Not while the text storage is still processing its edit.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if !self.canPreviewMarkdown, self.showsReading { self.setReading(false, remember: false) }
+            self.refreshReadingStrip()
+        }
+    }
 
     private func makeReading() -> MarkdownReadingView {
         let view = MarkdownReadingView(document: document)
@@ -384,7 +428,10 @@ extension CodeEditorView {
     func placeReadingStrip() {
         let front = showsReading ? reading?.scrollView : scrollView
         let bar = front?.isFindBarVisible == true ? (front?.findBarView?.frame.height ?? 0) : 0
+        guard readingStripTop?.constant != LiveChatStrip.inset + bar else { return }
         readingStripTop?.constant = LiveChatStrip.inset + bar
+        // The hover corner moves down with the control.
+        updateReadingCorner()
     }
 
     private func watchFindBar(_ scroll: NSScrollView) {
@@ -399,7 +446,10 @@ extension CodeEditorView {
         readingCorner = nil
         guard let strip = readingStrip else { return }
         let size = LiveChatStrip.hoverRegion
-        let corner = NSRect(x: bounds.maxX - size.width, y: isFlipped ? 0 : bounds.maxY - size.height, width: size.width, height: size.height)
+        // Below the find bar while one shows, where the control is then.
+        let below = (readingStripTop?.constant ?? LiveChatStrip.inset) - LiveChatStrip.inset
+        let corner = NSRect(x: bounds.maxX - size.width, y: isFlipped ? below : bounds.maxY - below - size.height,
+                            width: size.width, height: size.height)
             .intersection(bounds)
         guard !corner.isEmpty else { return }
         let area = NSTrackingArea(rect: corner, options: [.mouseEnteredAndExited, .activeInActiveApp], owner: strip)
@@ -440,13 +490,13 @@ extension CodeEditorView {
 extension TerminalWindowController {
     /// The Markdown file in front while the editor has the keyboard: ⇧⌘J switches its Edit and Preview.
     var markdownReadingEditor: CodeEditorView? {
-        guard isEditorFocused, let editor = editorArea.activeEditor, editor.isMarkdownFile else { return nil }
+        guard isEditorFocused, let editor = editorArea.activeEditor, editor.isMarkdownFile || editor.showsReading else { return nil }
         return editor
     }
 
     /// View › Editor › Markdown Preview: the Markdown file in front between Edit and Preview, remembered for it.
     @objc func toggleMarkdownReading(_ sender: Any?) {
-        guard let editor = editorArea.activeEditor, editor.isMarkdownFile, editor.canPreviewMarkdown || editor.showsReading else {
+        guard let editor = editorArea.activeEditor, editor.canPreviewMarkdown || editor.showsReading else {
             return NSSound.beep()
         }
         editor.toggleReading()
@@ -457,6 +507,7 @@ extension TerminalWindowController {
         let tooLarge = editor?.isMarkdownFile == true && editor?.canPreviewMarkdown == false
         item.title = tooLarge ? "Markdown Preview (file too large)" : "Markdown Preview"
         item.state = editor?.showsReading == true ? .on : .off
-        return editor?.canPreviewMarkdown == true
+        // On while the Preview shows, so it can always be turned off, even after the file grew past the limit.
+        return editor?.canPreviewMarkdown == true || editor?.showsReading == true
     }
 }

@@ -122,6 +122,11 @@ extension SelfTest {
         check(await wait(2) { reading.scrollView.isFindBarVisible && (editor.readingStripTop?.constant ?? 0) > LiveChatStrip.inset + 10 },
               "markdown preview: ⌘F's find bar shows over the Preview, the control below it",
               "bar \(reading.scrollView.isFindBarVisible), top \(editor.readingStripTop?.constant ?? -1)")
+        window.contentView?.layoutSubtreeIfNeeded()
+        let low = strip.frame
+        check(editor.readingCorner.map { $0.rect.contains(NSPoint(x: low.midX, y: low.minY + 2)) && $0.rect.contains(NSPoint(x: low.midX, y: low.maxY - 2)) } == true,
+              "markdown preview: the hover corner moves below the find bar with the control",
+              "corner \(editor.readingCorner?.rect ?? .zero), strip \(low)")
         reading.scrollView.isFindBarVisible = false
         _ = await wait(1) { (editor.readingStripTop?.constant ?? 0) == LiveChatStrip.inset }
         window.makeFirstResponder(reading.textView)
@@ -217,6 +222,50 @@ extension SelfTest {
         check(guideEditor?.document.name == "guide.md" && guideEditor?.showsReading == true,
               "markdown preview: a link to a Markdown file opens it in Preview")
         if let guideEditor { c.editorArea.close(guideEditor) }
+
+        // ⌃` from the terminal gives the keyboard to the Preview, never to the hidden text behind it.
+        if c.editorArea.activeEditor === again, again.showsReading {
+            c.toggleEditorFocus(nil)
+            let inTerminal = await wait(2) { !c.isEditorFocused }
+            c.toggleEditorFocus(nil)
+            check(inTerminal && window.firstResponder === againReading.textView && c.editorArea.activeTextView === againReading.textView,
+                  "markdown preview: ⌃` from the terminal gives the keyboard to the Preview, not the hidden text",
+                  "\(String(describing: window.firstResponder))")
+            // Asked anyway, it refuses (the window keeps the keyboard itself).
+            window.makeFirstResponder(again.textView)
+            check(!again.textView.acceptsFirstResponder && window.firstResponder !== again.textView && !again.document.isDirty,
+                  "markdown preview: the hidden text takes no keyboard while the Preview shows")
+            window.makeFirstResponder(againReading.textView)
+        } else {
+            check(false, "markdown preview: README.md is in front in Preview after the link")
+        }
+
+        // Grown past the size limit on disk while the Preview shows: back to Edit, the button off; shrunk, on again.
+        let bigLine = String(repeating: "word ", count: 20) + "\n"
+        let grown = original + String(repeating: bigLine, count: MarkdownSyntax.previewMaxLength / bigLine.utf8.count + 10)
+        try? grown.write(to: readme, atomically: true, encoding: .utf8)
+        again.document.checkDisk()
+        let gaveWay = await wait(5) { !again.showsReading && again.readingStrip?.chatButton.isEnabled == false }
+        let grownItem = NSMenuItem(title: "", action: #selector(TerminalWindowController.toggleMarkdownReading(_:)), keyEquivalent: "")
+        check(gaveWay && !c.validateMenuItem(grownItem) && grownItem.title == "Markdown Preview (file too large)"
+              && app.markdownReadingChoices.showsPreview(again.document.path),
+              "markdown preview: a file grown past the limit goes back to Edit, Preview off, the choice kept")
+        try? original.write(to: readme, atomically: true, encoding: .utf8)
+        again.document.checkDisk()
+        check(await wait(5) { again.readingStrip?.chatButton.isEnabled == true && again.document.storage.length < 100_000 },
+              "markdown preview: shrunk under it, the Preview button is on again")
+
+        // Renamed away from Markdown while the Preview shows: back to Edit, no control; renamed back, the control returns.
+        again.setReading(true)
+        let renamed = folder.appendingPathComponent("README.txt")
+        try? fm.moveItem(at: readme, to: renamed)
+        c.editorArea.itemMoved(from: canonicalPath(readme.path), to: canonicalPath(renamed.path))
+        check(!again.showsReading && again.readingStrip == nil && !again.scrollView.isHidden,
+              "markdown preview: renamed to README.txt, the editor goes back to Edit and loses the control")
+        try? fm.moveItem(at: renamed, to: readme)
+        c.editorArea.itemMoved(from: canonicalPath(renamed.path), to: canonicalPath(readme.path))
+        check(again.readingStrip != nil && again.readingStrip?.superview === again,
+              "markdown preview: renamed back to README.md, the control returns")
 
         // Too large: Preview says so and the file stays on Edit.
         let big = folder.appendingPathComponent("big.md")

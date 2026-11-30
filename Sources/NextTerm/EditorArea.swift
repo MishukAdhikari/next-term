@@ -68,8 +68,12 @@ final class EditorArea: NSView, TabBarViewDelegate {
         return (pane as? DiffPane)?.absolutePath
     }
 
-    /// Where its text is, for a selection to search for.
-    var activeTextView: NSTextView? { activeEditor?.textView ?? activeNotebook?.textView }
+    /// Where its text is, for a selection to search for and to take the keyboard: a Markdown file's Preview while it
+    /// shows, never the hidden text behind it.
+    var activeTextView: NSTextView? {
+        if let editor = activeEditor { return editor.showsReading ? (editor.reading?.textView ?? editor.textView) : editor.textView }
+        return activeNotebook?.textView
+    }
     var documents: [EditorDocument] { editors.map(\.document) }
     var dirtyDocuments: [EditorDocument] { documents.filter(\.isDirty) }
     /// Database tabs holding a value not saved yet (DatabasePane.hasDraft): closing them with others, with the window
@@ -846,6 +850,8 @@ final class EditorArea: NSView, TabBarViewDelegate {
                 document.moved(to: URL(fileURLWithPath: new + document.path.dropFirst(old.count)))
             }
         }
+        // A new name can make a file Markdown or stop it being one: its Edit | Preview control follows.
+        for editor in editors { editor.readingFollowsName() }
         for notebook in notebooks {
             if notebook.path == old {
                 notebook.moved(to: URL(fileURLWithPath: new))
