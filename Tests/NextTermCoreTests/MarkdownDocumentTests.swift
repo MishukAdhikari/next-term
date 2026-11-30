@@ -191,4 +191,78 @@ import Testing
         // Ten times the text, about ten times the time (well under the hundred a quadratic parse would take).
         #expect(largeTime < smallTime * 30 + .milliseconds(200), "\(smallTime) vs \(largeTime)")
     }
+
+    @Test func deepNestingIsCappedAndNeverOverflowsTheStack() {
+        // On a thread with a GCD-sized stack (512 KB), as the Preview's off-main parse runs: thousands of `>` or list
+        // levels read in a bounded number of frames.
+        let quotes = String(repeating: ">", count: 20_000) + " x\n"
+        let list = (0..<1_000).map { String(repeating: "  ", count: $0) + "- item" }.joined(separator: "\n") + "\n"
+        nonisolated(unsafe) var depths: [Int] = []
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            func depth(_ blocks: [Doc.Block]) -> Int {
+                blocks.map { block -> Int in
+                    switch block.kind {
+                    case .quote(_, let inner): return 1 + depth(inner)
+                    case .list(let items): return 1 + (items.map { depth($0.blocks) }.max() ?? 0)
+                    default: return 0
+                    }
+                }.max() ?? 0
+            }
+            depths = [depth(Doc.parse(quotes).blocks), depth(Doc.parse(list).blocks)]
+            done.signal()
+        }
+        thread.stackSize = 512 * 1024
+        thread.start()
+        done.wait()
+        #expect(depths == [32, 32])
+    }
+
+    @Test func preIsMatchedExactlyAndAnUnclosedOneIsCode() {
+        let parsed = Doc.parse("<p align=\"center\">See the <code>x</code> and <preview> docs</p>\n\n# Install\n\n- step one\n\n```sh\nmake\n```\n")
+        let kinds = parsed.blocks.map(\.kind)
+        #expect(kinds.count == 4)
+        #expect(kinds.dropFirst().first == .heading(level: 1, text: "Install", align: .leading, anchor: "install"))
+        #expect(kinds.last == .code(language: "sh", text: "make"))
+        let open = Doc.parse("<div>\n<pre>\ncode\n\n# Heading after\n\nSome text\n")
+        #expect(open.blocks.map(\.kind) == [.code(language: nil, text: "code\n\n# Heading after\n\nSome text")])
+        #expect(open.blocks.first?.codeLine == 2)
+    }
+
+    @Test func codeBlocksKnowTheirFirstLineOfCode() {
+        let parsed = Doc.parse("Para\n\n    code line\n\n```\nfenced\n```\n\n<pre>\npre code\n</pre>\n\n<pre>same line</pre>\n")
+        let code = parsed.blocks.filter { if case .code = $0.kind { return true } else { return false } }
+        #expect(code.map(\.line) == [2, 4, 8, 12])
+        #expect(code.map(\.codeLine) == [2, 5, 9, 12])
+    }
+
+    @Test func htmlBlocksKeepTheirOwnLines() {
+        let parsed = Doc.parse("<div align=\"center\">\n  <img src=\"logo.png\" alt=\"Logo\">\n  <h1>Project Title</h1>\n  <p>A tagline</p>\n</div>\n")
+        #expect(parsed.blocks.map(\.line) == [1, 2, 3])
+        #expect(Doc.HTML.tokensWithLines("a\n<b>x</b>\n\ny").map(\.line) == [0, 1, 1, 1, 1])
+    }
+
+    @Test func repeatedAnchorsAreUniqueAsGitHubMakesThem() {
+        let parsed = Doc.parse("# Foo\n\n# Foo\n\n# Foo 1\n")
+        let anchors: [String] = parsed.blocks.compactMap { block in
+            if case let .heading(_, _, _, anchor) = block.kind { return anchor }
+            return nil
+        }
+        #expect(anchors == ["foo", "foo-1", "foo-1-1"])
+        #expect(MarkdownOutline.headings(in: "# Foo\n\n# Foo\n\n# Foo 1\n").map(\.anchor) == ["foo", "foo-1", "foo-1-1"])
+    }
+
+    @Test func aLongInlineTagIsStillATag() {
+        let parsed = Doc.parse("Logo <img src=\"data:image/png;base64," + String(repeating: "A", count: 3000) + "\" alt=\"x\"> end\n")
+        #expect(parsed.images.count == 1)
+        #expect(parsed.blocks.map(\.kind) == [.paragraph(text: "Logo \(image(0)) end", align: .leading)])
+    }
+
+    @Test func aLongParagraphOfAngleBracketsAndOpenBracketsParsesInLinearTime() {
+        let clock = ContinuousClock()
+        let angles = clock.measure { _ = Doc.parse(String(repeating: "if a < b then ", count: 11_000)) }
+        let brackets = clock.measure { _ = Doc.parse(String(repeating: "see [x ", count: 21_000)) }
+        #expect(angles < .seconds(1), "\(angles)")
+        #expect(brackets < .seconds(1), "\(brackets)")
+    }
 }

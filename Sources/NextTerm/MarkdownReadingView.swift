@@ -239,6 +239,13 @@ final class MarkdownReadingView: NSView, NSTextViewDelegate {
         if let layout = textView.layoutManager, let old = textView.textStorage, old.length > 0 {
             layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: old.length))
             layout.replaceTextStorage(NSTextStorage(attributedString: result.text))
+            // A new storage leaves the selection where it was, maybe past its end now (a shorter file): kept inside it.
+            let length = result.text.length
+            textView.setSelectedRanges(textView.selectedRanges.map { value -> NSValue in
+                let range = value.rangeValue
+                let location = min(range.location, length)
+                return NSValue(range: NSRange(location: location, length: min(range.length, length - location)))
+            }, affinity: .downstream, stillSelecting: false)
         } else {
             textView.textStorage?.setAttributedString(result.text)
         }

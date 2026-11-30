@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import ImageIO
 import NextTermCore
 import Shiki
@@ -157,7 +158,10 @@ private final class DocumentWriter {
 
     func blocks(_ blocks: [MarkdownDocument.Block], context: Context, after: CGFloat, first: Bool = false) {
         for (index, block) in blocks.enumerated() {
-            self.block(block, context: context, after: after, first: first && index == 0)
+            // Footnotes in a row sit close, as a list's items do; the last keeps the block's room below it.
+            var gap = after
+            if case .footnote = block.kind, index + 1 < blocks.count, case .footnote = blocks[index + 1].kind { gap = reading.listAfter }
+            self.block(block, context: context, after: gap, first: first && index == 0)
         }
     }
 
@@ -204,6 +208,14 @@ private final class DocumentWriter {
     }
 
     func block(_ block: MarkdownDocument.Block, context: Context, after: CGFloat, first: Bool) {
+        let start = out.length
+        defer {
+            // A code block's, table's or quote's anchors (an `<a name>` before it) on its first paragraph.
+            switch block.kind {
+            case .code, .table, .quote: addAnchors(block.anchors, at: start)
+            default: break
+            }
+        }
         switch block.kind {
         case let .heading(level, text, align, anchor):
             heading(level: level, text: text, align: align, anchors: [anchor] + block.anchors, line: block.line, context: context, first: first)
@@ -214,7 +226,7 @@ private final class DocumentWriter {
             list(items, context: context, line: block.line, anchors: block.anchors)
             setLastSpacing(after)
         case let .code(language, text):
-            codeBlock(language: language, text: text, line: block.line, context: context, after: after, first: first)
+            codeBlock(language: language, text: text, line: block.codeLine ?? block.line + 1, context: context, after: after, first: first)
         case let .quote(callout, inner):
             quote(callout, inner, line: block.line, context: context)
             setLastSpacing(after)
@@ -231,6 +243,14 @@ private final class DocumentWriter {
         case let .footnote(id, text):
             footnote(id: id, text: text, line: block.line, anchors: block.anchors, context: context, after: after)
         }
+    }
+
+    /// `anchors` added to those of the paragraph at `start`, if one was drawn there.
+    func addAnchors(_ anchors: [String], at start: Int) {
+        guard !anchors.isEmpty, start < out.length else { return }
+        let range = out.mutableString.paragraphRange(for: NSRange(location: start, length: 0))
+        let had = out.attribute(.markdownAnchor, at: start, effectiveRange: nil) as? [String] ?? []
+        out.addAttribute(.markdownAnchor, value: anchors + had, range: range)
     }
 
     func heading(level: Int, text: String, align: MarkdownDocument.Align, anchors: [String], line: Int, context: Context, first: Bool) {
@@ -297,6 +317,7 @@ private final class DocumentWriter {
 
     // MARK: code
 
+    /// `line`: the file's line of the code's first line.
     func codeBlock(language: String?, text: String, line: Int, context: Context, after: CGFloat, first: Bool) {
         let font = NSFont.monospacedSystemFont(ofSize: reading.code, weight: .regular)
         let spacing = MarkdownBlocksRenderer.Reading.lineSpacing(font, ratio: 1.45)
@@ -319,7 +340,7 @@ private final class DocumentWriter {
             style.paragraphSpacing = index == lines.count - 1 ? pad + after : 0
             starts.append(out.length)
             append(NSAttributedString(string: codeLine, attributes: [.font: font, .foregroundColor: Theme.system(.text)]), style: style,
-                   line: line + 1 + index)
+                   line: line + index)
         }
         out.addAttribute(.markdownDecoration, value: decoration, range: NSRange(location: start, length: out.length - start))
         if let language, !language.isEmpty { code.append(MarkdownCodeRun(language: language, lines: lines, starts: starts)) }
@@ -413,6 +434,8 @@ private final class DocumentWriter {
         let table = NSTextTable()
         table.numberOfColumns = columns
         table.layoutAlgorithm = .automaticLayoutAlgorithm
+        // Collapsed borders lay out faster in a long file, but TextKit then drops the cells' margins: the room above the
+        // header and below the last row is in their padding instead (no border there shows it).
         table.collapsesBorders = true
         table.hidesEmptyCells = false
         if !fits { table.setContentWidth(100, type: .percentageValueType) }
@@ -423,16 +446,14 @@ private final class DocumentWriter {
                 let (left, right) = padding(column)
                 block.setWidth(left, type: .absoluteValueType, for: .padding, edge: .minX)
                 block.setWidth(right, type: .absoluteValueType, for: .padding, edge: .maxX)
-                block.setWidth(padY, type: .absoluteValueType, for: .padding, edge: .minY)
-                block.setWidth(padY, type: .absoluteValueType, for: .padding, edge: .maxY)
+                block.setWidth(padY + (rowIndex == 0 ? 4 * reading.scale : 0), type: .absoluteValueType, for: .padding, edge: .minY)
+                block.setWidth(padY + (rowIndex == drawn.count - 1 ? after : 0), type: .absoluteValueType, for: .padding, edge: .maxY)
                 if fits { block.setValue(widths[column], type: .absoluteValueType, for: .width) }
                 if column == 0, context.leading > 0 { block.setWidth(context.leading, type: .absoluteValueType, for: .margin, edge: .minX) }
                 if rowIndex == 0 {
                     block.setWidth(1, type: .absoluteValueType, for: .border, edge: .maxY)
                     block.setBorderColor(rule, for: .maxY)
-                    block.setWidth(4 * reading.scale, type: .absoluteValueType, for: .margin, edge: .minY)
                 }
-                if rowIndex == drawn.count - 1 { block.setWidth(after, type: .absoluteValueType, for: .margin, edge: .maxY) }
                 let style = NSMutableParagraphStyle()
                 style.textBlocks = [block]
                 style.lineSpacing = MarkdownBlocksRenderer.Reading.lineSpacing(font, ratio: 1.35)
@@ -467,9 +488,11 @@ private final class DocumentWriter {
 
     func footnote(id: String, text: String, line: Int, anchors: [String], context: Context, after: CGFloat) {
         let font = NSFont.systemFont(ofSize: reading.small)
-        let style = paragraphStyle(context, after: reading.listAfter, spacing: MarkdownBlocksRenderer.Reading.lineSpacing(font, ratio: 1.4))
+        let style = paragraphStyle(context, after: after, spacing: MarkdownBlocksRenderer.Reading.lineSpacing(font, ratio: 1.4))
         let row = NSMutableAttributedString(string: id + ".\u{2002}", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: reading.small, weight: .medium),
                                                                                  .foregroundColor: Theme.system(.secondaryLabel)])
+        // A wrapped line hangs under the note's words, not its number.
+        style.headIndent = context.leading + ceil(row.size().width)
         row.append(inline(text, font: font, color: Theme.system(.secondaryLabel), context: context))
         append(row, style: style, line: line, anchors: anchors)
     }
@@ -718,7 +741,8 @@ private final class DocumentWriter {
 // MARK: - images
 
 /// The Preview's local pictures, decoded off the main thread and kept by path and the file's date, so a redraw decodes
-/// nothing again. Large pictures are kept at most 2048 pixels on their longer side.
+/// nothing again. Large pictures are kept at most 2048 pixels on their longer side. What is kept is bounded: about
+/// 256 MB of decoded pixels, the least used let go first, and all of it when the Mac runs short of memory (NSCache).
 final class ReadingImages: @unchecked Sendable {
     static let shared = ReadingImages()
     static let maxPixels = 2048
@@ -730,13 +754,41 @@ final class ReadingImages: @unchecked Sendable {
         let size: NSSize
     }
 
-    private struct Entry {
+    private final class Entry {
         let date: Date?
         let loaded: Loaded?
+
+        init(date: Date?, loaded: Loaded?) {
+            self.date = date
+            self.loaded = loaded
+        }
+
+        /// Its decoded pixels' bytes.
+        var cost: Int {
+            guard let loaded else { return 1024 }
+            // The bitmap's pixels when it has them; a drawing (an SVG) as its size, capped as a decoded picture is.
+            var pixels = loaded.image.representations.first.map { $0.pixelsWide * $0.pixelsHigh } ?? 0
+            if pixels <= 0 { pixels = Int(min(loaded.size.width, CGFloat(ReadingImages.maxPixels)) * min(loaded.size.height, CGFloat(ReadingImages.maxPixels))) }
+            return max(1024, pixels * 4)
+        }
     }
 
+    static let byteLimit = 256 << 20
     private let lock = NSLock()
-    private var cache: [String: Entry] = [:]
+    private let cache: NSCache<NSString, Entry> = {
+        let cache = NSCache<NSString, Entry>()
+        cache.totalCostLimit = ReadingImages.byteLimit
+        return cache
+    }()
+
+    private func entry(_ key: String) -> Entry? { cache.object(forKey: key as NSString) }
+
+    private func keep(_ entry: Entry, for key: String) { cache.setObject(entry, forKey: key as NSString, cost: entry.cost) }
+
+    /// A data URI's key: its digest, not its text (which may be megabytes of base64).
+    static func dataKey(_ source: String) -> String {
+        "data:" + SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
     #if DEBUG
     /// For the self-test: how many files were decoded.
     private(set) var decodes = 0
@@ -748,34 +800,24 @@ final class ReadingImages: @unchecked Sendable {
         if source.lowercased().hasPrefix("data:image/") { return data(source) }
         guard let path = Self.path(source, folder: folder, root: root) else { return nil }
         let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
-        lock.lock()
-        if let entry = cache[path], entry.date == date {
-            lock.unlock()
-            return entry.loaded
-        }
-        lock.unlock()
+        if let entry = entry(path), entry.date == date { return entry.loaded }
         let loaded = Self.decode(path: path)
-        lock.lock()
-        cache[path] = Entry(date: date, loaded: loaded)
+        keep(Entry(date: date, loaded: loaded), for: path)
         #if DEBUG
+        lock.lock()
         decodes += 1
-        #endif
         lock.unlock()
+        #endif
         return loaded
     }
 
     /// Whether drawing `source` would decode a file now (a local picture not decoded yet, or changed since).
     func needsDecoding(_ source: String, folder: String, root: String?) -> Bool {
-        if source.lowercased().hasPrefix("data:image/") {
-            lock.lock()
-            defer { lock.unlock() }
-            return cache[source] == nil
-        }
+        if source.lowercased().hasPrefix("data:image/") { return entry(Self.dataKey(source)) == nil }
         guard let path = Self.path(source, folder: folder, root: root) else { return false }
         let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
-        lock.lock()
-        defer { lock.unlock() }
-        return cache[path]?.date != date || cache[path] == nil
+        guard let known = entry(path) else { return true }
+        return known.date != date
     }
 
     /// Where a picture's source is on disk, if it is a file there with a picture's extension.
@@ -825,21 +867,15 @@ final class ReadingImages: @unchecked Sendable {
     }
 
     private func data(_ source: String) -> Loaded? {
-        lock.lock()
-        if let entry = cache[source] {
-            lock.unlock()
-            return entry.loaded
-        }
-        lock.unlock()
+        let key = Self.dataKey(source)
+        if let entry = entry(key) { return entry.loaded }
         var loaded: Loaded?
         if let comma = source.firstIndex(of: ","), source[..<comma].lowercased().hasSuffix(";base64"),
            let bytes = Data(base64Encoded: String(source[source.index(after: comma)...]), options: .ignoreUnknownCharacters),
            let image = CGImageSourceCreateWithData(bytes as CFData, nil) {
             loaded = Self.decode(image)
         }
-        lock.lock()
-        cache[source] = Entry(date: nil, loaded: loaded)
-        lock.unlock()
+        keep(Entry(date: nil, loaded: loaded), for: key)
         return loaded
     }
 }
@@ -1001,8 +1037,9 @@ extension MarkdownReadingTextView {
 // MARK: - code colours
 
 /// Fenced code in the Preview, coloured by the editor's own syntax engine by its language. The engine is the main
-/// thread's, so this works there in slices of a few milliseconds; colours are the layout manager's (no change to the
-/// text), and a block's colours are kept by its language and text, so a redraw colours it at once.
+/// thread's, so this works there in slices of a few milliseconds, a line at a time (a block of thousands of lines is
+/// many slices, never one long stop); colours are the layout manager's (no change to the text), and a block's colours
+/// are kept by its language and text, so a redraw colours it at once.
 @MainActor
 final class ReadingCodeColours {
     static var cache: [String: [(NSRange, NSColor)]] = [:]
@@ -1011,6 +1048,14 @@ final class ReadingCodeColours {
     private var runs: [MarkdownCodeRun]
     private weak var layout: NSLayoutManager?
     private var scheduled = false
+    /// The first block's colouring so far, when a slice ended inside it.
+    private struct Progress {
+        var made: [(NSRange, NSColor)] = []
+        var state: ShikiGrammarState?
+        var line = 0
+        var offset = 0
+    }
+    private var progress: Progress?
     var finished: Bool { runs.isEmpty }
 
     init(runs: [MarkdownCodeRun], layout: NSLayoutManager) {
@@ -1022,8 +1067,7 @@ final class ReadingCodeColours {
     func run(budget: TimeInterval) {
         let deadline = Date().addingTimeInterval(budget)
         while let next = runs.first, let layout {
-            colour(next, in: layout)
-            runs.removeFirst()
+            if colour(next, in: layout, until: deadline) { runs.removeFirst() }
             if Date() > deadline { break }
         }
         guard !runs.isEmpty, !scheduled else { return }
@@ -1035,35 +1079,54 @@ final class ReadingCodeColours {
         }
     }
 
-    func cancel() { runs = [] }
+    func cancel() {
+        runs = []
+        progress = nil
+    }
 
-    private func colour(_ run: MarkdownCodeRun, in layout: NSLayoutManager) {
-        guard let storage = layout.textStorage else { return }
+    /// Colours `run` until `deadline`, a line at a time: true when the block is done, false when the deadline came
+    /// first (the next slice goes on from that line).
+    private func colour(_ run: MarkdownCodeRun, in layout: NSLayoutManager, until deadline: Date) -> Bool {
+        guard let storage = layout.textStorage else { progress = nil; return true }
         let key = run.language + "\u{0}" + run.lines.joined(separator: "\n")
-        let colours: [(NSRange, NSColor)]
         if let known = Self.cache[key] {
-            colours = known
-        } else {
-            guard let engine = SyntaxEngine.shared, let language = engine.language(run.language.lowercased()) else { return }
-            var made: [(NSRange, NSColor)] = []
-            var state: ShikiGrammarState?
-            var offset = 0
-            for line in run.lines {
-                guard let result = engine.tokenize(line: line, language: language, after: state) else { break }
-                for token in result.tokens {
-                    let length = (token.content as NSString).length
-                    guard length > 0, let color = engine.color(token.color) else { continue }
-                    made.append((NSRange(location: offset + token.offset, length: length), color))
-                }
-                state = result.state
-                offset += (line as NSString).length + 1
-            }
-            if Self.cache.count > Self.cacheLimit { Self.cache.removeAll() }
-            Self.cache[key] = made
-            colours = made
+            progress = nil
+            apply(known, of: run, in: layout, storage: storage)
+            return true
         }
+        guard let engine = SyntaxEngine.shared, let language = engine.language(run.language.lowercased()) else {
+            progress = nil
+            return true
+        }
+        var work = progress ?? Progress()
+        while work.line < run.lines.count {
+            let line = run.lines[work.line]
+            guard let result = engine.tokenize(line: line, language: language, after: work.state) else { work.line = run.lines.count; break }
+            for token in result.tokens {
+                let length = (token.content as NSString).length
+                guard length > 0, let color = engine.color(token.color) else { continue }
+                work.made.append((NSRange(location: work.offset + token.offset, length: length), color))
+                // On at once: the line is coloured as soon as it is read.
+                let target = NSRange(location: run.starts[work.line] + token.offset, length: length)
+                if NSMaxRange(target) <= storage.length { layout.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: target) }
+            }
+            work.state = result.state
+            work.offset += (line as NSString).length + 1
+            work.line += 1
+            if work.line < run.lines.count, Date() > deadline {
+                progress = work
+                return false
+            }
+        }
+        progress = nil
+        if Self.cache.count > Self.cacheLimit { Self.cache.removeAll() }
+        Self.cache[key] = work.made
+        return true
+    }
+
+    private func apply(_ colours: [(NSRange, NSColor)], of run: MarkdownCodeRun, in layout: NSLayoutManager, storage: NSTextStorage) {
         // Each line's offset in the text, from the block's first line.
-        guard let first = run.starts.first else { return }
+        guard !run.starts.isEmpty else { return }
         var lineOffset = 0
         var lineIndex = 0
         for (range, color) in colours {
@@ -1076,6 +1139,5 @@ final class ReadingCodeColours {
             guard NSMaxRange(target) <= storage.length else { continue }
             layout.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: target)
         }
-        _ = first
     }
 }

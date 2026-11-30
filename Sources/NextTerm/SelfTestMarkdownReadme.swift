@@ -79,6 +79,9 @@ extension SelfTest {
         |------|------:|------:|
         | alpha | 1,234 | 12.5% |
         | beta | 56 | 3% |
+        > A quoted line after the table.
+
+        <a name="code-anchor"></a>
 
         ```swift
         let answer = 42
@@ -90,13 +93,18 @@ extension SelfTest {
             return f"Hello {name}"
         ```
 
+        An indented block:
+
+            indented code line
+            second indented line
+
         ---
 
         ## Usage
 
         Second usage heading.
 
-        [^1]: The footnote's text.
+        [^1]: The footnote's text, long enough to wrap onto a second line in the reading column so its hanging indent shows under the words.
 
         """ + (1...30).map { "Closing paragraph \($0), so the last sections can scroll to the top." }.joined(separator: "\n\n") + "\n"
         try? text.write(to: readme, atomically: true, encoding: .utf8)
@@ -246,6 +254,24 @@ extension SelfTest {
         let codeLine = text.components(separatedBy: "\n").firstIndex(of: "print(answer)") ?? -1
         check(reading.sourceLine(at: at("print(answer)")) == codeLine, "readme preview: a code line finds its own line in the file",
               "\(reading.sourceLine(at: max(0, at("print(answer)")))) for \(codeLine)")
+        let indentedLine = text.components(separatedBy: "\n").firstIndex(of: "    second indented line") ?? -1
+        check(reading.sourceLine(at: at("second indented line")) == indentedLine, "readme preview: an indented code line finds its own line, not the next",
+              "\(reading.sourceLine(at: max(0, at("second indented line")))) for \(indentedLine)")
+        check(reading.location(ofAnchor: "code-anchor").map { NSLocationInRange(at("let answer"), shown.paragraphRange(for: NSRange(location: $0, length: 0))) } == true,
+              "readme preview: an <a name> before a code block is an anchor on its first line")
+        // Room below a table: what follows is further from the last row than one row is from the next.
+        layout.ensureLayout(for: container)
+        func lineTop(_ words: String) -> CGFloat {
+            let place = at(words)
+            return place < 0 ? -1 : layout.lineFragmentUsedRect(forGlyphAt: layout.glyphIndexForCharacter(at: place), effectiveRange: nil).minY
+        }
+        let rowStep = lineTop("beta") - lineTop("alpha"), belowTable = lineTop("A quoted line after") - lineTop("beta")
+        check(rowStep > 0 && belowTable > rowStep + 4, "readme preview: a table keeps its room below it",
+              "row step \(rowStep), to the next block \(belowTable)")
+        let footnote = style("so its hanging indent shows")
+        check(footnote.map { $0.headIndent > $0.firstLineHeadIndent + 8 && abs($0.paragraphSpacing - (10.5 * scale).rounded()) < 1 } == true,
+              "readme preview: a footnote's wrapped line hangs under its words, and a paragraph's room is below it",
+              "\(String(describing: footnote))")
         let setextLine = text.components(separatedBy: "\n").firstIndex(of: "Setext Section") ?? -1
         check(reading.sourceLine(at: at("Setext Section")) == setextLine, "readme preview: a setext heading finds its line")
 
@@ -290,6 +316,61 @@ extension SelfTest {
         c.editorArea.close(editor)
 
         await largeReadmeChecks(c, folder: folder)
+        await readmeEdgeChecks(c, folder: folder)
+    }
+
+    /// Files that once stopped or crashed the Preview: thousands of nested quotes, one fenced block of many lines, and a
+    /// file made shorter under a selection.
+    private static func readmeEdgeChecks(_ c: TerminalWindowController, folder: URL) async {
+        // Parsed and drawn on a thread with a GCD-sized stack (512 KB), as the off-main draw is: no overflow.
+        let deep = String(repeating: ">", count: 5_000) + " deep\n\n" + (0..<600).map { String(repeating: "  ", count: $0) + "- item" }.joined(separator: "\n") + "\n"
+        var reading = MarkdownBlocksRenderer.Reading()
+        reading.columnWidth = 500
+        let finished = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var deepLength = 0
+        let thread = Thread {
+            deepLength = MarkdownBlocksRenderer.document(deep, reading: reading).text.length
+            finished.signal()
+        }
+        thread.stackSize = 512 * 1024
+        thread.start()
+        let deepDone = await wait(20) { finished.wait(timeout: .now()) == .success }
+        check(deepDone && deepLength > 0, "readme preview: thousands of nested quotes and list levels draw on a 512 KB stack", "\(deepLength) characters")
+
+        // One fenced block of 20,000 lines: coloured a line at a time, the main thread never stopped for long.
+        let lines = (0..<20_000).map { "  {\"key\($0)\": [\($0), true, null, \"value \($0)\"]}," }
+        let big = folder.appendingPathComponent("BIGCODE.md")
+        try? ("# Big code\n\n```json\n[\n" + lines.joined(separator: "\n") + "\n]\n```\n").write(to: big, atomically: true, encoding: .utf8)
+        AppDelegate.shared?.markdownReadingChoices.set(true, for: canonicalPath(big.path))
+        var longest: TimeInterval = 0
+        var last = Date()
+        let timer = Timer(timeInterval: 0.01, repeats: true) { _ in
+            let now = Date()
+            longest = max(longest, now.timeIntervalSince(last))
+            last = now
+        }
+        c.openFile(big)
+        guard let editor = c.editorArea.activeEditor, editor.document.name == "BIGCODE.md", let view = editor.reading else {
+            return check(false, "readme preview: a file with one 20,000-line code block opens in Preview")
+        }
+        _ = await wait(30) { !view.drawingOffMain && (view.textView.textStorage?.mutableString.contains("value 19999") ?? false) }
+        last = Date()
+        RunLoop.main.add(timer, forMode: .common)
+        let coloured = await wait(60) { view.codeColoured }
+        timer.invalidate()
+        check(coloured && longest < 0.35, "readme preview: a 20,000-line code block is coloured in slices (longest main-thread stop \(Int(longest * 1000)) ms)",
+              "coloured \(coloured)")
+
+        // A selection past the end of a file made shorter stays inside the new text.
+        let length = view.textView.textStorage?.length ?? 0
+        view.textView.setSelectedRange(NSRange(location: max(0, length - 400), length: 300))
+        try? "# Short now\n\nA few words.\n".write(to: big, atomically: true, encoding: .utf8)
+        let shortened = await wait(10) { view.textView.textStorage?.mutableString.contains("A few words.") ?? false }
+        let selected = view.textView.selectedRange()
+        let newLength = view.textView.textStorage?.length ?? 0
+        check(shortened && NSMaxRange(selected) <= newLength && view.textView.accessibilitySelectedText() != nil,
+              "readme preview: a selection past the end of a file made shorter is kept inside it", "\(selected) in \(newLength)")
+        c.editorArea.close(editor)
     }
 
     /// A 2 MB README: drawn off the main thread, which never stops for long.

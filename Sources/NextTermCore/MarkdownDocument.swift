@@ -83,11 +83,15 @@ public enum MarkdownDocument {
         public var line: Int
         /// Other anchors that land here: an HTML `id` or `<a name>`.
         public var anchors: [String] = []
+        /// A code block's first line of code in the file (0-based): after a fence, the block's own line for indented
+        /// code, after `<pre>` when its code starts on the next line. Nil for other blocks.
+        public var codeLine: Int?
 
-        public init(_ kind: Kind, line: Int, anchors: [String] = []) {
+        public init(_ kind: Kind, line: Int, anchors: [String] = [], codeLine: Int? = nil) {
             self.kind = kind
             self.line = line
             self.anchors = anchors
+            self.codeLine = codeLine
         }
     }
 
@@ -177,6 +181,10 @@ extension MarkdownDocument {
         var pendingAnchors: [String] = []
         /// Anchors found inline (`<a name="x"></a>`, an `id`), for the block being read.
         var inlineAnchors: [String] = []
+        /// How many quotes and list items the blocks being read are inside. Past `maxDepth` a `>` or a list marker is
+        /// text, so a crafted line of thousands of `>` reads in a few frames of stack, not one frame each.
+        var depth = 0
+        static let maxDepth = 32
 
         func takeAnchors() -> [String] {
             defer { inlineAnchors = [] }
@@ -412,14 +420,7 @@ extension MarkdownDocument {
         }
 
         func anchor(for text: String) -> String {
-            var slug = MarkdownDocument.slug(MarkdownDocument.shownText(text))
-            if let seen = usedAnchors[slug] {
-                usedAnchors[slug] = seen + 1
-                slug += "-\(seen + 1)"
-            } else {
-                usedAnchors[slug] = 0
-            }
-            return slug
+            MarkdownOutline.unique(MarkdownDocument.slug(MarkdownDocument.shownText(text)), used: &usedAnchors)
         }
 
         func blocks(_ lines: ArraySlice<Line>) -> [Block] {
@@ -487,7 +488,7 @@ extension MarkdownDocument {
                         scan += 1
                     }
                     code = Array(code.prefix(end - index + 1))
-                    out.append(Block(.code(language: nil, text: code.joined(separator: "\n")), line: line.number))
+                    out.append(Block(.code(language: nil, text: code.joined(separator: "\n")), line: line.number, codeLine: line.number))
                     index = end + 1
                     continue
                 }
@@ -506,7 +507,8 @@ extension MarkdownDocument {
                         code.append(String(candidate.dropFirst(strip)).replacingOccurrences(of: "\t", with: "    "))
                         scan += 1
                     }
-                    out.append(Block(.code(language: language?.isEmpty == false ? language : nil, text: code.joined(separator: "\n")), line: line.number))
+                    out.append(Block(.code(language: language?.isEmpty == false ? language : nil, text: code.joined(separator: "\n")),
+                                     line: line.number, codeLine: line.number + 1))
                     index = scan + 1
                     continue
                 }
@@ -524,12 +526,12 @@ extension MarkdownDocument {
                     index += 1
                     continue
                 }
-                if lead < 4, trimmed.hasPrefix(">") {
+                if lead < 4, trimmed.hasPrefix(">"), depth < Self.maxDepth {
                     flush()
                     index = quote(lines, from: index, into: &out)
                     continue
                 }
-                if lead < 4, let start = listStart(text), !(start.empty && !paragraph.isEmpty),
+                if lead < 4, depth < Self.maxDepth, let start = listStart(text), !(start.empty && !paragraph.isEmpty),
                    paragraph.isEmpty || !start.ordered || start.number == 1 {
                     flush()
                     index = list(lines, from: index, start: start, into: &out)
@@ -626,7 +628,10 @@ extension MarkdownDocument {
                     if rest.isEmpty { inner.removeFirst() } else { inner[0].text = rest }
                 }
             }
-            out.append(Block(.quote(callout: callout, blocks: blocks(inner[...])), line: lines[start].number))
+            depth += 1
+            let read = blocks(inner[...])
+            depth -= 1
+            out.append(Block(.quote(callout: callout, blocks: read), line: lines[start].number))
             return index
         }
 
@@ -682,7 +687,10 @@ extension MarkdownDocument {
                         break
                     }
                 }
-                items.append(Item(marker: marker, blocks: blocks(body[...]), line: line.number))
+                depth += 1
+                let read = blocks(body[...])
+                depth -= 1
+                items.append(Item(marker: marker, blocks: read, line: line.number))
                 number += 1
                 index = end
                 guard index < lines.endIndex, let next = listStart(lines[index].text), next.ordered == start.ordered,
@@ -718,24 +726,27 @@ extension MarkdownDocument {
         func html(_ lines: ArraySlice<Line>, from start: Int, into out: inout [Block]) -> Int {
             var index = start
             var chunk: [String] = []
+            var numbers: [Int] = []
             let isComment = lines[start].text.trimmingCharacters(in: .whitespaces).hasPrefix("<!--")
             var inPre = false
             while index < lines.endIndex {
                 let text = lines[index].text
                 if !isComment, !inPre, text.trimmingCharacters(in: .whitespaces).isEmpty { break }
                 chunk.append(text)
+                numbers.append(lines[index].number)
                 index += 1
+                // Open while the line's last `<pre>` is after its last `</pre>` (`<preview>` is not one).
                 let lower = text.lowercased()
-                if lower.contains("<pre") { inPre = true }
-                if lower.contains("</pre") { inPre = false }
+                let opened = HTML.lastTag("pre", in: lower, closing: false)
+                let closed = HTML.lastTag("pre", in: lower, closing: true)
+                if let opened, closed.map({ opened > $0 }) ?? true { inPre = true } else if closed != nil { inPre = false }
                 if isComment, text.contains("-->") {
                     // The rest of the block after the comment is read too, as a block of its own.
                     break
                 }
             }
-            let line = lines[start].number
-            let tokens = HTML.tokens(chunk.joined(separator: "\n"))
-            var builder = HTMLBlocks(parser: self, line: line)
+            let tokens = HTML.tokensWithLines(chunk.joined(separator: "\n"))
+            var builder = HTMLBlocks(parser: self, lines: numbers)
             builder.read(tokens)
             out.append(contentsOf: builder.finish())
             return index
@@ -769,12 +780,19 @@ extension MarkdownDocument {
         }
 
         public static func tokens(_ html: String) -> [Token] {
-            var out: [Token] = []
+            tokensWithLines(html).map(\.token)
+        }
+
+        /// The tokens, each with the line (0-based, in `html`) it starts on.
+        public static func tokensWithLines(_ html: String) -> [(token: Token, line: Int)] {
+            var out: [(token: Token, line: Int)] = []
             var text = ""
+            var textLine = 0
+            var line = 0
             let characters = Array(html.unicodeScalars)
             var index = 0
             func flush() {
-                if !text.isEmpty { out.append(.text(text)) }
+                if !text.isEmpty { out.append((.text(text), textLine)) }
                 text = ""
             }
             while index < characters.count {
@@ -782,16 +800,33 @@ extension MarkdownDocument {
                 if character == "<" {
                     if let (token, next) = tag(characters, at: index) {
                         flush()
-                        if let token { out.append(token) }
+                        if let token { out.append((token, line)) }
+                        for scan in index..<next where characters[scan] == "\n" { line += 1 }
                         index = next
                         continue
                     }
                 }
+                if text.isEmpty { textLine = line }
                 text.unicodeScalars.append(character)
+                if character == "\n" { line += 1 }
                 index += 1
             }
             flush()
             return out
+        }
+
+        /// Where the last `<name` (or `</name`) tag starts in `lower`, a tag of that name exactly: followed by `>`, a
+        /// space, `/` or the line's end, so `<preview>` is no `<pre>`.
+        static func lastTag(_ name: String, in lower: String, closing: Bool) -> String.Index? {
+            let opening = (closing ? "</" : "<") + name
+            var found: String.Index?
+            var rest = lower.startIndex..<lower.endIndex
+            while let match = lower.range(of: opening, range: rest) {
+                let after = match.upperBound
+                if after == lower.endIndex || " \t>/".contains(lower[after]) { found = match.lowerBound }
+                rest = after..<lower.endIndex
+            }
+            return found
         }
 
         /// The tag at `start` (a `<`): the token (nil for a comment) and where it ends; nil when no tag starts there.
@@ -913,7 +948,12 @@ extension MarkdownDocument {
     /// An HTML block's tokens as blocks.
     fileprivate struct HTMLBlocks {
         let parser: Parser
-        let line: Int
+        /// The file's line of each line of the chunk.
+        let lines: [Int]
+        /// The file's line of the token being read, and of the block being gathered (where its first words or tag are).
+        var line: Int
+        var blockLine: Int?
+        var preLine = 0
         var out: [Block] = []
         var text = ""
         var heading: Int?
@@ -926,9 +966,16 @@ extension MarkdownDocument {
         /// Inside `<code>`: text as it is, not escaped.
         var inCode = 0
 
-        init(parser: Parser, line: Int) {
+        init(parser: Parser, lines: [Int]) {
             self.parser = parser
-            self.line = line
+            self.lines = lines
+            self.line = lines.first ?? 0
+        }
+
+        /// The line the block being gathered starts on, and none gathered any more.
+        mutating func takeLine() -> Int {
+            defer { blockLine = nil }
+            return blockLine ?? line
         }
 
         /// Text from HTML is shown as written: Markdown's characters escaped.
@@ -947,7 +994,11 @@ extension MarkdownDocument {
             if inSummary {
                 return
             }
-            guard !words.isEmpty else { return }
+            guard !words.isEmpty else {
+                blockLine = nil
+                return
+            }
+            let line = takeLine()
             let align = parser.currentAlign
             if let level = heading {
                 let anchor = parser.anchor(for: words)
@@ -961,16 +1012,12 @@ extension MarkdownDocument {
             anchors = []
         }
 
-        mutating func read(_ tokens: [HTML.Token]) {
-            for token in tokens {
+        mutating func read(_ tokens: [(token: HTML.Token, line: Int)]) {
+            for (token, offset) in tokens {
+                line = lines.isEmpty ? line : lines[min(max(0, offset), lines.count - 1)]
                 if var code = pre {
                     switch token {
-                    case .close("pre"):
-                        var body = code
-                        if body.hasPrefix("\n") { body.removeFirst() }
-                        while body.hasSuffix("\n") { body.removeLast() }
-                        out.append(Block(.code(language: nil, text: body), line: line))
-                        pre = nil
+                    case .close("pre"): finishPre()
                     case .text(let words): code += HTML.decodeEntities(words); pre = code
                     default: break
                     }
@@ -979,6 +1026,7 @@ extension MarkdownDocument {
                 switch token {
                 case .text(let words):
                     let collapsed = HTML.decodeEntities(words).replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                    if blockLine == nil, !collapsed.trimmingCharacters(in: .whitespaces).isEmpty { blockLine = line }
                     text += inCode > 0 ? collapsed : Self.escaped(collapsed)
                 case let .open(name, attributes, selfClosing):
                     open(name, attributes, selfClosing: selfClosing)
@@ -988,8 +1036,28 @@ extension MarkdownDocument {
             }
         }
 
+        /// A `<pre>`'s text as a code block: at its `</pre>`, or at the chunk's end when it is never closed.
+        mutating func finishPre() {
+            guard var body = pre else { return }
+            var first = preLine
+            if body.hasPrefix("\n") {
+                body.removeFirst()
+                first = lines.firstIndex(of: preLine).map { lines[min($0 + 1, lines.count - 1)] } ?? preLine + 1
+            }
+            while body.hasSuffix("\n") { body.removeLast() }
+            out.append(Block(.code(language: nil, text: body), line: preLine, anchors: anchors, codeLine: first))
+            anchors = []
+            pre = nil
+        }
+
         mutating func open(_ name: String, _ attributes: [String: String], selfClosing: Bool) {
             if let id = attributes["id"] ?? (name == "a" ? attributes["name"] : nil), !id.isEmpty { anchors.append(id.lowercased()) }
+            defer {
+                // Inline content (an image, a link, bold) starts the block where it is, if nothing has yet.
+                if blockLine == nil, ["img", "a", "b", "strong", "i", "em", "s", "del", "strike", "code", "tt", "kbd", "sup", "sub"].contains(name) {
+                    blockLine = line
+                }
+            }
             switch name {
             case "p", "div", "center", "section", "article", "header", "footer", "figure", "blockquote", "nav", "table":
                 flush()
@@ -1001,11 +1069,13 @@ extension MarkdownDocument {
                 flush()
                 heading = Int(name.dropFirst()) ?? 1
                 headingAlign = attributes["align"].flatMap(Self.align)
+                blockLine = line
             case "details":
                 flush()
             case "summary":
                 flush()
                 inSummary = true
+                blockLine = line
             case "hr":
                 flush()
                 out.append(Block(.rule, line: line))
@@ -1016,11 +1086,13 @@ extension MarkdownDocument {
             case "li":
                 flush()
                 listItem = true
+                blockLine = line
             case "td", "th":
                 if !text.trimmingCharacters(in: .whitespaces).isEmpty { text += "  " }
             case "pre":
                 flush()
                 pre = ""
+                preLine = line
             case "img":
                 text += Self.image(attributes, parser: parser)
             case "a":
@@ -1056,7 +1128,7 @@ extension MarkdownDocument {
                 let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 text = ""
                 inSummary = false
-                out.append(Block(.summary(text: words), line: line, anchors: anchors))
+                out.append(Block(.summary(text: words), line: takeLine(), anchors: anchors))
                 anchors = []
             case "li":
                 flush()
@@ -1082,11 +1154,13 @@ extension MarkdownDocument {
         }
 
         mutating func finish() -> [Block] {
+            // A `<pre>` never closed: its text is code still, not lost.
+            finishPre()
             if inSummary {
                 inSummary = false
                 let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 text = ""
-                if !words.isEmpty { out.append(Block(.summary(text: words), line: line)) }
+                if !words.isEmpty { out.append(Block(.summary(text: words), line: takeLine())) }
             }
             while links.popLast() != nil {}
             flush()
@@ -1142,6 +1216,13 @@ extension MarkdownDocument {
         /// How deep in a link's words: no autolinks there.
         var bracketDepth = 0
         var links: [String?] = []
+        /// Read once, when first needed, so each `<` or `[` costs no scan of the rest of the text (a long paragraph of
+        /// them would take seconds otherwise): the next `>` from where the last search began (`characters.count`: none),
+        /// each `[`'s matching `]`, and the text's scalars with where each character starts among them.
+        var nextGreater = -1
+        var matches: [Int: Int]?
+        var scalars: [Unicode.Scalar] = []
+        var scalarStarts: [Int] = []
 
         init(parser: Parser, text: String) {
             self.parser = parser
@@ -1252,21 +1333,28 @@ extension MarkdownDocument {
             index = scan + 1
         }
 
-        /// The index of the `]` closing the `[` at `open`, brackets nested and code skipped.
-        func closingBracket(from open: Int) -> Int? {
-            var depth = 0
-            var scan = open
-            while scan < characters.count {
-                let character = characters[scan]
-                if character == "\\" { scan += 2; continue }
-                if character == "[" { depth += 1 }
-                if character == "]" {
-                    depth -= 1
-                    if depth == 0 { return scan }
+        /// The index of the `]` closing the `[` at `open`, brackets nested and escaped ones skipped.
+        mutating func closingBracket(from open: Int) -> Int? {
+            if matches == nil {
+                var found: [Int: Int] = [:]
+                var stack: [Int] = []
+                var scan = 0
+                while scan < characters.count {
+                    let character = characters[scan]
+                    if character == "\\" { scan += 2; continue }
+                    if character == "[" { stack.append(scan) }
+                    if character == "]", let start = stack.popLast() { found[start] = scan }
+                    scan += 1
                 }
-                scan += 1
+                matches = found
             }
-            return nil
+            return matches?[open]
+        }
+
+        /// The first `>` at or after `start`, found once for a run of searches that move forward.
+        mutating func greater(from start: Int) -> Int? {
+            if nextGreater < start { nextGreater = characters[start...].firstIndex(of: ">") ?? characters.count }
+            return nextGreater < characters.count ? nextGreater : nil
         }
 
         /// `(destination "title")` at `open`: the destination and the index after `)`.
@@ -1377,7 +1465,7 @@ extension MarkdownDocument {
         /// when it is none of these (`Array<Int>`), so the `<` is text.
         mutating func htmlOrAutolink() -> Bool {
             // Autolinks: <https://…>, <mailto:…>, <name@host>.
-            if let end = characters[index...].firstIndex(of: ">"), end > index + 1 {
+            if let end = greater(from: index), end > index + 1 {
                 let inside = String(characters[(index + 1)..<end])
                 let lower = inside.lowercased()
                 if !inside.contains(" "), lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("mailto:")
@@ -1387,10 +1475,19 @@ extension MarkdownDocument {
                     return true
                 }
             }
-            let scalars = Array(String(characters[index...].prefix(2000)).unicodeScalars)
-            guard let (token, length) = HTML.tag(scalars, at: 0) else { return false }
-            // The tag's length in characters, from its scalars.
-            let consumed = String(String.UnicodeScalarView(scalars[0..<length])).count
+            if scalarStarts.isEmpty {
+                scalarStarts.reserveCapacity(characters.count + 1)
+                for character in characters {
+                    scalarStarts.append(scalars.count)
+                    scalars.append(contentsOf: character.unicodeScalars)
+                }
+                scalarStarts.append(scalars.count)
+            }
+            guard let (token, end) = HTML.tag(scalars, at: scalarStarts[index]) else { return false }
+            // The tag's length in characters: up to the character its last scalar ends.
+            var after = index + 1
+            while after < characters.count, scalarStarts[after] < end { after += 1 }
+            let consumed = after - index
             guard let token else {
                 index += consumed
                 return true
