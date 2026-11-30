@@ -953,6 +953,36 @@ import Testing
         #expect(FileOps.availableName(".env", in: dir) == ".env 2")
     }
 
+    @Test func duplicateNaming() throws {
+        let dir = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for name in ["a.txt", "a copy.txt", "Makefile", ".env", "app.test.ts"] { try Data().write(to: dir.appendingPathComponent(name)) }
+        #expect(FileOps.duplicateName("a.txt", in: dir) == "a copy 2.txt")
+        #expect(FileOps.duplicateName("Makefile", in: dir) == "Makefile copy")
+        #expect(FileOps.duplicateName(".env", in: dir) == ".env copy")
+        #expect(FileOps.duplicateName("app.test.ts", in: dir) == "app.test copy.ts")
+        // Pasted beside its original, a copy is named as Duplicate names it; elsewhere it keeps its name.
+        let pasted = try FileOps.transfer([dir.appendingPathComponent("Makefile")], into: dir, copy: true)
+        #expect(pasted.first?.to.lastPathComponent == "Makefile copy")
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("Makefile").path))
+    }
+
+    @Test func projectNames() throws {
+        let defaults = try #require(UserDefaults(suiteName: "nt-project-names-\(getpid())"))
+        defer { defaults.removePersistentDomain(forName: "nt-project-names-\(getpid())") }
+        let path = "/tmp/nt-project-names/xcloud-app"
+        #expect(ProjectNames.name(of: path, defaults: defaults) == nil)
+        #expect(ProjectNames.set("  xCloud\nweb  ", for: path, defaults: defaults) == "xCloud web")
+        #expect(ProjectNames.name(of: path + "/", defaults: defaults) == "xCloud web")
+        // The folder's own name, or nothing, takes the name away.
+        #expect(ProjectNames.set("xcloud-app", for: path, defaults: defaults) == nil)
+        #expect(ProjectNames.name(of: path, defaults: defaults) == nil)
+        ProjectNames.set("A", for: path, defaults: defaults)
+        #expect(ProjectNames.set("   ", for: path, defaults: defaults) == nil)
+        #expect(defaults.object(forKey: "projectNames") == nil)
+        #expect(ProjectNames.set(String(repeating: "x", count: 200), for: path, defaults: defaults)?.count == ProjectNames.maxLength)
+    }
+
     @Test func moveRules() throws {
         let dir = try tempFolder()
         defer { try? FileManager.default.removeItem(at: dir) }

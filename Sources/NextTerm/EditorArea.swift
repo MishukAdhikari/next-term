@@ -171,6 +171,17 @@ final class EditorArea: NSView, TabBarViewDelegate {
         } catch {
             return .failed
         }
+        let editor = makeEditor(document)
+        add(editor, preview: preview)
+        select(activeIndex, focus: focus)
+        container.layoutSubtreeIfNeeded()
+        editor.textView.go(toLine: line ?? 1, column: line == nil ? 1 : column)
+        editor.refreshBaseline()
+        return .opened
+    }
+
+    /// An editor for `document`, told what to do as it changes.
+    private func makeEditor(_ document: EditorDocument) -> CodeEditorView {
         let editor = CodeEditorView(document: document)
         document.onChange = { [weak self, weak editor] document in
             guard let self else { return }
@@ -186,12 +197,93 @@ final class EditorArea: NSView, TabBarViewDelegate {
             guard let self, let document else { return }
             self.onShowChanges?(document.url)
         }
-        add(editor, preview: preview)
-        select(activeIndex, focus: focus)
+        return editor
+    }
+
+    // MARK: new files, named when saved
+
+    /// An untitled document's editor, and the one showing the file its first save made.
+    private let savedAs = NSMapTable<CodeEditorView, CodeEditorView>.weakToWeakObjects()
+
+    /// The folder a New File's Save panel starts in: the project's, or the terminal's in front (the window says).
+    var saveFolder: (() -> String?)?
+
+    /// File › New File: an "Untitled" tab, plain text, nothing on disk. Its first save asks for a name and a folder;
+    /// with nothing typed in it, it closes without asking.
+    func newUntitled() {
+        let taken = Set(documents.compactMap(\.untitledNumber))
+        let number = (1...).first { !taken.contains($0) } ?? 1
+        let editor = makeEditor(EditorDocument(untitled: number))
+        insert(editor)
+        select(activeIndex, focus: true)
         container.layoutSubtreeIfNeeded()
-        editor.textView.go(toLine: line ?? 1, column: line == nil ? 1 : column)
-        editor.refreshBaseline()
-        return .opened
+    }
+
+    /// The Save panel for an untitled document: any name, with an extension or none, in any folder.
+    private func savePanel(for document: EditorDocument) -> NSSavePanel {
+        let panel = NSSavePanel()
+        panel.title = "Save “\(document.name)”"
+        panel.nameFieldLabel = "Save As:"
+        panel.nameFieldStringValue = "untitled"
+        panel.message = "Give it a name, with an extension (notes.md, app.py) or without one (Makefile)."
+        panel.canCreateDirectories = true
+        panel.showsHiddenFiles = true
+        panel.isExtensionHidden = false
+        panel.allowsOtherFileTypes = true
+        if let folder = saveFolder?() { panel.directoryURL = URL(fileURLWithPath: folder, isDirectory: true) }
+        return panel
+    }
+
+    /// ⌘S on an untitled document: the Save panel over the window, then the file named.
+    private func saveUntitled(_ document: EditorDocument) {
+        guard let window else { _ = saveUntitledNow(document); return }
+        let panel = savePanel(for: document)
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            self?.write(document, to: url)
+        }
+    }
+
+    /// A close or a quit saving an untitled document: the Save panel, waited for. False if it was cancelled or failed.
+    private func saveUntitledNow(_ document: EditorDocument) -> Bool {
+        let panel = savePanel(for: document)
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
+        return write(document, to: url)
+    }
+
+    /// Writes an untitled document's text to `url` and shows that file in its tab, coloured as its name says, the caret
+    /// where it was. On failure says why.
+    @discardableResult
+    func write(_ document: EditorDocument, to url: URL) -> Bool {
+        do {
+            cleanUpBeforeSave(document)
+            try TextFile.write(TextFile.encode(document.text, as: document.format), to: url)
+            let saved = try EditorDocument(url: url)
+            guard let index = panes.firstIndex(where: { ($0 as? CodeEditorView)?.document === document }),
+                  let old = panes[index] as? CodeEditorView else { return true }
+            let selection = old.textView.selectedRange()
+            let hadFocus = (window?.firstResponder as? NSView)?.isDescendant(of: old) == true
+            let editor = makeEditor(saved)
+            savedAs.setObject(editor, forKey: old)
+            fill(editor)
+            panes[index] = editor
+            if old === previewPane { previewPane = nil }
+            discard(old)
+            select(index, focus: hadFocus || index == activeIndex)
+            container.layoutSubtreeIfNeeded()
+            let length = (saved.text as NSString).length
+            editor.textView.setSelectedRange(NSRange(location: min(selection.location, length), length: 0))
+            editor.textView.scrollRangeToVisible(editor.textView.selectedRange())
+            editor.refreshBaseline()
+            delegate?.editorAreaSelectionChanged(self)
+            return true
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "“\(url.lastPathComponent)” could not be saved."
+            alert.informativeText = error.localizedDescription
+            if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
+            return false
+        }
     }
 
     /// A notebook's cells, read-only. Its size limit is the notebook reader's (50 MB), not the editor's:
@@ -554,6 +646,10 @@ final class EditorArea: NSView, TabBarViewDelegate {
     }
 
     private func remove(_ pane: NSView) {
+        // An untitled tab saved while asked about closing is the saved file's tab now: that one closes.
+        if !panes.contains(where: { $0 === pane }), let editor = pane as? CodeEditorView, let saved = savedAs.object(forKey: editor) {
+            return remove(saved)
+        }
         guard let index = panes.firstIndex(where: { $0 === pane }) else { return }
         (pane as? DiffPane)?.decide(false) // closing an undecided proposal rejects it
         let hadFocus = (window?.firstResponder as? NSView)?.isDescendant(of: pane) == true
@@ -672,6 +768,7 @@ final class EditorArea: NSView, TabBarViewDelegate {
     /// Saves; on failure says why and returns false.
     @discardableResult
     func save(_ document: EditorDocument) -> Bool {
+        if document.isUntitled { return saveUntitledNow(document) }
         do {
             cleanUpBeforeSave(document)
             try document.save()
@@ -695,6 +792,7 @@ final class EditorArea: NSView, TabBarViewDelegate {
     func saveActive() {
         if let database = activeDatabase, database.hasDraft { return database.save() }
         guard let document = activeEditor?.document else { return NSSound.beep() }
+        if document.isUntitled { return saveUntitled(document) }
         save(document)
     }
 
@@ -773,7 +871,7 @@ final class EditorArea: NSView, TabBarViewDelegate {
 
     func refresh() {
         // Same name twice: add the folder, as editors do (a notebook open as JSON too is the same file).
-        let paths = Set(documents.map(\.path) + notebooks.map(\.path) + dataFiles.map(\.path))
+        let paths = Set(documents.filter { !$0.isUntitled }.map(\.path) + notebooks.map(\.path) + dataFiles.map(\.path))
         let names = Dictionary(grouping: paths, by: { ($0 as NSString).lastPathComponent })
         func title(_ url: URL) -> String {
             let name = url.lastPathComponent
@@ -813,6 +911,11 @@ final class EditorArea: NSView, TabBarViewDelegate {
                                   accessibilityStatus: "data file, read-only", icon: FileIcons.icon(for: data.url, size: 16), modified: false)
             }
             let document = (pane as! CodeEditorView).document
+            if document.isUntitled {
+                return TabBarItem(title: document.name, state: .idle, tooltip: "Not saved yet: Save names it and picks its folder",
+                                  accessibilityStatus: document.isDirty ? "new file, not saved" : "new file, empty",
+                                  icon: FileIcons.icon(for: URL(fileURLWithPath: "untitled.txt"), size: 16), modified: document.isDirty)
+            }
             let status = document.isDirty ? "unsaved changes" : "saved"
             // A notebook open as JSON gets JSON's icon, to tell it from the notebook's own tab.
             let icon = FileIcons.icon(for: Notebook.isNotebook(document.path) ? document.url.deletingPathExtension().appendingPathExtension("json") : document.url, size: 16)

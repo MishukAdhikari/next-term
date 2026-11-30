@@ -249,6 +249,7 @@ extension WelcomeSwitcherList {
     /// The title a project has in its window, a linked worktree's "xCloud ▸ 7027-sso", else the folder's name, from the
     /// repository read from git's files (WorktreeWindow.repository). Off the main thread, as the branches are read.
     nonisolated static func title(ofProject path: String, repository: WorktreeWindow.Repository?) -> String {
+        if let named = ProjectNames.name(of: path) { return named }
         let folder: String = (path as NSString).lastPathComponent
         guard let repository else { return folder }
         return WorktreeWindow.title(repository: repository.name, folder: folder)

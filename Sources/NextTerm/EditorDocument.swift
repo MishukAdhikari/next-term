@@ -36,7 +36,15 @@ final class EditorDocument: NSObject, NSTextStorageDelegate {
     /// When this file was last brought to the front (agents get the most recent first).
     var lastFocused = Date()
 
-    var name: String { url.lastPathComponent }
+    /// A New File not saved yet: "Untitled", "Untitled 2", …, with no file on disk until its first save names it
+    /// (EditorArea.saveUntitled). Nil for every other document.
+    let untitledNumber: Int?
+    var isUntitled: Bool { untitledNumber != nil }
+
+    var name: String {
+        guard let untitledNumber else { return url.lastPathComponent }
+        return untitledNumber == 1 ? "Untitled" : "Untitled \(untitledNumber)"
+    }
     var path: String { url.path }
     /// The name it was opened by. `url` is the file a link points to, so for a `.env` that links to a
     /// file elsewhere this is the link's name, `.env`, and `name` is the other file's.
@@ -44,8 +52,28 @@ final class EditorDocument: NSObject, NSTextStorageDelegate {
     /// A file that tends to hold secrets (IDELink.isSensitive), by its own name or the name it was
     /// opened by: its text and selection never go to agents.
     var holdsSecrets: Bool { IDELink.isSensitive(path) || IDELink.isSensitive(openedName) }
+    /// Whether the editor links may name it to an agent: a file on disk, not one that tends to hold secrets. An untitled
+    /// document is no file an agent could open.
+    var sharesPath: Bool { !isUntitled && !holdsSecrets }
+
+    /// A New File: empty, plain text, no file behind it. Its URL is only a name no file has (an untitled document reads
+    /// and writes nothing there); saving it asks where it goes.
+    init(untitled number: Int) {
+        untitledNumber = number
+        let placeholder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("Next Term Untitled \(UUID().uuidString)")
+        openedName = number == 1 ? "Untitled" : "Untitled \(number)"
+        url = placeholder
+        format = TextFormat()
+        language = nil
+        indentUnit = "    "
+        super.init()
+        storage.delegate = self
+        NotificationCenter.default.addObserver(self, selector: #selector(undoOrRedo), name: .NSUndoManagerDidUndoChange, object: undoManager)
+        NotificationCenter.default.addObserver(self, selector: #selector(undoOrRedo), name: .NSUndoManagerDidRedoChange, object: undoManager)
+    }
 
     init(url: URL) throws {
+        untitledNumber = nil
         openedName = url.lastPathComponent
         self.url = URL(fileURLWithPath: canonicalPath(url.path))
         let data = try Self.read(self.url)
@@ -132,7 +160,14 @@ final class EditorDocument: NSObject, NSTextStorageDelegate {
         onLinesEdited?(oldFirst...oldLast, newLast)
         let edited = oldFirst...max(oldFirst, newLast)
         indentPending = indentPending.map { min($0.lowerBound, edited.lowerBound)...max($0.upperBound, edited.upperBound) } ?? edited
-        if !isDirty, !isLoading {
+        if isUntitled {
+            // Nothing typed is nothing to save: an untitled tab emptied again closes without asking.
+            let dirty = !textStorage.string.isEmpty
+            if dirty != isDirty {
+                isDirty = dirty
+                onChange?(self)
+            }
+        } else if !isDirty, !isLoading {
             isDirty = true
             onChange?(self)
         }
@@ -153,8 +188,8 @@ final class EditorDocument: NSObject, NSTextStorageDelegate {
     private var isLoading = false
 
     @objc private func undoOrRedo() {
-        // Undoing back to what is saved is clean again.
-        let dirty = text.hashValue != savedHash
+        // Undoing back to what is saved is clean again; an untitled document, to nothing.
+        let dirty = isUntitled ? !text.isEmpty : text.hashValue != savedHash
         if dirty != isDirty {
             isDirty = dirty
             onChange?(self)
@@ -164,6 +199,8 @@ final class EditorDocument: NSObject, NSTextStorageDelegate {
     // MARK: disk
 
     func save() throws {
+        // Its first save is a Save panel's (EditorArea.saveUntitled), which names it.
+        guard !isUntitled else { throw CocoaError(.fileWriteUnknown) }
         // A save on disk the once-a-second check hasn't seen yet (an agent's, just now) is not overwritten: the banner
         // asks, as for one it saw. A file only touched saves as usual, and one gone from disk is made again.
         if conflict == nil, let now = FileStamp(path: url.path), now != stamp {
@@ -201,7 +238,7 @@ final class EditorDocument: NSObject, NSTextStorageDelegate {
     /// Checks the file on disk. A clean document follows it (an agent's edit shows up at once); one with
     /// unsaved edits is marked as conflicting instead, for the user to decide.
     func checkDisk() {
-        guard conflict == nil else { return }
+        guard conflict == nil, !isUntitled else { return }
         let now = FileStamp(path: url.path)
         guard now != stamp else { return }
         guard now != nil else {

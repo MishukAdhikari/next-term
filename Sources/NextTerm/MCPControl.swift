@@ -598,7 +598,7 @@ enum MCPControl {
             return ["line": line + 1, "column": offset - document.lines.range(ofLine: line).location + 1]
         }
         var info: [String: Any] = [
-            "file": document.path,
+            "file": document.isUntitled ? document.name : document.path,
             "language": document.language ?? "text",
             "unsaved": document.isDirty,
             "start": position(range.location),
@@ -623,7 +623,11 @@ enum MCPControl {
             let active = controller.editorArea.activeEditor?.document
             let preview = (controller.editorArea.previewPane as? CodeEditorView)?.document
             var window: [String: Any] = ["files": controller.editorArea.documents.map { document -> [String: Any] in
-                var file: [String: Any] = ["path": document.path, "unsaved": document.isDirty, "front": document === active]
+                // A New File not saved yet has no path: its name, "Untitled".
+                var file: [String: Any] = document.isUntitled ? ["name": document.name, "untitled": true]
+                    : ["path": document.path]
+                file["unsaved"] = document.isDirty
+                file["front"] = document === active
                 if document === preview { file["preview"] = true } // the next file clicked in the sidebar replaces it
                 return file
             }]

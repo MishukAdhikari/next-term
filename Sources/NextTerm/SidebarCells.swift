@@ -693,7 +693,8 @@ final class FileCellView: NSTableCellView {
         if isRoot {
             let home = canonicalPath(NSHomeDirectory())
             let shown = node.path == home || node.path.hasPrefix(home + "/") ? "~" + node.path.dropFirst(home.count) : node.path
-            let text = NSMutableAttributedString(string: CellText.line(node.name), attributes: [
+            // The name the user gave the project (Rename Project…), its folder's path beside it.
+            let text = NSMutableAttributedString(string: CellText.line(ProjectNames.name(of: node.path) ?? node.name), attributes: [
                 .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: Theme.text,
             ])
             text.append(Typography.gap(7, font: .systemFont(ofSize: 12)))

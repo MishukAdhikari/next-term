@@ -24,6 +24,10 @@ final class NoProjectView: NSView {
     let connectRow = WayInRow(.connect)
     /// The home folder's files, in this window.
     let browseRow = SidebarActionRow(symbol: "house", title: "Browse Home Folder")
+    /// File › New File: an Untitled tab in this window, named when it is saved.
+    let newFileRow = SidebarActionRow(symbol: "doc.badge.plus", title: "New File")
+    /// New File was clicked.
+    var onNewFile: (() -> Void)?
     /// A recent project was chosen.
     var onOpen: ((String) -> Void)?
     /// Browse Home Folder was clicked.
@@ -52,7 +56,10 @@ final class NoProjectView: NSView {
         browseRow.target = self
         browseRow.action = #selector(browseHome)
         browseRow.toolTip = "Show your home folder’s files here. Desktop, Documents and the other folders macOS protects are read only when you open one."
-        let ways = NSStackView(views: [openRow, connectRow, browseRow])
+        newFileRow.target = self
+        newFileRow.action = #selector(newFile)
+        newFileRow.toolTip = "A new file in the editor. Type first; saving asks for its name, with or without an extension, and its folder."
+        let ways = NSStackView(views: [openRow, connectRow, newFileRow, browseRow])
         ways.orientation = .vertical
         ways.alignment = .leading
         ways.spacing = 0
@@ -82,7 +89,7 @@ final class NoProjectView: NSView {
         stack.setCustomSpacing(12, after: recentRows)
         stack.addArrangedSubview(ways)
         for row in [text, recentRows, ways] { row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
-        for row in [openRow, connectRow, browseRow] as [NSView] { row.widthAnchor.constraint(equalTo: ways.widthAnchor).isActive = true }
+        for row in [openRow, connectRow, newFileRow, browseRow] as [NSView] { row.widthAnchor.constraint(equalTo: ways.widthAnchor).isActive = true }
         let document = FlippedView()
         // The sentence wraps at the clip's width, less its insets: the document's, which a scroll bar shown always
         // (System Settings › Show scroll bars) narrows, while this view's width stays the sidebar's.
@@ -152,6 +159,7 @@ final class NoProjectView: NSView {
     @objc private func chosen(_ sender: RecentProjectRow) { onOpen?(sender.path) }
 
     @objc private func browseHome() { onBrowseHome?() }
+    @objc private func newFile() { onNewFile?() }
 
     /// For the self-test: the rows of the recent projects.
     var recentProjectRows: [RecentProjectRow] { recentRows.arrangedSubviews.compactMap { $0 as? RecentProjectRow } }
@@ -181,7 +189,7 @@ final class RecentProjectRow: FillButton {
     init(path: String, home: String) {
         self.path = path
         let parent: String = RecentProjects.abbreviate((path as NSString).deletingLastPathComponent, home: home)
-        super.init(title: (path as NSString).lastPathComponent)
+        super.init(title: ProjectNames.name(of: path) ?? (path as NSString).lastPathComponent)
         icon.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
         icon.symbolConfiguration = .init(pointSize: 12, weight: .regular)
         icon.contentTintColor = Theme.textDim
