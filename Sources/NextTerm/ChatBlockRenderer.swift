@@ -306,7 +306,7 @@ struct ChatBlockRenderer {
     static let placeholder: NSImage = {
         let side = ChatThumbnails.height
         return NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
-            NSColor.quaternaryLabelColor.setFill()
+            Theme.system(.quaternaryLabel).setFill()
             NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4).fill()
             return true
         }
