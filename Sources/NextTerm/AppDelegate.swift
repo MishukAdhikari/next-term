@@ -2221,15 +2221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // Where it runs: "web-1 — <tab>" on a server, the tab and its project here.
         let host = tab.remote.map { Typography.shortened($0.host.name, to: 40) }
         let whereShown = host.map { title.hasPrefix($0 + ":") ? [title] : [$0, title] } ?? [title, place == title ? nil : place].compactMap { $0 }
-        let content = UNMutableNotificationContent()
-        if let question {
-            // herdr reads the question off the agent's pane; no chat names its action.
-            content.title = TabNotice.decisionTitle(name)
-            content.body = TabNotice.decisionBody(action: nil, question: question)
-        } else {
-            content.title = "\(name) is waiting for you"
-            content.body = HerdrAgents.label(agent) + (agent.title.map { " · " + $0 } ?? "")
-        }
+        let content = herdrNoticeContent(agent, name: name, question: question)
         content.subtitle = whereShown.joined(separator: " — ")
         let key = content.title + "\u{0}" + content.body
         if let last = lastHerdrNotified[id], Date().timeIntervalSince(last.at) < 10, last.key == key { return }
@@ -2303,15 +2295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let id = HerdrTarget(tabID: tab.id.uuidString, machine: machine.id, pane: agent.paneID).id
         guard settings.shouldNotify(notice, appActive: active, tabVisible: false, drivenByAgent: HerdrMCP.isDriven(id)) else { return }
         let name = Typography.shortened(agent.name, to: 60)
-        let content = UNMutableNotificationContent()
-        if let question {
-            // herdr reads the question off the agent's pane; no chat names its action.
-            content.title = TabNotice.decisionTitle(name)
-            content.body = TabNotice.decisionBody(action: nil, question: question)
-        } else {
-            content.title = "\(name) is waiting for you"
-            content.body = HerdrAgents.label(agent) + (agent.title.map { " · " + $0 } ?? "")
-        }
+        let content = herdrNoticeContent(agent, name: name, question: question)
         content.subtitle = AgentQueue.onMachine(Typography.shortened(machine.label, to: 40))
         let key = content.title + "\u{0}" + content.body
         if let last = lastHerdrNotified[id], Date().timeIntervalSince(last.at) < 10, last.key == key { return }
@@ -2332,6 +2316,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         deliver(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
+    /// A herdr agent's notice: its question (herdr reads it off the agent's pane, so no chat names its action), or that
+    /// it is waiting.
+    private func herdrNoticeContent(_ agent: HerdrAgent, name: String, question: String?) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        if let question {
+            content.title = TabNotice.decisionTitle(name)
+            content.body = TabNotice.decisionBody(action: nil, question: question)
+        } else {
+            content.title = "\(name) is waiting for you"
+            content.body = HerdrAgents.label(agent) + (agent.title.map { " · " + $0 } ?? "")
+        }
+        return content
+    }
+
     /// A notice for an agent of a connected host with no herdr tab (HerdrOverview), as `post(herdrAgent:)` posts one: the
     /// host in the subtitle, its own id, withdrawn as the agent moves on. A click opens a herdr tab there, on that pane.
     func post(overviewAgent agent: HerdrAgent, question: String?, duration: TimeInterval?, overview: HerdrOverview,
@@ -2343,15 +2341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                                stillRunning: true, question: question, duration: duration ?? TabStatus.notifyAfter)
         guard settings.shouldNotify(notice, appActive: active, tabVisible: false) else { return }
         let name = Typography.shortened(agent.name, to: 60)
-        let content = UNMutableNotificationContent()
-        if let question {
-            // herdr reads the question off the agent's pane; no chat names its action.
-            content.title = TabNotice.decisionTitle(name)
-            content.body = TabNotice.decisionBody(action: nil, question: question)
-        } else {
-            content.title = "\(name) is waiting for you"
-            content.body = HerdrAgents.label(agent) + (agent.title.map { " · " + $0 } ?? "")
-        }
+        let content = herdrNoticeContent(agent, name: name, question: question)
         content.subtitle = Typography.shortened(overview.host.name, to: 40) + " — no herdr tab"
         let id = overview.noticeID(agent.paneID)
         let key = content.title + "\u{0}" + content.body

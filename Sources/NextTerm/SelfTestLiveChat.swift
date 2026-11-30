@@ -3,6 +3,10 @@ import Quartz
 import NextTermCore
 import SwiftTerm
 
+private func jsonLine(_ object: [String: Any]) -> String {
+    String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self) + "\n"
+}
+
 /// The live chat view of an agent tab (plan 041), with a stand-in Command Code in a home of the test's own: a script named
 /// command-code that writes a session file, turns bracketed paste on and writes what it reads to a file. Checks:
 /// - the terminal and chat buttons show for that tab and not for a plain shell;
@@ -35,22 +39,19 @@ extension SelfTest {
             try? fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
         }
         let session = home + "/.commandcode/projects/p/s1.jsonl", got = base + "/got"
-        func line(_ object: [String: Any]) -> String {
-            String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self) + "\n"
-        }
         let lines = [
-            line(["type": "session", "version": 3, "id": "s1", "cwd": project]),
-            line(["type": "message", "message": ["role": "user", "content": [["type": "text", "text": "Tidy the readme"]]]]),
-            line(["type": "message", "message": ["role": "assistant", "content": [
+            jsonLine(["type": "session", "version": 3, "id": "s1", "cwd": project]),
+            jsonLine(["type": "message", "message": ["role": "user", "content": [["type": "text", "text": "Tidy the readme"]]]]),
+            jsonLine(["type": "message", "message": ["role": "assistant", "content": [
                 ["type": "thinking", "thinking": "Read it first."],
                 ["type": "tool_use", "id": "r1", "name": "read_file", "input": ["file_path": "README.md"]]]]]),
-            line(["type": "message", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "r1",
+            jsonLine(["type": "message", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "r1",
                                                                               "content": [["type": "text", "text": "# Title\nold words"]]]]]]),
-            line(["type": "message", "message": ["role": "assistant", "content": [
+            jsonLine(["type": "message", "message": ["role": "assistant", "content": [
                 ["type": "tool_use", "id": "e1", "name": "edit_file",
                  "input": ["file_path": "README.md", "old_string": "old words", "new_string": "new words\nand a second line"]]]]]),
-            line(["type": "message", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "e1", "content": "Edited."]]]]),
-            line(["type": "message", "message": ["role": "assistant", "content": [
+            jsonLine(["type": "message", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "e1", "content": "Edited."]]]]),
+            jsonLine(["type": "message", "message": ["role": "assistant", "content": [
                 ["type": "text", "text": "Done. The readme now says **new words**, and:\n\n```sh\nnpm test\n```"]]]]),
         ]
         // The stand-in agent: the session file as it starts, then a program that takes pastes and keeps them.
@@ -121,7 +122,7 @@ extension SelfTest {
         // Appended by the agent as it works: shown within a second or two.
         if let handle = FileHandle(forWritingAtPath: session) {
             handle.seekToEndOfFile()
-            handle.write(Data(line(["type": "message", "message": ["role": "assistant", "content": [["type": "text", "text": "One more thing."]]]]).utf8))
+            handle.write(Data(jsonLine(["type": "message", "message": ["role": "assistant", "content": [["type": "text", "text": "One more thing."]]]]).utf8))
             try? handle.close()
         }
         check(await wait(3) { chat.shownBlocks.contains { "\($0.content)".contains("One more thing.") } },
@@ -152,7 +153,7 @@ extension SelfTest {
         let unbroken = String(repeating: "abcdefghij/", count: 37).prefix(400)
         if let handle = FileHandle(forWritingAtPath: session) {
             handle.seekToEndOfFile()
-            handle.write(Data(line(["type": "message", "message": ["role": "assistant", "content": [
+            handle.write(Data(jsonLine(["type": "message", "message": ["role": "assistant", "content": [
                 ["type": "text", "text": "A long one: \(unbroken)\n\n\(Self.proseSample)\n\n```\n\(unbroken)\n```"]]]]).utf8))
             try? handle.close()
         }
@@ -414,16 +415,13 @@ extension SelfTest {
     /// A tool output past the view's caps (plan 050 AE1), its failure on its last line: unfolded it is capped, and
     /// Show all draws that last line. Folded again after, so the timing that follows lays out what it did before.
     @MainActor static func liveChatShowAllCheck(_ chat: LiveChatView, session: String) async {
-        func line(_ object: [String: Any]) -> String {
-            String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self) + "\n"
-        }
         let last = "FAIL: 1 of 3001 tests failed"
         let rows: [String] = (1...3_000).map { "ok \($0) - case \($0) passes" } + [last]
         if let handle = FileHandle(forWritingAtPath: session) {
             handle.seekToEndOfFile()
-            handle.write(Data((line(["type": "message", "message": ["role": "assistant", "content": [
+            handle.write(Data((jsonLine(["type": "message", "message": ["role": "assistant", "content": [
                 ["type": "tool_use", "id": "long1", "name": "run_command", "input": ["command": "swift test"]]]]])
-                + line(["type": "message", "message": ["role": "user", "content": [
+                + jsonLine(["type": "message", "message": ["role": "user", "content": [
                     ["type": "tool_result", "tool_use_id": "long1", "content": rows.joined(separator: "\n")]]]])).utf8))
             try? handle.close()
         }
@@ -451,15 +449,12 @@ extension SelfTest {
     /// stays where it was on screen.
     @MainActor static func liveChatEarlierCheck(_ chat: LiveChatView, folder: String, project: String) async {
         guard case .live(let feed) = chat.source else { return }
-        func line(_ object: [String: Any]) -> String {
-            String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self) + "\n"
-        }
         let padding = String(repeating: "Words the agent wrote to pad the session out. ", count: 40)
-        var text = line(["type": "session", "version": 3, "id": "s2", "cwd": project])
+        var text = jsonLine(["type": "session", "version": 3, "id": "s2", "cwd": project])
         var index = 0
         while text.utf8.count < 3 * 1_048_576 {
-            text += line(["type": "message", "message": ["role": "user", "content": [["type": "text", "text": "Earlier question \(index)"]]]])
-            text += line(["type": "message", "message": ["role": "assistant", "content": [["type": "text", "text": "Answer \(index). " + padding]]]])
+            text += jsonLine(["type": "message", "message": ["role": "user", "content": [["type": "text", "text": "Earlier question \(index)"]]]])
+            text += jsonLine(["type": "message", "message": ["role": "assistant", "content": [["type": "text", "text": "Answer \(index). " + padding]]]])
             index += 1
         }
         let path = folder + "/s2.jsonl"
@@ -648,9 +643,6 @@ extension SelfTest {
     #if DEBUG
     @MainActor static func liveChatLivePath(_ chat: LiveChatView, session: String, window: NSWindow, tickFlag: String) async {
         let fm = FileManager.default
-        func line(_ object: [String: Any]) -> String {
-            String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self) + "\n"
-        }
         func append(_ text: String) {
             guard let handle = FileHandle(forWritingAtPath: session) else { return }
             handle.seekToEndOfFile()
@@ -658,7 +650,7 @@ extension SelfTest {
             try? handle.close()
         }
         func message(_ role: String, _ text: String) -> String {
-            line(["type": "message", "message": ["role": role, "content": [["type": "text", "text": text]]]])
+            jsonLine(["type": "message", "message": ["role": role, "content": [["type": "text", "text": text]]]])
         }
         // About 300 blocks: prompts and replies with a little Markdown each.
         var bulk = ""
@@ -918,9 +910,6 @@ extension SelfTest {
     /// - 20 switches free each view built, and memory stays about flat.
     #if DEBUG
     @MainActor static func liveChatViewStateCheck(pane: PaneView, tab: TerminalTab, window: NSWindow, session: String) async {
-        func line(_ object: [String: Any]) -> String {
-            String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self) + "\n"
-        }
         func append(_ text: String) {
             guard let handle = FileHandle(forWritingAtPath: session) else { return }
             handle.seekToEndOfFile()
@@ -929,13 +918,13 @@ extension SelfTest {
         }
         func tool(_ id: String, _ command: String, lines: Int, last: String) -> String {
             let rows: [String] = (1...lines).map { "\(command): line \($0)" } + [last]
-            return line(["type": "message", "message": ["role": "assistant", "content": [
+            return jsonLine(["type": "message", "message": ["role": "assistant", "content": [
                 ["type": "tool_use", "id": id, "name": "run_command", "input": ["command": command]]]]])
-                + line(["type": "message", "message": ["role": "user", "content": [
+                + jsonLine(["type": "message", "message": ["role": "user", "content": [
                     ["type": "tool_result", "tool_use_id": id, "content": rows.joined(separator: "\n")]]]])
         }
         func message(_ text: String) -> String {
-            line(["type": "message", "message": ["role": "assistant", "content": [["type": "text", "text": text]]]])
+            jsonLine(["type": "message", "message": ["role": "assistant", "content": [["type": "text", "text": text]]]])
         }
         /// Off the terminal and back: the chat built again, laid out and drawn.
         func switchBack() async -> LiveChatView? {
@@ -1215,15 +1204,12 @@ extension SelfTest {
         gitOutput(git, project, ["commit", "-q", "-m", "start"])
         defer { try? fm.removeItem(atPath: project + "/.git") }
         for name in ["README.md", "notes.txt", "other.txt"] { try? "one\nthree\n".write(toFile: project + "/" + name, atomically: true, encoding: .utf8) }
-        func line(_ object: [String: Any]) -> String {
-            String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self) + "\n"
-        }
         if let handle = FileHandle(forWritingAtPath: session) {
             handle.seekToEndOfFile()
-            handle.write(Data((line(["type": "message", "message": ["role": "user", "content": [["type": "text", "text": "Now the notes"]]]])
-                + line(["type": "message", "message": ["role": "assistant", "content": [
+            handle.write(Data((jsonLine(["type": "message", "message": ["role": "user", "content": [["type": "text", "text": "Now the notes"]]]])
+                + jsonLine(["type": "message", "message": ["role": "assistant", "content": [
                     ["type": "tool_use", "id": "n1", "name": "edit_file", "input": ["file_path": "notes.txt", "old_string": "two", "new_string": "three"]]]]])
-                + line(["type": "message", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "n1", "content": "Edited."]]]])).utf8))
+                + jsonLine(["type": "message", "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": "n1", "content": "Edited."]]]])).utf8))
             try? handle.close()
         }
         let counted = await wait(3) { chat.changes.lastTurn.map(\.shown) == ["notes.txt"] }
