@@ -59,6 +59,8 @@ public enum AgentWrites {
         case .codex:
             guard record["type"] as? String == "response_item", let payload = record["payload"] as? [String: Any] else { return [] }
             return codexItem(payload, cwd: cwd)
+        case .opencode:
+            return [] // its store is not a transcript of lines
         }
     }
 

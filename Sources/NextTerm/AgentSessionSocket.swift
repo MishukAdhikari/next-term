@@ -40,10 +40,15 @@ enum AgentSessionSocket {
         var folder: String? = nil
         /// The session's journal, which its chat view replays (plan 047): only a path in the app's own journal folder.
         var journal: String? = nil
+        /// The agent's prompts take audio (its ACP initialize said so): the composer shows its mic (plan 050 R38).
+        var audio = false
     }
 
     /// Each session tab's last report, by tab id. Main thread.
     nonisolated(unsafe) static var reports: [UUID: Report] = [:]
+
+    /// The session tabs whose Allow always is asked on the Mac now. Main thread.
+    nonisolated(unsafe) static var confirming: Set<UUID> = []
 
     /// The longest last message kept.
     static let messageLimit = 64 * 1024
@@ -85,7 +90,12 @@ enum AgentSessionSocket {
                     if let previous = record(arguments, for: tab) { reply["previous_version"] = previous }
                     done.signal()
                 case "confirm_always":
+                    // The chat's card says so and takes no answer meanwhile (plan 050 R17), until the Mac answers or
+                    // the wait runs out.
+                    confirming.insert(tab.id)
+                    gate.confirmingTab = tab.id
                     confirm(arguments, tab: tab, gate: gate) { approved in
+                        confirming.remove(tab.id)
                         reply = ["approved": approved]
                         done.signal()
                     }
@@ -148,8 +158,12 @@ enum AgentSessionSocket {
             return true
         }
 
+        /// The tab whose Allow always this asks on the Mac.
+        @MainActor var confirmingTab: UUID?
+
         /// The window closes unanswered: its decline finds the gate settled and does nothing more.
         @MainActor func closeWindow() {
+            if let confirmingTab { AgentSessionSocket.confirming.remove(confirmingTab) }
             window?.close()
         }
     }
@@ -167,6 +181,7 @@ enum AgentSessionSocket {
         let agentID = (arguments["agent_id"] as? String).flatMap { ACPAgent.named($0)?.id }
         report.agentID = agentID
         report.version = (arguments["agent_version"] as? String).map { ACPSession.oneLine($0, limit: 64) }.flatMap { $0.isEmpty ? nil : $0 }
+        report.audio = arguments["accepts_audio"] as? Bool ?? false
         report.model = (arguments["model"] as? String).map { ACPSession.oneLine($0, limit: 120) }.flatMap { $0.isEmpty ? nil : $0 }
         report.sessionID = (arguments["session_id"] as? String).flatMap { AgentSessionVersion.isSessionID($0) ? $0 : nil }
         report.folder = (arguments["folder"] as? String).flatMap { $0.hasPrefix("/") ? $0 : nil }

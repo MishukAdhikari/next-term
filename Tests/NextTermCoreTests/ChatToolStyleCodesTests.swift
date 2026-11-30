@@ -24,4 +24,19 @@ import Testing
         #expect(tool.shownOutput(all: false).lines == ["ok", "next"])
         #expect(tool.output.contains("[32m"), "MCP still reads the output as the agent wrote it")
     }
+
+    /// OSC sequences (a link, a title) leave only their text (plan 050 R9).
+    @Test func dropsOSCSequences() {
+        #expect(ChatTool.cleaned("\u{1B}]8;;https://x\u{1B}\\link\u{1B}]8;;\u{1B}\\") == "link")
+        #expect(ChatTool.cleaned("\u{1B}]0;title\u{07}done") == "done")
+    }
+
+    /// A line rewritten after a carriage return shows only as last written; a CRLF ending is only an ending.
+    @Test func keepsTheLastRewriteOfALine() {
+        #expect(ChatTool.cleaned("10%\r50%\r100%") == "100%")
+        #expect(ChatTool.cleaned("one\r\ntwo\r\n") == "one\ntwo\n")
+        let tool = ChatTool(callID: "c", title: "Bash(npm i)", kind: "execute", status: .completed,
+                            output: "fetch 10%\rfetch 100%\n\u{1B}[32mdone\u{1B}[0m", expanded: true)
+        #expect(tool.shownOutput(all: false).lines == ["fetch 100%", "done"])
+    }
 }

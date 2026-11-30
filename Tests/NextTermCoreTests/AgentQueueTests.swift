@@ -76,4 +76,38 @@ import Testing
         #expect(AgentQueue.noHerdrTab("web-2") == "web-2 (no herdr tab)")
         #expect(queue.groups.map(\.title) == [AgentQueue.notConnected])
     }
+
+    /// The item's line names the blocked action as the tab's tooltip does (plan 050 R20); the question only without one.
+    @Test func itemNamesTheBlockedActionAsTheTooltipDoes() {
+        let action = "Bash: swift build -c release"
+        let state = TabNotice.decisionState(action: action, question: "Do you want to proceed?")
+        let item = AgentQueue.Item(target: .tab("T"), key: "tab T", name: "claude", group: AgentQueue.thisMac, state: .attention,
+                                   words: state ?? "", question: "Do you want to proceed?", action: action,
+                                   tooltip: ["claude", state ?? ""].joined(separator: "\n"))
+        #expect(item.action == action && item.decision == "Needs your decision: " + action)
+        #expect(item.tooltip.contains(action) && item.words.contains(action))
+        var unknown = item
+        unknown.action = nil
+        #expect(unknown.decision == "Needs your decision: Do you want to proceed?")
+        // Not waiting: no decision words.
+        #expect(tab("idle", .idle).decision == nil)
+    }
+
+    /// Plan 050 R42: a pull request ready and not seen comes after what failed and before what finished; one whose checks
+    /// failed ranks with the failures.
+    @Test func aReadyPullRequestComesAfterFailedAndBeforeFinished() {
+        var ready = tab("ready", .idle, since: 1)
+        ready.pullRequest = .ready(number: 12)
+        var checks = tab("checks", .idle, since: 4)
+        checks.pullRequest = .checksFailed(number: 7)
+        var pending = tab("pending", .idle, since: 0)
+        pending.pullRequest = .pending(number: 3)
+        let queue = AgentQueue([tab("done", .done, since: 0), ready, tab("failed", .failed, since: 5), checks, pending,
+                                tab("asks", .attention, since: 9)])
+        #expect(queue.needsYou.map(\.name) == ["asks", "checks", "failed", "ready", "done"])
+        #expect(ready.menuTitle(now: nil) == "ready — idle · PR #12 ready")
+        // Running checks are no news: the tab stays under its place.
+        #expect(queue.groups.flatMap(\.items).map(\.name) == ["pending"])
+        #expect(!pending.needsYou && pending.menuTitle(now: nil) == "pending — idle")
+    }
 }

@@ -50,6 +50,14 @@ extension SelfTest {
         check(await wait(5) { panel.preview.text.contains("token bucket") }, "session preview: another session selected shows its own",
               panel.preview.text.debugDescription)
         await screenshot(panel.panelWindow, suffix: "session-preview")
+        // Its fonts follow the chat's sizes, as View › Bigger changes them (plan 050 R34).
+        let standard = panel.fontSizes, savedSize = app.fontSize
+        app.setFontSize(savedSize + 3)
+        let bigger = panel.fontSizes, sizes = LiveChatView.sizes
+        app.setFontSize(savedSize)
+        check(bigger.field == CGFloat(sizes.field) && bigger.title == CGFloat(sizes.body) && bigger.footer == CGFloat(sizes.secondary)
+              && bigger.field > standard.field && panel.fontSizes == standard,
+              "session preview: ⌥⌘O's fonts follow View › Bigger and back", "\(standard) then \(bigger)")
         let other = AgentSession(agent: .gemini, id: "g1", cwd: project, title: "Gemini work", named: false, createdAt: nil, updatedAt: Date(),
                                  gitBranch: nil, model: nil, isRunning: false)
         check(SessionPreview.read(other, home: home.path).hasPrefix("No preview for Gemini CLI sessions"),

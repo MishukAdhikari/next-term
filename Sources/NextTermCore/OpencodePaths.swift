@@ -117,6 +117,12 @@ public enum OpencodePaths {
         folder(environment["XDG_DATA_HOME"], home: home, fallback: ".local/share")
     }
 
+    /// OpenCode's older storage, before its database (v1.2): `storage/session/<project>/<id>.json`, the messages in
+    /// `storage/message/<session>/<id>.json` and their parts in `storage/part/<message>/<id>.json`.
+    public static func storageFolder(home: String, environment: [String: String]) -> String {
+        (dataFolder(home: home, environment: environment) as NSString).appendingPathComponent("storage")
+    }
+
     /// The database OpenCode opens on its main channel, which may not exist yet; nil when `OPENCODE_DB` is `:memory:`.
     public static func database(home: String, environment: [String: String]) -> String? {
         let data = dataFolder(home: home, environment: environment)

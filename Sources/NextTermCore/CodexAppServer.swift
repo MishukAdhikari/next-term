@@ -83,7 +83,7 @@ public struct CodexAppServer: Sendable {
         "thread/settings/updated", "thread/compacted", "thread/closed", "thread/archived", "thread/unarchived",
         "thread/goal/updated", "thread/goal/cleared", "thread/queue/changed", "thread/environment/connected",
         "thread/environment/disconnected", "turn/diff/updated", "turn/moderationMetadata",
-        "item/commandExecution/outputDelta", "item/commandExecution/terminalInteraction",
+        "item/commandExecution/terminalInteraction",
         "item/fileChange/outputDelta", "item/fileChange/patchUpdated", "item/mcpToolCall/progress",
         "item/reasoning/summaryPartAdded", "item/plan/delta", "item/autoApprovalReview/started",
         "item/autoApprovalReview/completed", "hook/started", "hook/completed", "mcpServer/startupStatus/updated",
@@ -158,11 +158,13 @@ public struct CodexAppServer: Sendable {
         return params
     }
 
-    /// `turn/start`: the user's text as one input. A new turn starts, not stopped.
-    public mutating func turnStartRequest(threadID: String, text: String) -> (id: Int, line: Data) {
+    /// `turn/start`: the user's text as one input. A new turn starts, not stopped. Images (plan 050 U23) go first, a
+    /// `localImage` item each with the file's absolute path, which Codex reads itself.
+    public mutating func turnStartRequest(threadID: String, text: String, imagePaths: [String] = []) -> (id: Int, line: Data) {
         interrupting = false
-        let input = ACPWire.Value.object(["type": .string("text"), "text": .string(text)])
-        return request("turn/start", .object(["threadId": .string(threadID), "input": .array([input])]))
+        var input: [ACPWire.Value] = imagePaths.map { .object(["type": .string("localImage"), "path": .string($0)]) }
+        if !text.isEmpty || input.isEmpty { input.append(.object(["type": .string("text"), "text": .string(text)])) }
+        return request("turn/start", .object(["threadId": .string(threadID), "input": .array(input)]))
     }
 
     /// `turn/interrupt`: stops the turn; its `turn/completed` then says interrupted.
@@ -322,6 +324,11 @@ public struct CodexAppServer: Sendable {
             return delta(params, kind: "agent_message_chunk")
         case "item/reasoning/textDelta", "item/reasoning/summaryTextDelta":
             return delta(params, kind: "agent_thought_chunk")
+        case "item/commandExecution/outputDelta":
+            // A running command's output, in order (plan 050 R25): the working row's last lines. Its item's end sends
+            // the whole output, which replaces it.
+            guard let item = params["itemId"]?.string, let text = params["delta"]?.string, !text.isEmpty else { return .ignore }
+            return .updates([ACPSession.outputDelta(callID: item, text: text)])
         case "item/started":
             return item(params["item"], completed: false)
         case "item/completed":
@@ -428,7 +435,32 @@ public struct CodexAppServer: Sendable {
             let title = query.isEmpty ? "Search the web" : "Search: " + query
             return .updates([Self.toolUpdate(id: id, title: title, kind: "fetch", item: item, completed: completed,
                                              content: [])])
+        case "imageView":
+            let path = item["path"]?.string ?? ""
+            return .updates([Self.toolUpdate(id: id, title: path.isEmpty ? "View an image" : "View " + path, kind: "read",
+                                             item: item, completed: completed, content: [])])
+        case "collabAgentToolCall":
+            let tool = item["tool"]?.string ?? ""
+            let prompt = item["prompt"]?.string.map { ACPSession.oneLine($0, limit: ACPSession.wholeLimit) } ?? ""
+            let title = "Agent" + (tool.isEmpty ? "" : " " + tool) + (prompt.isEmpty ? "" : ": " + prompt)
+            return .updates([Self.toolUpdate(id: id, title: title, kind: "think", item: item, completed: completed, content: [])])
+        case "plan":
+            // The plan Codex proposes in plan mode, as its words.
+            guard completed, let text = item["text"]?.string, !text.isEmpty else { return .ignore }
+            return .updates([ACPWire.chunk("agent_message_chunk", text)])
+        case "contextCompaction":
+            guard completed else { return .ignore }
+            return .updates([ACPSession.quietUpdate(.compacted)])
+        case "enteredReviewMode":
+            guard completed else { return .ignore }
+            let review = item["review"]?.string ?? ""
+            return .updates([ACPSession.quietUpdate(ChatQuiet(.info, review.isEmpty ? "Review started" : "Review started: " + review))])
+        case "exitedReviewMode":
+            guard completed else { return .ignore }
+            let review = item["review"]?.string ?? ""
+            return .updates([ACPSession.quietUpdate(ChatQuiet(.info, review.isEmpty ? "Review ended" : "Review ended\n" + review))])
         default:
+            // The user's own message (the chat shows it as sent) and types not known here.
             return .ignore
         }
     }

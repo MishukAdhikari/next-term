@@ -111,4 +111,36 @@ import Testing
         #expect(ReviewComments.inline("abcdef", limit: 3) == "abc…")
         #expect(ReviewComments.inline(" \n ") == "")
     }
+
+    // Plan 050 R39: the composer's next message carries the comments on files under the tab's folder.
+    @Test func twoCommentsThenTheMessage() {
+        var second = comment(9...9, "i")
+        second.note = "And this"
+        let text = ReviewComments.message([comment(3...4, "c\nd"), second], text: "fix these", relativeTo: "/repo")
+        #expect(text.hasPrefix("Review comments on your changes:\n\n1. src/x.swift:3-4\n"))
+        #expect(text.contains("\n\n2. src/x.swift:9\n```swift\ni\n```\nAnd this"))
+        #expect(text.hasSuffix("And this\n\nfix these"))
+        #expect(ReviewComments.message([], text: "fix these", relativeTo: "/repo") == "fix these")
+        #expect(ReviewComments.message([second], text: " \n", relativeTo: "/repo").hasSuffix("\nAnd this"))
+    }
+
+    @Test func onlyCommentsUnderTheTabsFolder() {
+        var elsewhere = comment(1...1, "a")
+        elsewhere.path = "/repository/src/x.swift"
+        var root = comment(1...1, "a")
+        root.path = "/repo"
+        let all = [comment(3...4, "c\nd"), elsewhere, root]
+        #expect(ReviewComments.under("/repo", all).map(\.path) == ["/repo/src/x.swift", "/repo"])
+        #expect(ReviewComments.under("/repo/", all).count == 2)
+        #expect(ReviewComments.under("/repo/src", all).map(\.path) == ["/repo/src/x.swift"])
+        #expect(ReviewComments.under("/elsewhere", all).isEmpty)
+        #expect(ReviewComments.under("/", all).count == 3)
+    }
+
+    @Test func commandsGoWithoutTheComments() {
+        #expect(ReviewComments.carries("fix these"))
+        #expect(ReviewComments.carries(""))
+        #expect(!ReviewComments.carries("/compact keep the tests"))
+        #expect(!ReviewComments.carries("  !ls"))
+    }
 }

@@ -84,7 +84,7 @@ extension SelfTest {
         panel.query = "routes"
         check(panel.hintText.hasPrefix("↩ go to tab"), "⌥⌘O: ↩ goes to the tab of a session open in one", panel.hintText)
         panel.query = "cache"
-        check(panel.hintText == "↩ resume   esc close", "and offers no fork for an agent that cannot", panel.hintText)
+        check(panel.hintText == "↩ resume \u{00B7} esc close", "and offers no fork for an agent that cannot", panel.hintText)
         panel.close()
 
         await sidebarSessionChecks(holder, claudeTab: claudeTab, opened: &opened)

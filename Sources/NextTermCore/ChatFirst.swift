@@ -18,6 +18,7 @@ public enum ChatFirst {
         case .claude: return "claude"
         case .codex: return "codex"
         case .commandCode: return "commandcode"
+        case .opencode: return "opencode"
         }
     }
 

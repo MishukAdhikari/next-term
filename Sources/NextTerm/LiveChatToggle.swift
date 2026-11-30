@@ -16,7 +16,7 @@ final class LiveChatStrip: NSView {
     /// Over the terminal, the corner whose hover shows the control.
     static let hoverRegion = NSSize(width: 120, height: 44)
     private static let fade: TimeInterval = 0.15
-    let terminalButton = LiveChatStrip.button("terminal", help: "Show the agent's own terminal screen")
+    let terminalButton = LiveChatStrip.button("terminal", help: "Show the agent\u{2019}s own terminal screen")
     let chatButton = LiveChatStrip.button("bubble.left.and.text.bubble.right", help: "Show this session as a chat")
     private let material = NSVisualEffectView()
     /// A click: true for the chat, false for the terminal.
@@ -26,7 +26,7 @@ final class LiveChatStrip: NSView {
     /// text view of it.
     func describe(sessionAgent: String?) {
         let tip = sessionAgent.map { "This session runs without \($0)\u{2019}s own screen. Terminal shows Next Term\u{2019}s text view of it." }
-            ?? "Show the agent's own terminal screen"
+            ?? "Show the agent\u{2019}s own terminal screen"
         if terminalButton.toolTip != tip { terminalButton.toolTip = tip }
     }
 

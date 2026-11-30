@@ -464,6 +464,17 @@ final class NextTermView: LocalProcessTerminalView {
         return clean
     }
 
+    /// Types text as `typeText` does, after a line `marker` that keeps its own control characters (an agent session's
+    /// attachment marker, plan 050 U23), all in one paste. Returns the text as typed, the marker line not counted.
+    @discardableResult
+    func typeText(_ text: String, marker: String) -> String {
+        let kept = String(text.unicodeScalars.filter { $0 == "\t" || $0 == "\n" || $0 == "\r" || !ShellQuote.isControl($0) })
+        let lines = kept.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+        let line = String(marker.unicodeScalars.filter { $0 == "\u{1F}" || !ShellQuote.isControl($0) })
+        send(txt: "\u{1b}[200~" + line + "\r" + lines + "\u{1b}[201~")
+        return lines
+    }
+
     /// Types text as a paste that keeps its line breaks (a prompt for an agent): other control
     /// characters are dropped, so the text cannot end the paste early or press keys. Returns the text as typed.
     @discardableResult
@@ -971,7 +982,16 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         runEnded(exit: nil)
         SecretRequests.tabRunChanged(id, tab: nil) // the tab goes: its agent's session grants end
         MCPControl.forget(self)
-        MainActor.assumeIsolated { AgentChatWatch.closed(id) } // plan 047: its session's journal goes with it
+        MainActor.assumeIsolated {
+            AgentChatWatch.closed(id) // plan 047: its session's journal goes with it
+            // Plan 050 R24: the chat's feed and what the user set in it lived as long as the tab.
+            LiveChatWatch.closed(id)
+            ChatViewState.forget(id)
+            ChatQueue.forget(id) // its queued messages go with it
+            AppDelegate.shared?.statusAccuracy.forget(id.uuidString)
+            let key = id.uuidString
+            AttentionMetrics.shared.record { $0.forget(key, at: Date()) }
+        }
         AppDelegate.shared?.withdrawHerdrNotices(of: self)
         if localHerdr != nil { LocalHerdrWatch.shared.follow(self, false) }
         guard !exited else { return [] }
@@ -1159,30 +1179,224 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             view.showNote("Nothing pasted: the image is on this Mac, and this tab is logged in elsewhere (ssh).")
         case .path, .copyToServer:
             guard let data = NextTermView.clipboardImage(NextTermView.pasteboard) else { return }
-            let toServer: Bool = remote != nil
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                ImagePaste.removeOld(in: ImagePaste.parent, now: Date())
+            DispatchQueue.global(qos: .userInitiated).async {
                 let kept: Result<URL, Error> = Result {
                     guard let png = NextTermView.png(data) else { throw CocoaError(.fileReadCorruptFile) }
-                    return try ImagePaste.keep(png, in: ImagePaste.parent, at: Date())
+                    return try Self.keepImage(png, fileExtension: "png")
                 }
-                DispatchQueue.main.async {
-                    let gone: () -> Void = { if case .success(let file) = kept { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) } }
-                    guard let self else { return gone() }
-                    switch kept {
-                    case .failure(let error):
-                        self.view.showNote("Next Term could not keep the pasted image: \(error.localizedDescription)")
-                    case .success(let file):
-                        guard !self.exited, self.view.acceptsInput else { return gone() }
-                        if toServer {
-                            // The copy here goes once it is on the server, sent or not.
-                            RemoteDrop.drop([file], into: self) { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-                        } else {
-                            self.view.typePaths([file.path])
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else {
+                        if case .success(let file) = kept { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+                        return
+                    }
+                    self.sendKept(kept)
+                }
+            }
+        }
+    }
+
+    /// Prepares an image to hand on: kept 0600 in a new private folder of its own for a day (older ones go first). Off
+    /// the main thread.
+    static func keepImage(_ data: Data, fileExtension: String) throws -> URL {
+        ImagePaste.removeOld(in: ImagePaste.parent, now: Date())
+        return try ImagePaste.keep(data, in: ImagePaste.parent, at: Date(), fileExtension: fileExtension)
+    }
+
+    /// Sends a kept image as ⌘V hands it on: its path typed here, or on a server a copy there and its path there.
+    private func sendKept(_ kept: Result<URL, Error>) {
+        let gone: () -> Void = { if case .success(let file) = kept { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) } }
+        switch kept {
+        case .failure(let error):
+            view.showNote("Next Term could not keep the pasted image: \(error.localizedDescription)")
+        case .success(let file):
+            guard !exited, view.acceptsInput else { return gone() }
+            if remote != nil {
+                // The copy here goes once it is on the server, sent or not.
+                RemoteDrop.drop([file], into: self) { gone() }
+            } else {
+                view.typePaths([file.path])
+            }
+        }
+    }
+
+    #if DEBUG
+    /// The self-test's way for the composer's images, in place of the tab's (a server tab without a server).
+    static var composerWayForTest: ImagePaste?
+    #endif
+
+    /// The composer's message with images (plan 050 R37, KTD10), sent the way the program here takes images: an agent
+    /// that reads the clipboard gets one ⌃V per image, the clipboard set to each just before and given back after, then
+    /// the text and Return; anything else on this Mac the images' paths (kept 0600) before the text; a tab on a server
+    /// a copy there first, and nothing at all when the copy fails. `done` gets nil once sent, or the note saying why
+    /// nothing was, on the main thread. A ⌃V send that stops partway hands `partway` what went first (the images whose
+    /// ⌃V was pressed, the text if typed), so the composer's retry sends only the rest.
+    func sendComposer(text: String, images: [ChatImage], names: [String] = [],
+                      partway: ((ImagePaste.ControlVProgress) -> Void)? = nil, done: @escaping (String?) -> Void) {
+        if runsAgentSession { return sendToSession(text: text, images: images, names: names, done: done) }
+        var way: ImagePaste = ImagePaste.sendWay(remote: remote != nil, agent: localAgent, programs: programsInFront)
+        #if DEBUG
+        if let test = Self.composerWayForTest { way = test }
+        #endif
+        let hasText: Bool = !text.isEmpty
+        let asked: String? = askedNow
+        switch way {
+        case .elsewhere:
+            // The rest of a send that stopped partway may hold no images: its text goes as typed.
+            if images.isEmpty { return typeMessage(text, done: done) }
+            done("Nothing was sent: the images are on this Mac, and this tab is logged in elsewhere (ssh).")
+        case .controlV:
+            view.onKeyboard?()
+            let board: NSPasteboard = NextTermView.pasteboard
+            let saved: [NSPasteboardItem] = Self.copyItems(board)
+            // Agents read a PNG off the clipboard: an image made JPEG to fit the limit goes as PNG here.
+            let pngs: [Data] = images.map { $0.format == .png ? $0.data : (NextTermView.png($0.data) ?? $0.data) }
+            // `done` once the last step ran: nil when every step went, a note when the tab stopped taking input partway,
+            // after `partway` has what went.
+            var stopped = false
+            var went = ImagePaste.ControlVProgress()
+            for (step, at) in ImagePaste.sendPlan(images: images.count, text: hasText) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + at) { [weak self] in
+                    let isLast: Bool = { if case .enter = step { return true } else { return false } }()
+                    guard !stopped, let self, MCPControl.canType(self) else {
+                        stopped = true
+                        if isLast {
+                            partway?(went)
+                            done(went.note(total: images.count))
+                        }
+                        return
+                    }
+                    went.record(step, message: text)
+                    switch step {
+                    case .image(let index):
+                        board.clearContents()
+                        board.setData(pngs[index], forType: .png)
+                        self.view.pressControlV()
+                    case .text:
+                        self.view.typeText(text)
+                    case .enter:
+                        self.returnAfterTyping(asked: asked)
+                        done(nil)
+                    }
+                }
+            }
+            // The clipboard as it was, once the agent has read the last image.
+            let last: TimeInterval = (ImagePaste.sendPlan(images: images.count, text: hasText).last?.at ?? 0) + 0.5
+            DispatchQueue.main.asyncAfter(deadline: .now() + last) {
+                board.clearContents()
+                if !saved.isEmpty { board.writeObjects(saved) }
+            }
+        case .path, .copyToServer:
+            DispatchQueue.global(qos: .userInitiated).async {
+                var files: [URL] = []
+                var failure: Error?
+                for image in images {
+                    do { files.append(try Self.keepImage(image.data, fileExtension: image.format.fileExtension)) } catch {
+                        failure = error
+                        break
+                    }
+                }
+                DispatchQueue.main.async { [weak self] in
+                    let gone: () -> Void = { for file in files { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) } }
+                    if let failure {
+                        gone()
+                        return done("Next Term could not keep the images: \(failure.localizedDescription). Nothing was sent.")
+                    }
+                    guard let self, !self.exited, self.view.acceptsInput, MCPControl.canType(self) else {
+                        gone()
+                        return done("This tab no longer takes input. Nothing was sent.")
+                    }
+                    if way == .path { return self.typeMessage(ImagePaste.textWithPaths(files.map(\.path), text), done: done) }
+                    RemoteDrop.upload(files, into: self) { [weak self] result in
+                        gone() // the copies here, sent or not
+                        switch result {
+                        case .failure(let error):
+                            done(error.text.replacingOccurrences(of: "Nothing was pasted.", with: "Nothing was sent."))
+                        case .success(let copied):
+                            guard let self, !self.exited, self.view.acceptsInput, MCPControl.canType(self) else {
+                                return done("This tab no longer takes input. Nothing was sent.")
+                            }
+                            self.typeMessage(copied.pasted + text, done: done)
                         }
                     }
                 }
             }
+        }
+    }
+
+    /// Whether `nxtrm agent` runs here and has reported: its runner takes the composer's images as the protocol's own.
+    var runsAgentSession: Bool {
+        status.running && status.program == CommandClassifier.agentSessionProgram && AgentSessionSocket.reports[id] != nil
+    }
+
+    /// The composer's message with images for an agent session (plan 050 U23, KTD10): the images written 0600 to a
+    /// private folder of their own, then the text sent after a marker line naming it, which only the session's runner
+    /// reads (it hands the images to the agent as image input and never sends the line).
+    private func sendToSession(text: String, images: [ChatImage], names: [String], done: @escaping (String?) -> Void) {
+        let named: [(name: String, image: ChatImage)] = images.enumerated().map { index, image in
+            (index < names.count ? names[index] : ChatAttachment.pastedName, image)
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            ImagePaste.removeOld(in: ImagePaste.parent, now: Date())
+            let kept: Result<URL, Error> = Result { try SessionAttachments.write(named, in: ImagePaste.parent) }
+            DispatchQueue.main.async { [weak self] in
+                switch kept {
+                case .failure(let error):
+                    done("Next Term could not keep the images: \(error.localizedDescription). Nothing was sent.")
+                case .success(let folder):
+                    guard let self, !self.exited, self.view.acceptsInput, MCPControl.canType(self), self.runsAgentSession else {
+                        try? FileManager.default.removeItem(at: folder)
+                        return done("This tab no longer takes input. Nothing was sent.")
+                    }
+                    let asked: String? = self.askedNow
+                    self.view.onKeyboard?()
+                    self.view.typeText(text, marker: SessionAttachments.markerLine(folder: folder.path))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + ImagePaste.settle) { [weak self] in
+                        self?.returnAfterTyping(asked: asked)
+                    }
+                    done(nil)
+                }
+            }
+        }
+    }
+
+    /// The composer's text as one paste, then Return a moment later.
+    private func typeMessage(_ message: String, done: (String?) -> Void) {
+        let asked: String? = askedNow
+        view.onKeyboard?()
+        view.typeText(message)
+        DispatchQueue.main.asyncAfter(deadline: .now() + ImagePaste.settle) { [weak self] in
+            self?.returnAfterTyping(asked: asked)
+        }
+        done(nil)
+    }
+
+    /// What the agent asks now (the question's id, or only that it waits on a decision), for telling a question that
+    /// opened while a message was being typed from one already open when it began.
+    var askedNow: String? {
+        if let id = MCPControl.questionID(self) { return id }
+        return status.state == .attention ? "attention" : nil
+    }
+
+    /// Return after a typed message, unless the agent began to ask something since `asked` (askedNow before typing):
+    /// that Return would answer the question with its highlighted choice. Skipped, the terminal says so, and the text
+    /// waits in the agent's input. True when Return was sent.
+    @discardableResult
+    func returnAfterTyping(asked: String?) -> Bool {
+        guard MCPControl.canType(self) else { return false }
+        if let now = askedNow, now != asked {
+            view.showNote("Typed, not sent: the agent asked something first. Answer it, then press Return to send.")
+            return false
+        }
+        view.send(txt: "\r")
+        return true
+    }
+
+    /// A copy of what `board` holds, every type of every item, to put back after the composer's ⌃V.
+    private static func copyItems(_ board: NSPasteboard) -> [NSPasteboardItem] {
+        (board.pasteboardItems ?? []).map { item in
+            let copy = NSPasteboardItem()
+            for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
+            return copy
         }
     }
 
@@ -1812,9 +2026,175 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         case .working: return "Working"
         case .done: return "Done"
         case .failed: return status.exitCode.map { "Failed (exit \($0))" } ?? "Failed"
-        case .attention: return status.question.map { "Needs your decision: \($0)" } ?? "Needs attention"
+        case .attention: return TabNotice.decisionState(action: blockedAction, question: status.question) ?? "Needs attention"
         }
     }
+
+    /// What the decision the agent waits on would let it do, from its chat's records (plan 050 R20): a live chat's
+    /// newest call still open, a session's request. nil while it asks nothing, or for a tab whose chat has not shown:
+    /// its screen's question then says it, as before.
+    var blockedAction: String? {
+        guard status.question != nil else { return nil }
+        let id = id
+        return MainActor.assumeIsolated {
+            if let feed = AgentChatWatch.existingFeed(id) { return BlockedAction.session(feed.session) }
+            if let feed = LiveChatWatch.existingFeed(id) { return BlockedAction.live(feed.items)?.action }
+            return nil
+        }
+    }
+
+    /// The needs-you check (plan 050 R21): when this tab's question was set, the call its chat had open and how many of
+    /// its records there were; whether a session's request was seen while it asked; and how many records were looked at
+    /// for subagents' questions.
+    private var accuracyWatch: (callID: String?, from: Int, sawRequest: Bool)?
+    private var accuracyLooked = -1
+
+    /// Tells StatusAccuracy what the tab shows and what its chat's records say, once a beat: a needs-you set or gone, and
+    /// a record that should end it (the call answered, the turn's end, a stop, a new prompt; a session's request gone).
+    @MainActor func checkStatus(at now: TimeInterval) {
+        guard let app = AppDelegate.shared else { return }
+        let key = id.uuidString
+        let live = LiveChatWatch.existingFeed(id)
+        let session = AgentChatWatch.existingFeed(id)
+        let kind: StatusAccuracy.Kind = session != nil ? .session : (live != nil ? .liveChat : .terminal)
+        if status.question != nil, status.running, !exited {
+            if !app.statusAccuracy.isSet(key) {
+                app.statusAccuracy.set(key, kind: kind, at: now)
+                accuracyWatch = (live.flatMap { BlockedAction.live($0.items)?.callID }, live?.items.count ?? 0, false)
+            }
+            if let live, let watch = accuracyWatch, BlockedAction.liveMovedOn(live.items, from: watch.from, callID: watch.callID) {
+                app.statusAccuracy.shouldClear(key, at: now)
+            }
+            if let session {
+                if session.session.pending != nil {
+                    accuracyWatch?.sawRequest = true
+                } else if accuracyWatch?.sawRequest == true {
+                    app.statusAccuracy.shouldClear(key, at: now)
+                }
+            }
+        } else if app.statusAccuracy.isSet(key) {
+            app.statusAccuracy.clear(key, at: now)
+            accuracyWatch = nil
+        }
+        // A subagent's question: only the records added since the last look are read (all of them again when the feed
+        // was read anew or loaded earlier ones).
+        if let live, live.items.count != accuracyLooked {
+            let items = live.items
+            let fresh = accuracyLooked < 0 || items.count < accuracyLooked || live.earlierLoads != accuracyEarlier
+            let added = fresh ? items[...] : items[accuracyLooked...]
+            accuracyLooked = items.count
+            accuracyEarlier = live.earlierLoads
+            let open = Set(BlockedAction.subagentQuestions(Array(added)))
+            let answered = Set(BlockedAction.answeredCalls(Array(added)))
+            let before = accuracySubagents
+            accuracySubagents = (fresh ? open : accuracySubagents.union(open)).subtracting(answered)
+            for question in accuracySubagents.subtracting(before) {
+                app.statusAccuracy.subagentAsked(key + "#" + question, owner: key, kind: kind, at: now)
+            }
+            before.subtracting(accuracySubagents).forEach { app.statusAccuracy.subagentDone(key + "#" + $0) }
+        }
+        app.statusAccuracy.tick(at: now)
+        noteAttention(at: now)
+        checkPullRequest(at: now)
+    }
+    private var accuracySubagents: Set<String> = []
+
+    // MARK: the branch's pull request
+
+    /// The pull request of the branch this tab's agent works on (plan 050 R42): read with gh at each turn's end, then
+    /// every 5 minutes while its checks run (PRWatch).
+    private(set) var pullRequestWatch = PRWatch()
+    /// When its pull request became ready or its checks failed, while the user has not looked at the tab since.
+    private(set) var pullRequestNewsAt: TimeInterval?
+    private var pullRequestTurn = TabState.idle
+    #if DEBUG
+    /// The self-test's stand-in for gh, so no process runs.
+    nonisolated(unsafe) static var pullRequestRunnerStandIn: PRReadiness.Runner?
+    #endif
+
+    /// Its pull request's news for the queue: ready or checks failed, until the user looks at the tab.
+    var pullRequestNews: PRReadiness { pullRequestNewsAt == nil ? .none : pullRequestWatch.state }
+
+    @MainActor private func checkPullRequest(at now: TimeInterval) {
+        let state = status.state
+        let agent = status.kind == .agent && status.running && !exited && remote == nil && !followsHerdr
+        let turnEnded = pullRequestTurn == .working && state != .working && state != .attention
+        pullRequestTurn = state
+        if status.visible { pullRequestNewsAt = nil }
+        guard agent, pullRequestWatch.isDue(now: now, turnEnded: turnEnded) else { return }
+        pullRequestWatch.began(at: now)
+        let folder = currentDirectory()
+        var runner: PRReadiness.Runner?
+        #if DEBUG
+        runner = Self.pullRequestRunnerStandIn
+        #endif
+        let standIn = runner
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let path = LoginShell.path
+            let gh = standIn != nil ? "gh" : PRReadiness.locateGH(path: path) { FileManager.default.isExecutableFile(atPath: $0) }
+            let git = standIn != nil ? "git" : GitRunner.locateGit()
+            let found = PRReadiness.check(folder: folder, gh: gh, git: git, run: standIn ?? PRReadiness.runner(path: path))
+            DispatchQueue.main.async {
+                guard let self, !self.exited, let told = self.pullRequestWatch.found(found) else { return }
+                self.pullRequestNewsAt = self.status.visible ? nil : Self.now
+                AppDelegate.shared?.post(pullRequest: told, tab: self)
+            }
+        }
+    }
+
+    /// The attention metrics' taps (plan 050 R23): this tab's question shown and answered, the user's glances at it
+    /// and what they did there, its turns' ends, and its time blocked or working. Kinds and times only.
+    private var attention = (asked: false, seen: false, input: -TimeInterval.infinity, state: TabState.idle,
+                             beat: TimeInterval(0), blocked: TimeInterval(0), working: TimeInterval(0))
+
+    @MainActor private func noteAttention(at now: TimeInterval) {
+        let metrics = AttentionMetrics.shared
+        guard metrics.enabled, !followsHerdr else { return }
+        let key = id.uuidString
+        let date = Date()
+        let agent = status.kind == .agent && status.running && !exited
+        let asked = agent && status.question != nil
+        let state = status.state
+        let seen = status.visible
+        let typed = lastUserInputAt > attention.input
+        attention.input = lastUserInputAt
+        var changes: [(inout AttentionLog) -> Void] = []
+        if asked, !attention.asked {
+            changes.append { $0.cardShown(key, front: seen, at: date) }
+        } else if !asked, attention.asked {
+            // Gone while the agent runs is an answer (in the chat, the terminal, a notice); with it, no answer came.
+            let answered = status.running && !exited
+            changes.append { answered ? $0.cardAnswered(key, at: date) : $0.cardGone(key, at: date) }
+        }
+        attention.asked = asked
+        if seen, !attention.seen {
+            let working = agent && state == .working
+            changes.append { $0.focused(key, working: working, at: date) }
+        }
+        if typed, seen { changes.append { $0.acted(key, at: date) } }
+        if !seen, attention.seen { changes.append { $0.left(key, at: date) } }
+        attention.seen = seen
+        if status.kind == .agent, attention.state == .working, state == .done || state == .failed {
+            changes.append { $0.turnEnded(key, at: date) }
+        }
+        attention.state = state
+        // Time blocked or working, a beat at a time (a beat after a sleep counts no more than 5 s), told every 30 s.
+        let beat = attention.beat > 0 ? min(5, max(0, now - attention.beat)) : 0
+        attention.beat = now
+        if asked { attention.blocked += beat } else if agent, state == .working { attention.working += beat }
+        if attention.blocked + attention.working >= 30 || (!agent && attention.blocked + attention.working > 0) {
+            let blocked = attention.blocked, working = attention.working
+            attention.blocked = 0
+            attention.working = 0
+            changes.append { log in
+                log.spent(blocked, blocked: true, at: date)
+                log.spent(working, blocked: false, at: date)
+            }
+        }
+        guard !changes.isEmpty else { return }
+        metrics.record { log in for change in changes { change(&log) } }
+    }
+    private var accuracyEarlier = 0
 
     /// The state in words, unless it is only the connection's ("Connecting", "Disconnected"): a remote tab's
     /// mark says that, and the tooltip and VoiceOver say it once, in its words.
@@ -1838,6 +2218,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         if let remoteMark { lines.append(remoteMark.summary) }
         if let ownStateDescription { lines.append(ownStateDescription) }
         if let contextUsage { lines += contextUsage.lines }
+        if let pullRequest = pullRequestWatch.state.words { lines.append(pullRequest) }
         if status.running && !status.command.isEmpty { lines.append(String(status.command.prefix(300))) }
         lines.append(remote == nil ? directory : "Folder on the host: \(directory)")
         if let servedURL { lines.append("Serving \(ServedURL.shared(servedURL))") } // its token, if any, stays out of sight

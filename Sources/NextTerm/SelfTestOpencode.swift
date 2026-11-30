@@ -1,5 +1,6 @@
 import AppKit
 import NextTermCore
+import SQLite3
 import UserNotifications
 
 /// OpenCode in a tab, Next Term's part: a stand-in `opencode`, on a PATH of the self-test's own, draws OpenCode's
@@ -47,7 +48,7 @@ extension SelfTest {
               tab.status.question ?? tab.status.state.rawValue)
         let quotes: (UNNotificationRequest) -> Bool = { request in
             guard request.identifier == tab.id.uuidString else { return false }
-            return request.content.title == "opencode needs your decision" && request.content.body == asked
+            return request.content.title == "OpenCode needs your decision" && request.content.body == asked
         }
         let posted = await wait(4) { app.testNotifications.contains(where: quotes) }
         let recent: [String] = app.testNotifications.suffix(3).map { "\($0.content.title) | \($0.content.body)" }
@@ -68,6 +69,7 @@ extension SelfTest {
         tab.view.send(txt: "\u{03}")
         _ = await wait(4) { !tab.status.running }
         await opencodeTitleChecks(c, dir: dir)
+        await opencodeLiveChatChecks()
         await opencodeAnswerChecks(c, dir: dir)
         #if DEBUG
         await opencodeNoticeChecks(c, dir: dir)
@@ -308,8 +310,10 @@ extension SelfTest {
         defer { c.remove(tab) }
         guard await wait(20, { tab.status.integrated }) else { return check(false, "OpenCode notices: the stand-in's tab starts its shell") }
         let mine: () -> [UNNotificationRequest] = { app.testNotifications.filter { $0.identifier == tab.id.uuidString } }
+        // Under the agent's name, as its chat's header says it: "OpenCode".
+        let name = AgentIdentity.of(program: "opencode")?.name ?? "OpenCode"
         let says: (String) -> (UNNotificationRequest) -> Bool = { body in
-            { request in request.content.title == "opencode" && request.content.body == body }
+            { request in request.content.title == name && request.content.body == body }
         }
         let shown: () -> String = { mine().suffix(3).map { "\($0.content.title) | \($0.content.body)" }.joined(separator: " || ") }
         /// Nothing more is posted for the tab in `seconds`.
@@ -485,5 +489,122 @@ extension SelfTest {
         key.flags = [.maskCommand, .maskAlternate]
         guard let event = NSEvent(cgEvent: key) else { return }
         NSApp.sendEvent(event)
+    }
+}
+
+/// OpenCode's live chat (plan 050 U24): a stand-in `opencode` runs in a project, with a store of the test's own home
+/// (LiveChatWatch.home) holding the project's session. With OpenCode's Opens as set to Chat its tab opens as the chat,
+/// which shows the prompt from the store, then a reply written to the store while the chat shows.
+extension SelfTest {
+    static func opencodeLiveChatChecks() async {
+        guard let app = AppDelegate.shared else { return }
+        let fm = FileManager.default
+        let base = canonicalPath(NSTemporaryDirectory()) + "/nt-opencode-chat-\(getpid())"
+        let home = base + "/home", project = base + "/project", bin = base + "/bin"
+        try? fm.removeItem(atPath: base)
+        for folder in [home + "/.local/share/opencode", project, bin] {
+            try? fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        }
+        defer { try? fm.removeItem(atPath: base) }
+        // It takes each line typed into it, so the composer's message goes in and it keeps running.
+        let standIn = "#!/bin/sh\nprintf '\\033[?1049h\\033]2;OpenCode\\007\\033[2J\\033[H  ┃  Ask anything\\r\\n'\nwhile read answer; do :; done\nprintf '\\033[?1049l'\n"
+        try? standIn.write(toFile: bin + "/opencode", atomically: true, encoding: .utf8)
+        chmod(bin + "/opencode", 0o755)
+
+        let path = home + "/.local/share/opencode/opencode.db"
+        func json(_ object: [String: Any]) -> String {
+            let text = String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self)
+            return "'" + text.replacingOccurrences(of: "'", with: "''") + "'"
+        }
+        @discardableResult func run(_ sql: String) -> Bool {
+            var db: OpaquePointer?
+            guard sqlite3_open(path, &db) == SQLITE_OK else { return false }
+            defer { sqlite3_close(db) }
+            return sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK
+        }
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        let made = run("""
+            CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, model TEXT, time_created INTEGER,
+              time_updated INTEGER, time_archived INTEGER);
+            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+            CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+            INSERT INTO session VALUES ('ses_selftest', NULL, '\(project)', 'Stand-in session', NULL, \(now), \(now), NULL);
+            INSERT INTO message VALUES ('msg_1', 'ses_selftest', \(now), \(now), \(json(["role": "user"])));
+            INSERT INTO part VALUES ('prt_1', 'msg_1', 'ses_selftest', \(now), \(now), \(json(["type": "text", "text": "Tidy the readme"])));
+            """)
+        guard made else { return check(false, "OpenCode chat: the stand-in's store is made") }
+
+        let savedHome = LiveChatWatch.home, savedSetting = LiveChatView.isOn, savedFirst = ChatFirst.opensAsChat("opencode")
+        LiveChatWatch.home = home
+        LiveChatView.isOn = true
+        ChatFirst.set("opencode", asChat: true)
+        let holder = app.openWindow(directory: project)
+        guard let tab = holder.tabs.first, let window = holder.window,
+              let group = holder.groups.first(where: { $0.contains(tab) }) else { return check(false, "OpenCode chat: the window has a tab") }
+        let pane = group.paneView(tab)
+        defer {
+            pane.setChat(shown: false)
+            tab.view.send(txt: "\u{03}")
+            LiveChatWatch.home = savedHome
+            LiveChatView.isOn = savedSetting
+            ChatFirst.set("opencode", asChat: savedFirst)
+            window.close()
+        }
+        window.makeKeyAndOrderFront(nil)
+        guard await wait(20, { tab.status.integrated }) else { return check(false, "OpenCode chat: the tab starts its shell") }
+        tab.view.send(txt: "PATH=\(ShellQuote.quote(bin)):$PATH opencode\r")
+        check(await wait(10) { holder.refreshPaneHeaders(); return pane.showsChat && pane.liveChat != nil },
+              "OpenCode chat: with OpenCode's Opens as set to Chat, its tab opens as the chat",
+              "agent \(String(describing: tab.localAgent)), program \(tab.status.program)")
+        guard let chat = pane.liveChat else { return }
+        func says(_ words: String) -> Bool { chat.shownBlocks.contains { "\($0.content)".contains(words) } }
+        check(await wait(5) { says("Tidy the readme") }, "OpenCode chat: the chat shows the session's prompt from OpenCode's store",
+              chat.shownBlocks.map { "\($0.content)" }.joined(separator: " | "))
+
+        let later = now + 1000
+        run("""
+            INSERT INTO message VALUES ('msg_2', 'ses_selftest', \(later), \(later), \(json(["role": "assistant"])));
+            INSERT INTO part VALUES ('prt_2', 'msg_2', 'ses_selftest', \(later), \(later), \(json(["type": "text", "text": "Reply from the store."])));
+            INSERT INTO part VALUES ('prt_2f', 'msg_2', 'ses_selftest', \(later + 1), \(later + 1), \(json(["type": "step-finish", "reason": "stop"])));
+            UPDATE session SET time_updated = \(later + 1) WHERE id = 'ses_selftest';
+            """)
+        check(await wait(4) { says("Reply from the store.") }, "OpenCode chat: a reply written to OpenCode's store shows within a second or two",
+              chat.shownBlocks.map { "\($0.content)" }.joined(separator: " | "))
+
+        // The composer's message says what became of it (plan 050 R41): Accepted once the store has it, then Done
+        // when the stand-in's reply ends the turn. The reply above ended its turn, so the message goes now rather
+        // than waiting in the queue as one sent mid-turn would.
+        func receipt() -> ChatReceipt? {
+            chat.shownBlocks.last { if case .prompt(let text) = $0.content { return text == "Also fix the title" }; return false }?.receipt
+        }
+        chat.composer.text = "Also fix the title"
+        chat.composer.submit()
+        #if DEBUG
+        check(await wait(2) { chat.workingWords == "Sent" }, "OpenCode chat: the composer's message reads Sent until the store has it",
+              chat.workingWords ?? "no row")
+        #endif
+        let asked = now + 2000
+        run("""
+            INSERT INTO message VALUES ('msg_3', 'ses_selftest', \(asked), \(asked), \(json(["role": "user"])));
+            INSERT INTO part VALUES ('prt_3', 'msg_3', 'ses_selftest', \(asked), \(asked), \(json(["type": "text", "text": "Also fix the title"])));
+            UPDATE session SET time_updated = \(asked) WHERE id = 'ses_selftest';
+            """)
+        check(await wait(4) { receipt() == ChatReceipt(.accepted, current: true) },
+              "OpenCode chat: the stand-in's record of the message shows it Accepted, under its prompt", String(describing: receipt()))
+        let answered = now + 3000
+        run("""
+            INSERT INTO message VALUES ('msg_4', 'ses_selftest', \(answered), \(answered), \(json(["role": "assistant"])));
+            INSERT INTO part VALUES ('prt_4', 'msg_4', 'ses_selftest', \(answered), \(answered), \(json(["type": "text", "text": "Title fixed."])));
+            INSERT INTO part VALUES ('prt_5', 'msg_4', 'ses_selftest', \(answered + 1), \(answered + 1), \(json(["type": "step-finish", "reason": "stop"])));
+            UPDATE session SET time_updated = \(answered + 1) WHERE id = 'ses_selftest';
+            """)
+        check(await wait(4) { receipt() == ChatReceipt(.done, current: true) },
+              "OpenCode chat: the stand-in's reply ending the turn shows it Done", String(describing: receipt()))
+        // Drawn, not only in the model: the prompt's own text says Done, and Accepted no more.
+        let drawn = chat.shownBlocks.last { $0.receipt != nil }.flatMap { chat.transcript.range(of: $0.id) }
+            .map { (chat.transcript.textView.string as NSString).substring(with: $0) } ?? ""
+        check(drawn.hasSuffix("Done\n") && !drawn.contains("Accepted"), "OpenCode chat: the receipt drawn under the prompt changes with it",
+              drawn.debugDescription)
+        await screenshot(window, suffix: "-receipt")
     }
 }

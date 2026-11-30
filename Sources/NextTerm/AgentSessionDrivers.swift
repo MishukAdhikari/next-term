@@ -249,10 +249,7 @@ final class ClaudeDriver: AgentSessionDriver {
         runner.session.note("Claude Code\(version)\(named) is ready\(resumed).")
         runner.report()
         runner.draw()
-        if let first = runner.firstPrompt {
-            runner.firstPrompt = nil
-            send(first)
-        }
+        if let first = runner.takeFirstPrompt() { send(first.text, images: first.images) }
     }
 
     /// Question `index` of the open AskUserQuestion call as the menu, with no "allow" lead.
@@ -281,13 +278,13 @@ final class ClaudeDriver: AgentSessionDriver {
 
     // MARK: The user's actions
 
-    func send(_ text: String) {
+    func send(_ text: String, images: [SessionImage]) {
         guard ready, !runner.session.working else { return }
-        runner.session.prompted(text)
+        runner.session.prompted(SessionAttachments.promptWords(text, names: images.map(\.name)))
         watch.turnStarted(at: Date())
         runner.report()
         runner.draw()
-        runner.sendToAgent(stream.userMessage(text))
+        runner.sendToAgent(stream.userMessage(text, images: images))
     }
 
     func cancelTurn() {
@@ -422,10 +419,7 @@ final class CodexDriver: AgentSessionDriver {
             runner.session.note("Codex\(version)\(named) is ready\(resumed).")
             runner.report()
             runner.draw()
-            if let first = runner.firstPrompt {
-                runner.firstPrompt = nil
-                send(first)
-            }
+            if let first = runner.takeFirstPrompt() { send(first.text, images: first.images) }
         case .turnStarted(let turn):
             guard stopWanted, let thread = codex.threadID else { return }
             stopWanted = false
@@ -491,13 +485,13 @@ final class CodexDriver: AgentSessionDriver {
 
     // MARK: The user's actions
 
-    func send(_ text: String) {
+    func send(_ text: String, images: [SessionImage]) {
         guard ready, let thread = codex.threadID, !runner.session.working else { return }
-        runner.session.prompted(text)
+        runner.session.prompted(SessionAttachments.promptWords(text, names: images.map(\.name)))
         watch.turnStarted(at: Date())
         runner.report()
         runner.draw()
-        runner.sendToAgent(codex.turnStartRequest(threadID: thread, text: text).line)
+        runner.sendToAgent(codex.turnStartRequest(threadID: thread, text: text, imagePaths: images.map(\.path)).line)
     }
 
     func cancelTurn() {

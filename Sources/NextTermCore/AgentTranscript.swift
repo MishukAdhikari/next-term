@@ -14,19 +14,8 @@ public enum AgentTranscript {
     /// The turns shown.
     public static let shownTurns = 12
 
-    /// The transcript formats read.
-    public enum Kind: String, Equatable, Sendable {
-        case claude, codex
-
-        /// From herdr's or a tab's name for what runs ("claude", "codex").
-        public init?(agent: String?) {
-            switch agent?.lowercased() {
-            case "claude", "claude-code", "claude code": self = .claude
-            case "codex": self = .codex
-            default: return nil
-            }
-        }
-    }
+    /// The transcript formats read: Claude Code's and Codex's (`AgentFormat.init(agent:)` names only those).
+    public typealias Kind = AgentFormat
 
     /// Where a transcript is: an agent's session id in its store, or a path herdr gave.
     public enum Locator: Equatable, Sendable {
@@ -222,9 +211,9 @@ public enum AgentTranscript {
         }
     }
 
-    /// The turns in a transcript's tail: its first line is dropped (the tail may start inside it), each whole line read
-    /// as `kind` writes them, the agent's lines between two user messages one turn. nil when no line reads as one of
-    /// the transcript's records.
+    /// The turns in a transcript's tail: its first line is dropped (the tail may start inside it), each whole line
+    /// decoded as `kind` writes them (AgentRecordDecoder), the agent's lines between two user messages one turn. nil
+    /// when no line reads as one of the transcript's records.
     public static func turns(tail: Data, kind: Kind) -> [Turn]? {
         var lines = String(decoding: tail, as: UTF8.self).components(separatedBy: "\n")
         guard lines.count > 1 else { return nil }
@@ -232,10 +221,11 @@ public enum AgentTranscript {
         var turns: [Turn] = []
         var read = false
         for line in lines where !line.isEmpty {
-            guard let data = line.data(using: .utf8), let record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
+            guard let record = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
             read = true
-            let parts = kind == .claude ? claude(record) : codex(record)
-            for part in parts { add(part, to: &turns) }
+            for part in AgentRecordDecoder.records(record, format: kind).compactMap({ part($0, kind: kind) }) {
+                add(part, to: &turns)
+            }
         }
         return read ? turns : nil
     }
@@ -245,6 +235,25 @@ public enum AgentTranscript {
         case user(String)
         case agent(String)
         case tools(Int)
+    }
+
+    /// What Peek takes from a record: the user's prompts with words (an image alone is not a turn), the main
+    /// conversation's text (a subagent's is left out), each tool call counted, and the request errors Claude Code
+    /// writes as its answer. Thoughts, tool output, usage and quiet records are not turns.
+    static func part(_ record: AgentRecord, kind: Kind) -> Part? {
+        guard !record.isSidechain else { return nil }
+        switch record.kind {
+        case .prompt(let prompt):
+            return prompt.text.isEmpty ? nil : .user(prompt.text)
+        case .text(let text):
+            return .agent(text)
+        case .toolCall:
+            return .tools(1)
+        case .error(let text, _) where kind == .claude:
+            return .agent(text)
+        default:
+            return nil
+        }
     }
 
     private static func add(_ part: Part, to turns: inout [Turn]) {
@@ -265,59 +274,6 @@ public enum AgentTranscript {
             } else {
                 turns.append(Turn(role: .agent, text: "", tools: count))
             }
-        }
-    }
-
-    /// Claude Code's lines: `user` with the prompt as its picker shows it (tool results and system notes left out), and
-    /// `assistant` with its text blocks, its tool calls counted.
-    static func claude(_ record: [String: Any]) -> [Part] {
-        if record["isSidechain"] as? Bool == true { return [] }
-        let content = (record["message"] as? [String: Any])?["content"]
-        switch record["type"] as? String {
-        case "user":
-            return AgentSessions.claudePrompt(record).map { [.user($0)] } ?? []
-        case "assistant":
-            guard let blocks = content as? [[String: Any]] else { return (content as? String).map { [.agent($0)] } ?? [] }
-            var parts: [Part] = []
-            for block in blocks {
-                switch block["type"] as? String {
-                case "text":
-                    if let text = (block["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty { parts.append(.agent(text)) }
-                case "tool_use":
-                    parts.append(.tools(1))
-                default:
-                    break
-                }
-            }
-            return parts
-        default:
-            return []
-        }
-    }
-
-    /// Codex's rollout lines: `response_item` messages of the user and the assistant (its own context notes left out),
-    /// and its tool and shell calls counted.
-    static func codex(_ record: [String: Any]) -> [Part] {
-        let item = (record["type"] as? String) == "response_item" ? record["payload"] as? [String: Any] : nil
-        guard let item = item ?? (record["role"] != nil ? record : nil) else { return [] }
-        switch item["type"] as? String {
-        case "message":
-            let text = AgentStoreFiles.text(item["content"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !text.isEmpty else { return [] }
-            switch item["role"] as? String {
-            case "user":
-                // The context Codex adds as a user message is not the user's.
-                if text.hasPrefix("<environment_context>") || text.hasPrefix("<user_instructions>") || text.hasPrefix("# AGENTS.md") { return [] }
-                return [.user(text)]
-            case "assistant":
-                return [.agent(text)]
-            default:
-                return []
-            }
-        case "function_call", "custom_tool_call", "local_shell_call":
-            return [.tools(1)]
-        default:
-            return []
         }
     }
 

@@ -4,8 +4,8 @@ import Testing
 
 /// Next Term spells the product as OpenCode does, "OpenCode", wherever it names it: the sessions list, the restore's
 /// notes, the MCP registration summary (and every agent name taken from it), Secrets' import and Suggest a Command.
-/// What is the program's stays `opencode`: raw values, program names, command lines and the words a notification takes
-/// from the program ("opencode needs your decision", as "claude" does for Claude Code).
+/// What is the program's stays `opencode`: raw values, program names and command lines. A notification names the agent
+/// as its chat does ("OpenCode needs your decision", plan 050 U31).
 @Suite struct OpencodeNameTests {
     let home: String
     init() throws {

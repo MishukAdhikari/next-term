@@ -213,8 +213,31 @@ public enum ACPWire {
     }
 
     /// `session/prompt` with the user's text.
-    public static func promptParams(session: String, text: String) -> Value {
-        .object(["sessionId": .string(session), "prompt": .array([.object(["type": .string("text"), "text": .string(text)])])])
+    public static func promptParams(session: String, text: String, images: [SessionImage] = []) -> Value {
+        // Images (plan 050 U23) as ACP's own image blocks, before the text: only for an agent whose initialize said it
+        // takes them (`PromptCapabilities.image`).
+        var prompt: [Value] = images.map { image in
+            .object(["type": .string("image"), "mimeType": .string(image.mediaType), "data": .string(image.base64)])
+        }
+        if !text.isEmpty || prompt.isEmpty { prompt.append(.object(["type": .string("text"), "text": .string(text)])) }
+        return .object(["sessionId": .string(session), "prompt": .array(prompt)])
+    }
+
+    /// What an agent's `initialize` result says its prompts take besides text (`agentCapabilities.promptCapabilities`):
+    /// missing means no.
+    public struct PromptCapabilities: Equatable, Sendable {
+        public var image: Bool
+        public var audio: Bool
+
+        public init(image: Bool = false, audio: Bool = false) {
+            self.image = image
+            self.audio = audio
+        }
+
+        public init(initializeResult result: Value?) {
+            let given = result?["agentCapabilities"]?["promptCapabilities"]
+            self.init(image: given?["image"]?.bool ?? false, audio: given?["audio"]?.bool ?? false)
+        }
     }
 
     /// The answer to `session/request_permission`: the option picked, or cancelled (the turn was stopped, or the tab

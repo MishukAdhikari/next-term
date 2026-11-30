@@ -145,7 +145,7 @@ extension SelfTest {
         let place = Typography.shortened(c.placeName(of: back), to: 60)
         app.lastSoundAt = .distantPast
         let done = posted(agent("claude", after: 60), active: true)
-        check(done?.content.body == "claude is waiting for you" && done?.content.title == title,
+        check(done?.content.body == "Claude Code is waiting for you" && done?.content.title == title,
               "notifications: an agent finishing in a background tab notifies while Next Term is in front",
               done.map { "\($0.content.title) | \($0.content.body)" } ?? "nothing posted")
         let subtitle = place == title ? "" : place
@@ -168,15 +168,22 @@ extension SelfTest {
         MCPControl.driven.insert(back.id)
         check(posted(agent("opencode", after: 60), active: true) == nil, "an agent finishing in a tab another agent drives does not notify in Next Term")
         let drivenAway = posted(agent("opencode", after: 60), active: false)
-        check(drivenAway?.content.body == "opencode is waiting for you", "but does from another app", drivenAway?.content.body ?? "nothing posted")
+        check(drivenAway?.content.body == "OpenCode is waiting for you", "but does from another app", drivenAway?.content.body ?? "nothing posted")
         check(posted(decision("opencode"), active: true) != nil, "and its decisions notify in Next Term too")
         await keyPressChecks(c, back)
         check(posted(agent("amp", after: 60), active: true) != nil, "once you have typed in it, its agent finishing notifies you again")
 
         // A decision, whatever the threshold; off, none.
         let asked = posted(decision("claude"), active: true)
-        check(asked?.content.title == "claude needs your decision" && asked?.content.body == "Do you want to make this edit to notes.md?",
+        check(asked?.content.title == "Claude Code needs your decision" && asked?.content.body == "Do you want to make this edit to notes.md?",
               "a decision notifies while Next Term is in front, with the question", asked?.content.title ?? "nothing posted")
+        // A stand-in permission whose chat knows the call: the body names the tool and the command, then the question (R20).
+        var permission = decision("claude")
+        permission.question = "Allow?"
+        permission.action = "Bash: swift build -c release"
+        let named = posted(permission, active: true)
+        check(named?.content.title == "Claude Code needs your decision" && named?.content.body == "Bash: swift build -c release \u{00B7} Allow?",
+              "a decision whose call the chat knows names the tool and the command", named?.content.body ?? "nothing posted")
         defaults.set(false, forKey: NotificationSettings.Key.decisions)
         check(posted(decision("gemini"), active: false) == nil, "with “When an agent needs your decision” off, it does not")
         defaults.removeObject(forKey: NotificationSettings.Key.decisions)
@@ -213,6 +220,8 @@ extension SelfTest {
         check(posted(bell("npm"), active: false) == nil, "and not at all with its setting off")
         defaults.removeObject(forKey: NotificationSettings.Key.programAlerts)
 
+        attentionChecks(back, posted: { posted($0, active: $1) })
+
         // Never for the tab you are looking at.
         NSApp.activate(ignoringOtherApps: true)
         c.window?.makeKeyAndOrderFront(nil)
@@ -229,6 +238,72 @@ extension SelfTest {
 
         await programStatusChecks(c)
         await settingsChecks(app)
+    }
+
+    /// The attention checks on their own (the notifications part): a background tab of their own, posting as above.
+    static func attentionPartChecks(_ c: TerminalWindowController) async {
+        guard let app = AppDelegate.shared else { return }
+        let restore = defaultNotificationSettings()
+        defer { restore() }
+        let back = c.addTab(directory: nil, select: false)
+        defer { c.requestClose(back) }
+        _ = await wait(20) { back.status.integrated }
+        attentionChecks(back) { notice, active in
+            let before = app.testNotifications.count
+            app.post(notice, tab: back, in: c, appActive: active)
+            return app.testNotifications.dropFirst(before).last { $0.identifier == back.id.uuidString }
+        }
+    }
+
+    /// Settings › Notifications › Attention (plan 050 R23): the notices above and a card answered are counted, the section
+    /// shows them, the file holds no text, Reset empties it and Off deletes it. On a file of the self-test's own.
+    @MainActor private static func attentionChecks(_ back: TerminalTab, posted: (TabNotice, Bool) -> UNNotificationRequest?) {
+        let metrics = AttentionMetrics.shared
+        let own = metrics.url
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("nextterm-attention-\(getpid()).json")
+        try? FileManager.default.removeItem(at: url)
+        metrics.url = url
+        let wasOn = metrics.enabled
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            metrics.setEnabled(wasOn)
+            metrics.url = own
+        }
+        metrics.setEnabled(true)
+        metrics.reset()
+        do {
+            var asked = TabNotice(state: .attention, command: "attn", program: "attn", kind: .agent, stillRunning: true,
+                                  question: "Allow?", duration: 1)
+            asked.action = "Bash: make check"
+            let out = posted(asked, false)
+            let held = posted(TabNotice(state: .done, command: "attnmake", program: "attnmake", kind: .command, stillRunning: false, duration: 60), true)
+            check(out != nil && held == nil, "attention: a decision goes out, a command finishing in front is held")
+        }
+        let key = back.id.uuidString
+        let shown = Date()
+        metrics.record { $0.cardShown(key, front: false, at: shown) }
+        metrics.record { $0.cardAnswered(key, at: shown.addingTimeInterval(1.2)) }
+        metrics.minute()
+        let week = metrics.log.total(last: 1, upTo: Date())
+        check(week.m4Alerts == 1 && week.m6Held == 1 && week.m1Behind == [1.2] && week.m10Quick == 1 && week.m4ActedOn == 1,
+              "attention: the alert, the held one and the answer are counted", "\(week)")
+        let view = NotificationSettingsView(frame: .zero)
+        let text = view.attentionValues.stringValue
+        check(view.attention.state == .on && text.contains("Alerts: 1,") && text.contains("Held while in front: 1")
+              && text.contains("Approvals under 1.5 s: 1 of 1") && !view.attentionTrend.stringValue.isEmpty,
+              "attention: Settings › Notifications › Attention shows the values and the 7-day trend", text)
+        metrics.save()
+        let saved = (try? Data(contentsOf: url)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        check(!saved.isEmpty && !saved.contains(key) && !saved.contains("attn") && !saved.contains("make check"),
+              "attention: the file holds counts, with no tab id or text", saved)
+        view.resetAttention.performClick(nil)
+        check(metrics.log.days.isEmpty && FileManager.default.fileExists(atPath: url.path) && metrics.enabled,
+              "attention: Reset empties the file and collecting goes on")
+        view.attention.performClick(nil)
+        metrics.record { $0.alertHeld(at: Date()) }
+        check(!metrics.enabled && !FileManager.default.fileExists(atPath: url.path) && metrics.log.days.isEmpty
+              && NotificationSettings(defaults: .standard).attention == false && view.attentionValues.isHidden,
+              "attention: Off deletes the file and records nothing more")
     }
 
     /// A real agent in a background tab finishing while Next Term is in front: read from its screen, held for
@@ -256,7 +331,7 @@ extension SelfTest {
         check(await wait(4) { tab.status.state == .working && tab.status.screenSynced }, "notifications: a real agent works in a background tab",
               tab.status.state.rawValue)
         let posted = await wait(12) {
-            app.testNotifications.contains { $0.identifier == tab.id.uuidString && $0.content.body == "claude is waiting for you" }
+            app.testNotifications.contains { $0.identifier == tab.id.uuidString && $0.content.body == "Claude Code is waiting for you" }
         }
         check(posted, "and notifies when it finishes, with Next Term in front", "\(app.testNotifications.suffix(3).map(\.content.body))")
         if !NSApp.isActive { note("notifications: the app lost the front while the agent worked") }

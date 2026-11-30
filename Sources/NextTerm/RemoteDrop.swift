@@ -10,26 +10,50 @@ enum RemoteDrop {
     /// Copies `urls` (files and folders on this Mac) to the tab's host and pastes their paths there. `done` runs once it
     /// is over, copied or not (a pasted image's copy here is removed then).
     static func drop(_ urls: [URL], into tab: TerminalTab, done: (() -> Void)? = nil) {
-        guard let remote = tab.remote, let path = tab.controlPath, tab.remoteConnected, !tab.disconnected else {
+        upload(urls, into: tab) { result in
             done?()
-            return tab.view.showNote("This tab is not connected, so the drop could not be copied to its server. Nothing was pasted.")
+            switch result {
+            case .failure(let note):
+                tab.view.showNote(note.text)
+            case .success(let copied):
+                guard !tab.exited, tab.view.acceptsInput else { return }
+                tab.view.typeIn(copied.pasted)
+                tab.view.showNote(copied.note)
+            }
+        }
+    }
+
+    /// What an upload made on the host: its paths there, each quoted for its shell with a space after the last, and the
+    /// line that says where they went.
+    struct Copied {
+        let paths: [String]
+        let pasted: String
+        let note: String
+    }
+
+    /// Copies `urls` to the tab's host without pasting anything: `done` gets their paths there, or why not, on the main
+    /// thread (the composer types them with its text, plan 050 KTD10). A copy that takes more than 2 s says so
+    /// meanwhile.
+    static func upload(_ urls: [URL], into tab: TerminalTab, done: @escaping (Result<Copied, RemoteUpload.UploadError>) -> Void) {
+        guard let remote = tab.remote, let path = tab.controlPath, tab.remoteConnected, !tab.disconnected else {
+            return done(.failure(RemoteUpload.UploadError("This tab is not connected, so the drop could not be copied to its server. Nothing was pasted.")))
         }
         let names = urls.map(\.lastPathComponent)
         DispatchQueue.global(qos: .userInitiated).async {
             let bytes = urls.reduce(0) { $0 + size(of: $1, upTo: RemoteUpload.maxBytes + 1) }
             if let refusal = RemoteUpload.refusal(items: urls.count, bytes: bytes, names: names) {
-                return DispatchQueue.main.async { done?(); tab.view.showNote(refusal) }
+                return DispatchQueue.main.async { done(.failure(RemoteUpload.UploadError(refusal))) }
             }
             guard let stream = tarStream(urls) else {
-                return DispatchQueue.main.async { done?(); tab.view.showNote("Next Term could not read what was dropped. Nothing was pasted.") }
+                return DispatchQueue.main.async { done(.failure(RemoteUpload.UploadError("Next Term could not read what was dropped. Nothing was pasted."))) }
             }
             DispatchQueue.main.async { send(stream, names: names, to: remote.host, path: path, tab: tab, done: done) }
         }
     }
 
-    /// The stream goes as the script's stdin; then the paths are typed in, and the note says where they went. A copy
-    /// that takes more than 2 s says so meanwhile.
-    private static func send(_ stream: Data, names: [String], to host: RemoteHost, path: String, tab: TerminalTab, done finished: (() -> Void)?) {
+    /// The stream goes as the script's stdin. A copy that takes more than 2 s says so meanwhile.
+    private static func send(_ stream: Data, names: [String], to host: RemoteHost, path: String, tab: TerminalTab,
+                             done finished: @escaping (Result<Copied, RemoteUpload.UploadError>) -> Void) {
         var done = false
         let what = names.count == 1 ? names[0] : "\(names.count) items"
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
@@ -37,14 +61,13 @@ enum RemoteDrop {
         }
         RemoteConnection.run(host, path: path, script: RemoteUpload.script, input: stream, timeout: 300) { output in
             done = true
-            finished?()
             switch RemoteUpload.folder(output.output) {
             case .failure(let error):
-                tab.view.showNote(output.timedOut ? "The copy to \(host.name) did not finish in time. Nothing was pasted." : error.text)
+                finished(.failure(output.timedOut ? RemoteUpload.UploadError("The copy to \(host.name) did not finish in time. Nothing was pasted.") : error))
             case .success(let folder):
-                guard !tab.exited, tab.view.acceptsInput else { return }
-                tab.view.typeIn(RemoteUpload.pasted(folder: folder, names: names))
-                tab.view.showNote("Copied \(what) to \(host.name):\(folder)/")
+                let paths: [String] = names.map { folder + "/" + $0 }
+                finished(.success(Copied(paths: paths, pasted: RemoteUpload.pasted(folder: folder, names: names),
+                                         note: "Copied \(what) to \(host.name):\(folder)/")))
             }
         }
     }

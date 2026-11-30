@@ -136,9 +136,9 @@ extension SelfTest {
         return ((try? JSONSerialization.jsonObject(with: Data(result.text.utf8))) as? [String: Any], result.text, result.isError)
     }
 
-    /// Go to Agent's items, its alternates and headings left out.
+    /// Go to Agent's items, its alternates, headings and the rows under an item (Answer, Acknowledge) left out.
     static func agentItems(_ menu: NSMenu) -> [NSMenuItem] {
-        menu.items.filter { $0.representedObject != nil && !$0.isAlternate && $0.submenu == nil }
+        menu.items.filter { $0.representedObject != nil && !$0.isAlternate && $0.submenu == nil && $0.indentationLevel == 1 }
     }
 
     static func herdrAgentChecks(_ c: TerminalWindowController, host saved: RemoteHost, base: URL, home: URL, bin: URL,
@@ -247,6 +247,26 @@ extension SelfTest {
         clearCalls()
         app.goToNextAgentNeedingYou(nil)
         check(await wait(10) { read().contains("agent focus w2:p1|") }, "herdr agents: ⇧⌘U goes to the agent that has waited longest", read())
+        // The triage inbox (plan 050 R22): Acknowledge under codex keeps it in Needs You, after what is urgent, without its
+        // urgency mark in the window's marks; then the book forgets it, as a new question would.
+        let codexKey = HerdrAgentMenu.queue().items.first { $0.target == .herdr(tab: tab.id.uuidString, pane: "w2:p1") }?.key ?? ""
+        let attentionBefore = app.windowIndex.window(c.indexID)?.marks.attention ?? 0
+        let acknowledge = HerdrAgentMenu.menu().items.first { (row: NSMenuItem) -> Bool in
+            guard let triage = row.representedObject as? HerdrAgentMenu.Triage else { return false }
+            return triage.key == codexKey && triage.acknowledge && row.title == HerdrAgentMenu.acknowledgeTitle
+        }
+        if let acknowledge { HerdrAgentMenu.Target.shared.triage(acknowledge) }
+        let acknowledged = HerdrAgentMenu.queue().needsYou.first { $0.key == codexKey }
+        let attentionAfter = app.windowIndex.window(c.indexID)?.marks.attention ?? 0
+        let snoozeOffered = HerdrAgentMenu.menu().items.contains { (row: NSMenuItem) -> Bool in
+            (row.representedObject as? HerdrAgentMenu.Triage)?.key == codexKey && row.title == HerdrAgentMenu.snoozeTitle
+        }
+        check(acknowledge != nil && acknowledged?.acknowledged == true && acknowledged?.urgent == false
+              && acknowledged?.menuTitle(now: nil).hasSuffix("acknowledged") == true && attentionAfter == attentionBefore - 1 && snoozeOffered,
+              "herdr agents: Acknowledge keeps codex in Needs You without its urgency mark, and offers Snooze",
+              "\(acknowledged.map { $0.menuTitle(now: nil) } ?? "none"), marks \(attentionBefore) → \(attentionAfter)")
+        HerdrAgentMenu.book.reset(codexKey)
+        app.refreshWindowIndex()
         c.show(other)
 
         // Answering from the notice: the second choice, through a read before the keys and one before Return. The answer

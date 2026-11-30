@@ -205,7 +205,7 @@ final class AgentPeek: NSObject, NSPopoverDelegate, NSTextFieldDelegate {
     func refresh() {
         guard let tab, !tab.exited else { return close() }
         switch subject {
-        case .herdr(_, let pane):
+        case .herdr(let machine, let pane):
             guard tab.followsHerdr, let ref, let tracker = ref.tracker, let agent = ref.agent else {
                 Self.drafts[key] = nil
                 return close()
@@ -213,7 +213,10 @@ final class AgentPeek: NSObject, NSPopoverDelegate, NSTextFieldDelegate {
             let row = tracker.rows.first { $0.pane == pane }
             let time = row?.time(now: TerminalTab.now).map { " · " + $0 } ?? ""
             let place = ref.machineLabel.map { " · on " + $0 } ?? ""
-            header.stringValue = SecretMask.current.mask(HerdrAgents.label(agent) + place + " · " + (row?.words ?? "") + time)
+            // What the user did about it in Go to Agent (plan 050 R22): acknowledged or snoozed, said after its time.
+            let key = machine.map { HerdrAgentMenu.machineKey(tab.herdrPlace, $0, pane) } ?? HerdrAgentMenu.herdrKey(tab.herdrPlace, pane)
+            let triage = HerdrAgentMenu.triageWords(key).map { " · " + $0 } ?? ""
+            header.stringValue = SecretMask.current.mask(HerdrAgents.label(agent) + place + " · " + (row?.words ?? "") + time + triage)
             let asked = agent.status == .blocked ? tracker.question(pane) : nil
             let id = asked.map { HerdrMCP.questionID($0, id: ref.id) }
             showQuestion(asked?.text, id: id, choices: asked?.choices ?? [])
