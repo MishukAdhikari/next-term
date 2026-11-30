@@ -48,6 +48,8 @@ final class LiveChatFeed {
     private var again = false
     /// OpenCode's session as read so far, and the clock that reads it again.
     private var opencode: LiveChat.Opencode?
+    /// The OpenCode session the feed reads, if any.
+    var opencodeSource: LiveChat.Opencode.Source? { opencode?.source }
     private var pollTimer: Timer?
     private var polling = false
     /// Whether a chat view shows the feed: OpenCode's store is read more often then.
@@ -120,7 +122,10 @@ final class LiveChatFeed {
         let folder = tab.directory, home = LiveChatWatch.home
         // Another agent in the same folder writes a session there too: the files other tabs follow are theirs.
         let taken: Set<String> = agent == .commandCode ? LiveChatWatch.followed(except: tabID) : []
-        if agent == .opencode { return lookOpencode(tab, pid: pid, named: tab.shownSessionID ?? resumed, folder: folder, home: home) }
+        if agent == .opencode {
+            return lookOpencode(tab, pid: pid, named: tab.shownSessionID ?? resumed, folder: folder,
+                                taken: LiveChatWatch.followedOpencode(except: tabID), home: home)
+        }
         Self.queue.async { [weak self] in
             // A session written to since the agent started (its process's start, a little before): not an older one.
             let since = (ProcessInspector.startTime(of: pid) ?? .distantPast).addingTimeInterval(-5)
@@ -151,10 +156,12 @@ final class LiveChatFeed {
     // MARK: OpenCode
 
     /// Finds the session OpenCode shows (`named`: the one its title names or its line resumed) off the main thread.
-    private func lookOpencode(_ tab: TerminalTab, pid: Int32, named: String?, folder: String, home: String) {
+    /// A session another tab follows (a second OpenCode in the same folder) is `taken`: never this tab's newest.
+    private func lookOpencode(_ tab: TerminalTab, pid: Int32, named: String?, folder: String, taken: Set<LiveChat.Opencode.Source>,
+                              home: String) {
         Self.queue.async { [weak self] in
             let since = (ProcessInspector.startTime(of: pid) ?? .distantPast).addingTimeInterval(-5)
-            let found = LiveChat.Opencode.locate(folder: folder, since: since, named: named, home: home)
+            let found = LiveChat.Opencode.locate(folder: folder, since: since, named: named, taken: taken, home: home)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.followOpencode(found) }
             }
@@ -459,6 +466,11 @@ enum LiveChatWatch {
     /// The files the other tabs' feeds follow: theirs, not `tabID`'s.
     static func followed(except tabID: UUID) -> Set<String> {
         Set(feeds.values.filter { $0.tabID != tabID }.compactMap(\.path))
+    }
+
+    /// The OpenCode sessions the other tabs' feeds read: theirs, not `tabID`'s.
+    static func followedOpencode(except tabID: UUID) -> Set<LiveChat.Opencode.Source> {
+        Set(feeds.values.filter { $0.tabID != tabID }.compactMap(\.opencodeSource))
     }
 
     /// The tab's feed, if a chat view started one; never starts one.

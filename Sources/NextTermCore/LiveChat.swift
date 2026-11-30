@@ -567,10 +567,10 @@ extension LiveChat {
         }
 
         /// Where an OpenCode tab's session is, as the session list finds it (OpencodeSessions.chatSource): `named`'s
-        /// (resumed by the agent's line, or named by its title), else the folder's newest written since `since`.
-        /// Never on the main thread.
-        public static func locate(folder: String, since: Date, named: String?, home: String) -> Source? {
-            OpencodeSessions.chatSource(folder: folder, since: since, named: named, home: home)
+        /// (resumed by the agent's line, or named by its title), else the folder's newest written since `since` that is
+        /// not in `taken`, the sessions other tabs follow. Never on the main thread.
+        public static func locate(folder: String, since: Date, named: String?, taken: Set<Source> = [], home: String) -> Source? {
+            OpencodeSessions.chatSource(folder: folder, since: since, named: named, taken: taken, home: home)
         }
 
         /// Reads what was written since the last read and gives the items it added or changed. Off the main thread.

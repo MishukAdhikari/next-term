@@ -225,4 +225,37 @@ import Testing
                     == .database(path: path, session: "ses_a"))
         #expect(LiveChat.Opencode.locate(folder: "/elsewhere", since: since, named: nil, home: home) == nil)
     }
+
+    @Test func aSecondAgentInTheSameFolderKeepsItsOwnSession() throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let path = home + "/.local/share/opencode/opencode.db"
+        try fixture(path)
+        try exec(path, "INSERT INTO session VALUES ('ses_b', NULL, '\(project)', 'Other', NULL, 1500, 9500, NULL);")
+        let since = Date(timeIntervalSince1970: 5)
+        let a: LiveChat.Opencode.Source = .database(path: path, session: "ses_a")
+        let b: LiveChat.Opencode.Source = .database(path: path, session: "ses_b")
+        #expect(LiveChat.Opencode.locate(folder: project, since: since, named: nil, home: home) == b)
+        // The newest is the session another tab follows: this one finds the next newest.
+        #expect(LiveChat.Opencode.locate(folder: project, since: since, named: nil, taken: [b], home: home) == a)
+        #expect(LiveChat.Opencode.locate(folder: project, since: since, named: nil, taken: [a, b], home: home) == nil)
+        // The same session in another store is not taken; a session the title names is this tab's whoever follows it.
+        #expect(LiveChat.Opencode.locate(folder: project, since: since, named: nil, taken: [.database(path: "/other.db", session: "ses_b")],
+                                         home: home) == b)
+        #expect(LiveChat.Opencode.locate(folder: project, since: since, named: "ses_b", taken: [b], home: home) == b)
+
+        // The older storage of JSON files: the same rule.
+        let storage = OpencodePaths.storageFolder(home: home, environment: [:])
+        try? FileManager.default.removeItem(atPath: path)
+        for (id, updated) in [("ses_c", 9000), ("ses_d", 9500)] {
+            let file = storage + "/session/proj/" + id + ".json"
+            try FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            let session: [String: Any] = ["id": id, "directory": project, "title": id, "time": ["created": 1000, "updated": updated]]
+            try JSONSerialization.data(withJSONObject: session).write(to: URL(fileURLWithPath: file))
+        }
+        let d: LiveChat.Opencode.Source = .storage(folder: storage, session: "ses_d")
+        #expect(LiveChat.Opencode.locate(folder: project, since: since, named: nil, home: home) == d)
+        #expect(LiveChat.Opencode.locate(folder: project, since: since, named: nil, taken: [d], home: home)
+                    == .storage(folder: storage, session: "ses_c"))
+    }
 }

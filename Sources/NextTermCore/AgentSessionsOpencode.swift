@@ -369,7 +369,8 @@ extension OpencodeSessions {
 
     /// The newest session in `folder` in the older storage written at or after `since`, with when it was; or `named`'s
     /// when the storage has it.
-    static func storageSession(_ folder: String, in directory: String, since: Date, named: String?) -> (id: String, updated: Date)? {
+    static func storageSession(_ folder: String, in directory: String, since: Date, named: String?,
+                               skipping: Set<String> = []) -> (id: String, updated: Date)? {
         let fm = FileManager.default
         let sessions = (folder as NSString).appendingPathComponent("session")
         var best: (id: String, updated: Date)?
@@ -378,6 +379,7 @@ extension OpencodeSessions {
             for file in (try? fm.contentsOfDirectory(atPath: projectFolder)) ?? [] where file.hasSuffix(".json") {
                 let id = String(file.dropLast(5))
                 if let named, id != named { continue }
+                if skipping.contains(id) { continue }
                 guard let session = json(projectFolder + "/" + file), session["parentID"] == nil,
                       let cwd = session["directory"] as? String, canonicalPath(cwd) == directory else { continue }
                 let ms = AgentRecordDecoder.int((session["time"] as? [String: Any])?["updated"]) ?? 0
@@ -392,9 +394,10 @@ extension OpencodeSessions {
     /// Where the live chat of an OpenCode tab in `folder` reads its session, as the session list finds it: `named`'s
     /// (the session the agent's line resumed, or the one its title names) in the first store that holds it, else the
     /// newest session in the folder written since `since`, when the agent started, across the stores and the older
-    /// storage. Never on the main thread.
-    public static func chatSource(folder: String, since: Date, named: String?, home: String,
-                                  environment: [String: String]? = nil) -> LiveChat.Opencode.Source? {
+    /// storage. A session in `taken` is another tab's (a second agent in the same folder): never this one's newest.
+    /// Never on the main thread.
+    public static func chatSource(folder: String, since: Date, named: String?, taken: Set<LiveChat.Opencode.Source> = [],
+                                  home: String, environment: [String: String]? = nil) -> LiveChat.Opencode.Source? {
         let environment = environment ?? OpencodePaths.environment(home: home)
         let directory = canonicalPath(folder)
         let stores = OpencodePaths.databases(home: home, environment: environment)
@@ -405,10 +408,16 @@ extension OpencodeSessions {
         }
         var best: (source: LiveChat.Opencode.Source, updated: Date)?
         for path in stores {
-            guard let newest = (try? sessions(path, in: directory, subfolders: false, since: since))?.first else { continue }
+            let found: [AgentSession] = (try? sessions(path, in: directory, subfolders: false, since: since)) ?? []
+            guard let newest = found.first(where: { !taken.contains(.database(path: path, session: $0.id)) }) else { continue }
             if newest.updatedAt > (best?.updated ?? .distantPast) { best = (.database(path: path, session: newest.id), newest.updatedAt) }
         }
-        if let old = storageSession(storage, in: directory, since: since, named: nil), old.updated > (best?.updated ?? .distantPast) {
+        let takenStored: Set<String> = Set(taken.compactMap { (source: LiveChat.Opencode.Source) -> String? in
+            if case .storage(let folder, let session) = source, folder == storage { return session }
+            return nil
+        })
+        if let old = storageSession(storage, in: directory, since: since, named: nil, skipping: takenStored),
+           old.updated > (best?.updated ?? .distantPast) {
             best = (.storage(folder: storage, session: old.id), old.updated)
         }
         return best?.source
