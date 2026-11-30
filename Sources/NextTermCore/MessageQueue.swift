@@ -317,6 +317,14 @@ public struct MessageQueue: Equatable, Sendable {
         return "\(messages.count) queued" + (paused ? ", paused" : "")
     }
 
+    /// The turn row's count while one is being typed in: the others, "1 queued"; nil when that one is all there is.
+    /// The row says "Sent" for the one going, so it is not counted as waiting too.
+    public var waitingWords: String? {
+        let waiting: Int = messages.filter { $0.id != sending }.count
+        guard waiting > 0 else { return nil }
+        return "\(waiting) queued" + (paused ? ", paused" : "")
+    }
+
     /// The turn row's words with the count after them: "Working · 2 queued".
     public func withCount(_ words: String) -> String {
         guard let count = countWords else { return words }

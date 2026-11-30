@@ -791,12 +791,17 @@ final class LiveChatView: NSView {
         // The tab's queue hears the turn and the receipt of what went last from here, where the transcript is read.
         let queue = ChatQueue.existing(tab.id)
         queue?.chatSays(turn: turn, asks: asks, accepted: transcriptBound ? !state.receipts.awaitsRecord : nil)
-        let queued: String? = queue?.queue.countWords
+        let queued: String? = queue?.queue.waitingWords
+        // A message the queue is typing in, its turn not begun: "Sent" at once, not a blank row until it has gone.
+        var working = false
+        if case .working = turn { working = true }
+        let delivering: Bool = queue?.queue.sending != nil && !working && !asks
         // A message sent that the transcript has not shown yet: "Sent", then what its receipt says when nothing comes
         // (plan 050 R41). Once its record comes, the receipt is under its prompt.
-        if turn == .sent {
-            return setProgress(nil, words: state.receipts.pending(bound: transcriptBound, now: now)?.words ?? turn?.words(agent: agent) ?? "",
-                               queued: queued)
+        if turn == .sent || delivering {
+            let words: String? = delivering && turn != .sent ? TurnStatus.sent.words(agent: agent)
+                : state.receipts.pending(bound: transcriptBound, now: now)?.words ?? turn?.words(agent: agent)
+            return setProgress(nil, words: words ?? "", queued: queued)
         }
         guard let turn, case .working(let step, let silent) = turn else {
             if !workingRow.isHidden { workingRow.isHidden = true }

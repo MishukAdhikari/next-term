@@ -565,13 +565,15 @@ extension SelfTest {
         run("""
             INSERT INTO message VALUES ('msg_2', 'ses_selftest', \(later), \(later), \(json(["role": "assistant"])));
             INSERT INTO part VALUES ('prt_2', 'msg_2', 'ses_selftest', \(later), \(later), \(json(["type": "text", "text": "Reply from the store."])));
-            UPDATE session SET time_updated = \(later) WHERE id = 'ses_selftest';
+            INSERT INTO part VALUES ('prt_2f', 'msg_2', 'ses_selftest', \(later + 1), \(later + 1), \(json(["type": "step-finish", "reason": "stop"])));
+            UPDATE session SET time_updated = \(later + 1) WHERE id = 'ses_selftest';
             """)
         check(await wait(4) { says("Reply from the store.") }, "OpenCode chat: a reply written to OpenCode's store shows within a second or two",
               chat.shownBlocks.map { "\($0.content)" }.joined(separator: " | "))
 
         // The composer's message says what became of it (plan 050 R41): Accepted once the store has it, then Done
-        // when the stand-in's reply ends the turn.
+        // when the stand-in's reply ends the turn. The reply above ended its turn, so the message goes now rather
+        // than waiting in the queue as one sent mid-turn would.
         func receipt() -> ChatReceipt? {
             chat.shownBlocks.last { if case .prompt(let text) = $0.content { return text == "Also fix the title" }; return false }?.receipt
         }
