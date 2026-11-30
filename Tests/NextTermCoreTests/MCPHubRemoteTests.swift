@@ -216,7 +216,8 @@ import Testing
         listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
         listener.start(queue: .global())
         defer { listener.cancel() }
-        #expect(ready.wait(timeout: .now() + 5) == .success)
+        // A loaded CI Mac took more than 5 seconds to make a listener ready.
+        try #require(ready.wait(timeout: .now() + 60) == .success)
         let port = try #require(listener.port?.rawValue)
         let remote = MCPHubRemote(name: "plain", clientVersion: "1.0")
         let url = URL(string: "https://127.0.0.1:\(port)/mcp")!
