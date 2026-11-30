@@ -402,6 +402,10 @@ extension TerminalWindowController {
             item.state = promptBoxShown() ? .on : .off
             return activeTab != nil
         case #selector(toggleLiveChat(_:)):
+            if let editor = markdownReadingEditor {
+                item.title = editor.showsReading ? "Show Edit View" : "Show Preview"
+                return editor.canPreviewMarkdown || editor.showsReading
+            }
             let chat = liveChatState()
             item.title = chat.shown ? "Show Terminal" : "Show as Chat"
             return chat.offered

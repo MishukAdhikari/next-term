@@ -1705,6 +1705,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
             item.state = editorArea.activeEditor?.hidesEnvValues == true ? .on : .off
             return editorArea.activeEditor?.isEnvFile == true
         }
+        if item.action == #selector(toggleMarkdownReading(_:)) { return validateMarkdownReading(item) }
         if item.action == #selector(toggleMarkdownPreview(_:)) {
             let editor = editorArea.activeEditor
             item.title = editor?.markdownTooLarge == true ? "Markdown Live Preview (file too large)" : "Markdown Live Preview"
@@ -2270,6 +2271,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         let finder = GoToHeadingController()
         finder.onJump = { [weak self] line in
             guard let editor = self?.editorArea.activeEditor else { return }
+            if editor.showsReading { editor.setReading(false) }
             self?.window?.makeFirstResponder(editor.textView)
             editor.textView.go(toLine: line + 1)
         }
@@ -2801,6 +2803,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
             guard response == .alertFirstButtonReturn else { return }
             let parts = field.stringValue.split(separator: ":").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
             guard let line = parts.first else { return NSSound.beep() }
+            if editor.showsReading { editor.setReading(false) }
             window.makeFirstResponder(editor.textView)
             editor.textView.go(toLine: line, column: parts.count > 1 ? parts[1] : 1)
         }

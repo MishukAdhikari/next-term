@@ -679,6 +679,13 @@ final class CodeEditorView: NSView, NSTextViewDelegate {
     /// A Markdown file's styles and its Live Preview (up to MarkdownSyntax.previewMaxLength): nil for every other file.
     private(set) var markdown: MarkdownStyler?
     private(set) var preview: MarkdownPreview?
+    /// A Markdown file's Edit | Preview control, its Preview (made the first time it shows), the corner whose hover shows
+    /// the control over the text, and the find bars it moves below (MarkdownReadingView.swift).
+    var readingStrip: LiveChatStrip?
+    var reading: MarkdownReadingView?
+    var readingStripTop: NSLayoutConstraint?
+    var readingCorner: NSTrackingArea?
+    var readingWatches: [NSKeyValueObservation] = []
 
     init(document: EditorDocument) {
         self.document = document
@@ -772,6 +779,7 @@ final class CodeEditorView: NSView, NSTextViewDelegate {
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+        setUpReading()
 
         if document.highlighter == nil, let engine = SyntaxEngine.shared, let language = document.grammar,
            document.storage.length <= DocumentHighlighter.maxLength {
@@ -781,6 +789,11 @@ final class CodeEditorView: NSView, NSTextViewDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        updateReadingCorner()
+    }
 
     /// Soft wrap (View menu): long lines wrap at the window's edge instead of scrolling sideways.
     /// Line numbers stay on each line's first row.
@@ -839,6 +852,7 @@ final class CodeEditorView: NSView, NSTextViewDelegate {
         ruler.updateThickness()
         ruler.needsDisplay = true
         textView.needsDisplay = true
+        reading?.restyle()
     }
 
     // MARK: wrap indent

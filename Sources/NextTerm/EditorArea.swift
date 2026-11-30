@@ -156,7 +156,11 @@ final class EditorArea: NSView, TabBarViewDelegate {
         if let index = panes.firstIndex(where: { ($0 as? CodeEditorView)?.document.path == path }),
            let editor = panes[index] as? CodeEditorView {
             show(index, focus: focus, preview: preview)
-            if let line { editor.textView.go(toLine: line, column: column) }
+            // A line asked for shows in the text, not the Markdown Preview.
+            if let line {
+                if editor.showsReading { editor.setReading(false) }
+                editor.textView.go(toLine: line, column: column)
+            }
             return .opened
         }
         let document: EditorDocument
@@ -175,6 +179,7 @@ final class EditorArea: NSView, TabBarViewDelegate {
         add(editor, preview: preview)
         select(activeIndex, focus: focus)
         container.layoutSubtreeIfNeeded()
+        if line != nil, editor.showsReading { editor.setReading(false, remember: false) }
         editor.textView.go(toLine: line ?? 1, column: line == nil ? 1 : column)
         editor.refreshBaseline()
         return .opened
@@ -424,7 +429,7 @@ final class EditorArea: NSView, TabBarViewDelegate {
         if let editor = panes[index] as? CodeEditorView {
             editor.document.lastFocused = Date()
             editor.refreshBlameIfStale()
-            if focus { window?.makeFirstResponder(editor.textView) }
+            if focus { window?.makeFirstResponder(editor.focusView) }
         } else if let diff = panes[index] as? DiffPane, focus {
             window?.makeFirstResponder(diff.focusView)
         } else if let notebook = panes[index] as? NotebookPane, focus {
