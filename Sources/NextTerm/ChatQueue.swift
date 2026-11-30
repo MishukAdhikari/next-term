@@ -29,6 +29,9 @@ final class ChatQueue {
     /// After a send from the queue: the chat registers the words for their receipt.
     var onSent: ((String) -> Void)?
     private var timer: Timer?
+    /// The program in front in the tab while the queue holds anything (its process group): another in its place means
+    /// the agent the messages were for ended.
+    private var program: pid_t?
 
     private static var queues: [UUID: ChatQueue] = [:]
 
@@ -121,6 +124,7 @@ final class ChatQueue {
 
     /// The composer typed a message straight in: the next one waits for it.
     func wentDirectly(_ text: String) {
+        if program == nil, let tab { program = foreground(tab) }
         queue.wentDirectly(MessageQueue.Message(text: text), evidence: evidence())
         startTicking()
     }
@@ -171,7 +175,14 @@ final class ChatQueue {
     /// Lets the next message go when the evidence says it may, and types it.
     func pump() {
         defer { queue.active ? startTicking() : stopTicking() }
-        guard let tab, queue.active else { return }
+        guard let tab, queue.active else {
+            program = nil
+            return
+        }
+        if let now = foreground(tab) {
+            if let was = program, was != now { queue.agentEnded() }
+            program = now
+        }
         // The message open for Edit stays until it is saved.
         if let editing, queue.messages.first?.id == editing { return }
         let now = evidence()
@@ -179,8 +190,16 @@ final class ChatQueue {
         deliver(message, to: tab)
     }
 
+    /// The process group in front in a terminal tab; nil for an agent session, or when it can't be read.
+    private func foreground(_ tab: TerminalTab) -> pid_t? {
+        guard !tab.runsAgentSession else { return nil }
+        let pid: pid_t = tcgetpgrp(tab.view.process.childfd)
+        return pid > 0 ? pid : nil
+    }
+
     private func deliver(_ message: MessageQueue.Message, to tab: TerminalTab) {
-        let text: String = message.message
+        // After a send that stopped partway, only what it had not typed yet: nothing in the agent's input goes twice.
+        let text: String = message.rest
         let ready: [ChatAttachment] = message.images.compactMap { images[$0.id] }
         guard ready.count == message.images.count else {
             return queue.failed(message.id, reason: "Its images are no longer here. Edit it to add them again, or send it without them.")
@@ -201,7 +220,7 @@ final class ChatQueue {
         } else {
             let sent: [UUID] = message.images.map(\.id)
             tab.sendComposer(text: text, images: ready.compactMap(\.image), names: ready.map(\.name), partway: { [weak self] went in
-                self?.queue.partlySent(message.id, images: went.images)
+                self?.queue.partlySent(message.id, images: went.images, text: went.text)
                 for id in sent.prefix(went.images) { self?.images[id] = nil }
             }) { [weak self] note in
                 guard let self else { return }

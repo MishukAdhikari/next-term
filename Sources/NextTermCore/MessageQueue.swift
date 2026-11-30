@@ -29,6 +29,9 @@ public struct MessageQueue: Equatable, Sendable {
         public var failure: String?
         /// Send now: it goes as soon as the agent can take input.
         public var urgent = false
+        /// What of `message` a send that stopped partway typed already (a ⌃V send types the text before Return): the
+        /// next try types only what follows it, so nothing in the agent's input goes twice. Empty for none.
+        public var typed = ""
 
         public init(id: UUID = UUID(), text: String, preamble: String = "", comments: Int = 0, images: [Image] = [],
                     failure: String? = nil) {
@@ -45,6 +48,10 @@ public struct MessageQueue: Equatable, Sendable {
             guard !preamble.isEmpty else { return text }
             return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? preamble : preamble + "\n\n" + text
         }
+
+        /// What the next try types: what follows the part already typed, or the whole message when it no longer begins
+        /// with that part (Edit changed it).
+        public var rest: String { ImagePaste.ControlVProgress(text: typed).remainingText(message) }
 
         /// Whether a prompt record will come for it: a slash command or a `!` line is the agent's screen's to answer.
         public var expectsRecord: Bool { DeliveryLog.receipts(message) || !images.isEmpty }
@@ -203,10 +210,11 @@ public struct MessageQueue: Equatable, Sendable {
         paused = true
     }
 
-    /// Resume: a failed message is tried again.
+    /// Resume: a failed message is tried again, and a note a restart left on another (its images were not kept) is
+    /// read: the user said go.
     public mutating func resume() {
         paused = false
-        if !messages.isEmpty { messages[0].failure = nil }
+        for index in messages.indices { messages[index].failure = nil }
     }
 
     /// The last message, for ↑ in an empty composer.
@@ -220,10 +228,18 @@ public struct MessageQueue: Equatable, Sendable {
     /// paused, when its record never came.
     public mutating func next(_ evidence: Evidence) -> Message? {
         advanceFlight(evidence)
-        guard sending == nil, flight == nil, !paused, let first = messages.first, first.failure == nil else { return nil }
+        guard sending == nil, !paused, let first = messages.first else { return nil }
+        // A message that says why it did not go waits for the user: the queue shows it paused, with Resume.
+        if first.failure != nil {
+            paused = true
+            return nil
+        }
+        // Send now, for an agent that takes a prompt while it works: it goes in the turn, and waits there; even in the
+        // turn of the one that went before, once that one was accepted.
+        let inTurn: Bool = first.urgent && evidence.midTurn
+        if let flight, !(inTurn && flight.acceptedAt != nil) { return nil }
         guard evidence.canType, !evidence.asks else { return nil }
-        // Send now, for an agent that takes a prompt while it works: it goes in the turn, and waits there.
-        if evidence.busy && !(first.urgent && evidence.midTurn) { return nil }
+        if evidence.busy && !inTurn { return nil }
         sending = first.id
         return first
     }
@@ -247,10 +263,23 @@ public struct MessageQueue: Equatable, Sendable {
         paused = true
     }
 
-    /// Part of it went before typing stopped (images that are in the agent's input now): they go from the message.
-    public mutating func partlySent(_ id: UUID, images gone: Int) {
-        guard gone > 0, let index = messages.firstIndex(where: { $0.id == id }) else { return }
-        messages[index].images.removeFirst(min(gone, messages[index].images.count))
+    /// Part of it went before typing stopped (images that are in the agent's input now, the text typed before Return):
+    /// the images go from the message, and the text typed is kept so the next try types only the rest. `text` is what
+    /// that send typed (the rest, on a try after an earlier stop).
+    public mutating func partlySent(_ id: UUID, images gone: Int, text: String = "") {
+        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
+        if gone > 0 { messages[index].images.removeFirst(min(gone, messages[index].images.count)) }
+        if !text.isEmpty {
+            let before = ImagePaste.ControlVProgress(text: messages[index].typed)
+            messages[index].typed = before.then(ImagePaste.ControlVProgress(text: text), of: messages[index].message).text
+        }
+    }
+
+    /// The program the queue was for ended (the agent quit, a shell took its place): no turn is left to wait for, so
+    /// the message in flight is finished with; and what waits is paused, never typed into whatever runs there now.
+    public mutating func agentEnded() {
+        flight = nil
+        if !messages.isEmpty { paused = true }
     }
 
     /// Words of the "No result seen" failure.

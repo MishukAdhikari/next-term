@@ -204,6 +204,77 @@ import Testing
         #expect(queue.messages[0].images.map(\.name) == ["b.png"])
     }
 
+    @Test func textTypedBeforeAStopIsNotTypedAgain() {
+        var queue = MessageQueue()
+        queue.enqueue(.init(text: "look at this", preamble: "Review", comments: 1, images: [.init(id: UUID(), name: "a.png")]))
+        let message = queue.next(at(0))!
+        #expect(message.rest == "Review\n\nlook at this")
+        // The image and the text went; Return did not.
+        queue.partlySent(message.id, images: 1, text: message.rest)
+        queue.failed(message.id, reason: "stopped")
+        #expect(queue.messages[0].images.isEmpty && queue.messages[0].rest.isEmpty)
+        // A text typed only in part over two tries joins up.
+        var twice = MessageQueue()
+        twice.enqueue(.init(text: "abcdef"))
+        let id = twice.messages[0].id
+        twice.partlySent(id, images: 0, text: "abc")
+        #expect(twice.messages[0].rest == "def")
+        twice.partlySent(id, images: 0, text: "def")
+        #expect(twice.messages[0].rest.isEmpty)
+        // Edit that changes the start: it goes whole, as now written.
+        twice.replace(id, text: "xyz", images: [])
+        #expect(twice.messages[0].rest == "xyz")
+    }
+
+    @Test func resumeReadsEveryNoteAndAFailedFirstShowsThePause() {
+        let saved: [MessageQueue.Saved] = [.init(text: "one", images: 1), .init(text: "two", images: 2), .init(text: "three")]
+        var queue = MessageQueue.restored(saved)
+        #expect(queue.paused && queue.messages[1].failure != nil)
+        // Resume: every restart note is read, and they go in order, none stalling behind a note.
+        queue.resume()
+        #expect(queue.messages.allSatisfy { $0.failure == nil })
+        let went = run(&queue, [at(0), at(3), at(6), at(9), at(12)])
+        #expect(went == ["one", "two", "three"])
+        // A first message that says why it did not go (Send now moved another before it) pauses the queue, so Resume
+        // shows, rather than waiting unseen.
+        var stalled = MessageQueue.restored([.init(text: "a", images: 1), .init(text: "b")])
+        stalled.sendNow(stalled.messages[1].id)
+        #expect(!stalled.paused)
+        let b = stalled.next(at(0))!
+        stalled.typed(b.id, evidence: at(0))
+        #expect(stalled.next(at(6)) == nil && stalled.paused)
+    }
+
+    @Test func sendNowGoesInTheTurnOfTheOneBeforeOnceThatWasAccepted() {
+        var queue = queued(["one", "two", "three"])
+        let one = queue.next(at(0))!
+        queue.typed(one.id, evidence: at(0))
+        let three = queue.messages[1].id
+        queue.sendNow(three)
+        // Not accepted yet: it waits.
+        #expect(queue.next(at(0.5, working: true, accepted: false, midTurn: true)) == nil)
+        // Accepted, its turn running: an agent that takes a prompt while it works takes the one sent now.
+        #expect(queue.next(at(1, working: true, accepted: true, midTurn: true))?.id == three)
+        // Another agent waits for the turn's end.
+        var other = queued(["one", "two"])
+        let first = other.next(at(0))!
+        other.typed(first.id, evidence: at(0))
+        other.sendNow(other.messages[0].id)
+        #expect(other.next(at(1, working: true, accepted: true)) == nil)
+    }
+
+    @Test func theAgentEndingFinishesTheFlightAndPausesWhatWaits() {
+        var queue = MessageQueue()
+        queue.wentDirectly(.init(text: "bye"), evidence: at(0))
+        queue.agentEnded()
+        #expect(queue.flight == nil && !queue.paused && !queue.holds(at(0.1)))
+        var waiting = queued(["one", "two"])
+        let one = waiting.next(at(0))!
+        waiting.typed(one.id, evidence: at(0))
+        waiting.agentEnded()
+        #expect(waiting.flight == nil && waiting.paused && waiting.next(at(1)) == nil)
+    }
+
     @Test func aDirectSendIsInFlightSoTheNextWaits() {
         var queue = MessageQueue()
         #expect(!queue.holds(at(0)))
