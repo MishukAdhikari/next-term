@@ -110,6 +110,43 @@ import Testing
         #expect(spent(saved) == 2410 && spent(fresh) == 2410)
     }
 
+    @Test func aLongSessionIsReadInStepsNeverWhole() throws {
+        let dir = try folder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("s.jsonl")
+        // About 12 MB: many readSteps, each line a message counted once, with chat-sized filler between them.
+        let filler = #"{"type":"user","message":{"content":""# + String(repeating: "x", count: 3000) + #""}}"#
+        var text = ""
+        let count = 3500
+        for index in 0..<count {
+            text += Self.assistant("m\(index)", input: 2, output: 1) + "\n" + filler + "\n"
+        }
+        let bytes = Data(text.utf8)
+        try bytes.write(to: file)
+        #expect(bytes.count > 30 * AgentFileTail.readStep)
+        let longest = max(filler.utf8.count, Self.assistant("m\(count)", input: 2, output: 1).utf8.count) + 1
+
+        var whole = AgentFileTail(format: .claude, projections: [TokenSpend(kind: .claude)])
+        let read = whole.read(path: file.path)
+        #expect(read.bytes == bytes.count && whole.offset == bytes.count)
+        #expect(spent(whole) == count * 3)
+        // Never more than one step and the line it ends held at once, however long the file.
+        #expect(whole.peakHeld <= AgentFileTail.readStep + longest)
+
+        // The chat's start, a fixed size before the end, reads only that much, in steps too.
+        var last = AgentFileTail(format: .claude, start: .last(1_048_576), projections: [AgentUsage.Fold(format: .claude)])
+        #expect(last.read(path: file.path).bytes == 1_048_576)
+        #expect(last.peakHeld <= AgentFileTail.readStep + longest)
+
+        // A tail catching up to another stops where it is told, also in steps.
+        var catchUp = AgentFileTail(format: .claude, projections: [TokenSpend(kind: .claude)])
+        let half = bytes.count / 2
+        #expect(catchUp.read(path: file.path, upTo: half).bytes == half && catchUp.offset == half)
+        #expect(catchUp.peakHeld <= AgentFileTail.readStep + longest)
+        catchUp.read(path: file.path)
+        #expect(spent(catchUp) == count * 3)
+    }
+
     @Test func aTailStartsAfterTheLineItsStartFallsIn() throws {
         let dir = try folder()
         defer { try? FileManager.default.removeItem(at: dir) }

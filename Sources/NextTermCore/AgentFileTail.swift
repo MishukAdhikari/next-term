@@ -212,9 +212,17 @@ public struct AgentFileTail: Sendable {
         for index in projections.indices { projections[index].reset() }
     }
 
+    /// The most bytes one step of `read` takes from the file: a long file, such as a whole session counted from its first
+    /// byte, is read in steps of this many, each fed and let go before the next, never held whole.
+    public static let readStep = 262_144
+
+    /// For the tests: the most bytes held at once while reading, the step read plus the line still waiting for its end.
+    public private(set) var peakHeld = 0
+
     /// Reads what the file at `path` gained since the last read. A file shorter than where the reading is, or another
     /// file in its place, starts again: the projections are reset and the reading goes back to `start`. Nothing is read
     /// from a file that cannot be opened. `upTo`: read no further than this byte, for a tail catching up to another.
+    /// The bytes are read in steps of `readStep` into one buffer, so a long file is never in memory whole.
     @discardableResult
     public mutating func read(path: String, upTo limit: Int? = nil) -> Read {
         guard let handle = FileHandle(forReadingAtPath: path) else { return Read(bytes: 0, reset: false) }
@@ -233,9 +241,22 @@ public struct AgentFileTail: Sendable {
             windowStart = offset == 0 ? 0 : nil
         }
         guard size > offset else { return Read(bytes: 0, reset: restarted) }
-        guard (try? handle.seek(toOffset: UInt64(offset))) != nil,
-              let data = try? handle.read(upToCount: size - offset), !data.isEmpty else { return Read(bytes: 0, reset: restarted) }
-        feed(data)
-        return Read(bytes: data.count, reset: restarted)
+        let descriptor = handle.fileDescriptor
+        var step = Data(count: min(Self.readStep, size - offset))
+        var total = 0
+        while offset < size {
+            let want = min(step.count, size - offset)
+            let at = off_t(offset)
+            let got: Int = step.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return pread(descriptor, base, want, at)
+            }
+            if got < 0, errno == EINTR { continue }
+            guard got > 0 else { break }
+            peakHeld = max(peakHeld, got + buffer.waiting)
+            feed(step.prefix(got))
+            total += got
+        }
+        return Read(bytes: total, reset: restarted)
     }
 }
