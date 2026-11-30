@@ -310,8 +310,10 @@ extension SelfTest {
         defer { c.remove(tab) }
         guard await wait(20, { tab.status.integrated }) else { return check(false, "OpenCode notices: the stand-in's tab starts its shell") }
         let mine: () -> [UNNotificationRequest] = { app.testNotifications.filter { $0.identifier == tab.id.uuidString } }
+        // Under the agent's name, as its chat's header says it: "OpenCode".
+        let name = AgentIdentity.of(program: "opencode")?.name ?? "OpenCode"
         let says: (String) -> (UNNotificationRequest) -> Bool = { body in
-            { request in request.content.title == "opencode" && request.content.body == body }
+            { request in request.content.title == name && request.content.body == body }
         }
         let shown: () -> String = { mine().suffix(3).map { "\($0.content.title) | \($0.content.body)" }.joined(separator: " || ") }
         /// Nothing more is posted for the tab in `seconds`.
