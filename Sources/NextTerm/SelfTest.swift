@@ -732,6 +732,7 @@ enum SelfTest {
             try? FileManager.default.removeItem(at: pasteDir)
             return
         case "liveChat": return await liveChatChecks() // an agent tab's live chat view (plan 041)
+        case "everyday": return await everydayChecks() // the owner's everyday-use scenarios for the chat (plan 050)
         case "agentChat": return await agentChatChecks() // an agent session as a chat, from its journal (plan 047)
         case "pinnedTabs": return await pinnedTabsChecks() // pinned tabs: first, the pin, bulk closes leave them, ⌘W asks
         case "contextGauge": return await contextGaugeChecks() // an agent tab's context gauge and tooltip line
