@@ -31,17 +31,18 @@ public enum TokenBudget {
     }
 }
 
-/// A session's tokens so far, read from its transcript as it grows: Claude Code's each message's fresh input, cache
-/// writes and output (cache reads apart, as a budget counts them), each message once though its usage repeats on every
-/// record of it; Codex's own running total (total_token_usage), its cached input apart. Feed it what was appended.
-public struct TokenSpend: Sendable {
+/// A session's tokens so far, folded from its transcript's records (plan 050 KTD5) as it grows: Claude Code's each
+/// message's fresh input, cache writes and output (cache reads apart, as a budget counts them), each message once though
+/// its usage repeats on every record of it; Codex's own running total (total_token_usage), its cached input apart.
+/// Feed it what was appended, or let an `AgentFileTail` feed it records.
+public struct TokenSpend: AgentRecordProjection {
     public let kind: AgentTranscript.Kind
     /// Claude: each message's tokens by id (the last record of it wins).
     private var messages: [String: Int] = [:]
     private var unnamed = 0
     /// Codex: the last running total read.
     private var codexTotal = 0
-    private var rest = Data()
+    private var lines = AgentLineBuffer()
 
     public init(kind: AgentTranscript.Kind) { self.kind = kind }
 
@@ -50,35 +51,46 @@ public struct TokenSpend: Sendable {
         switch kind {
         case .claude: return messages.values.reduce(unnamed, +)
         case .codex: return codexTotal
+        case .commandCode, .opencode: return 0
         }
     }
 
+    /// Only the lines that can carry it are decoded; Command Code's tokens are not counted for a budget.
+    public var markers: [Data]? {
+        switch kind {
+        case .claude: return [Data("\"usage\"".utf8)]
+        case .codex: return [Data("\"token_count\"".utf8)]
+        case .commandCode, .opencode: return []
+        }
+    }
+
+    /// Feeds the bytes appended to the transcript; a line not yet ended waits for the rest of it.
     public mutating func feed(_ data: Data) {
-        rest.append(data)
-        while let end = rest.firstIndex(of: 0x0A) {
-            let line = rest[rest.startIndex..<end]
-            rest = Data(rest[rest.index(after: end)...])
-            take(line)
+        let markers = self.markers ?? []
+        for (_, line) in lines.lines(data) where markers.contains(where: { line.range(of: $0) != nil }) {
+            for record in AgentRecordDecoder.records(line: line, format: kind) { take(record) }
         }
     }
 
-    private mutating func take(_ line: Data) {
-        // Cheap check before parsing: only the lines that can carry it.
-        let marker = kind == .claude ? Data("\"usage\"".utf8) : Data("\"token_count\"".utf8)
-        guard line.range(of: marker) != nil,
-              let record = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else { return }
+    public mutating func take(_ record: AgentRecord) {
+        guard case .usage(let usage) = record.kind else { return }
         switch kind {
         case .claude:
-            guard record["type"] as? String == "assistant", let message = record["message"] as? [String: Any],
-                  let usage = message["usage"] as? [String: Any] else { return }
-            let tokens = Self.int(usage["input_tokens"]) + Self.int(usage["cache_creation_input_tokens"]) + Self.int(usage["output_tokens"])
-            if let id = message["id"] as? String { messages[id] = tokens } else { unnamed += tokens }
+            guard let last = usage.last else { return }
+            let tokens = last.input + last.cacheWritten + last.output
+            if let id = usage.messageID { messages[id] = tokens } else { unnamed += tokens }
         case .codex:
-            guard let payload = record["payload"] as? [String: Any], payload["type"] as? String == "token_count",
-                  let info = payload["info"] as? [String: Any], let total = info["total_token_usage"] as? [String: Any] else { return }
-            codexTotal = max(0, Self.int(total["input_tokens"]) - Self.int(total["cached_input_tokens"])) + Self.int(total["output_tokens"])
+            guard let total = usage.total else { return }
+            codexTotal = total.input + total.output
+        case .commandCode, .opencode:
+            return
         }
     }
 
-    private static func int(_ value: Any?) -> Int { (value as? NSNumber)?.intValue ?? 0 }
+    public mutating func reset() {
+        messages = [:]
+        unnamed = 0
+        codexTotal = 0
+        lines.clear()
+    }
 }

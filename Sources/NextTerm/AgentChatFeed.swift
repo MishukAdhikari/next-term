@@ -5,7 +5,8 @@ import NextTermCore
 /// The chat of one agent session tab (plan 047 U3): the journal `nxtrm agent` writes as its session changes, named in its
 /// report (AgentSessionSocket), replayed into a session of the app's own. The file is watched for what is appended (a
 /// file event, the session's report of a new journal, and a slow look for one) and read off the main thread from where
-/// the last read ended. Every text is masked as it is read. Nothing is read until a chat view asks.
+/// the last read ended. Every text is masked as it is read. Nothing is read until a chat view asks. A thought is timed
+/// as it streams in, from the read that first showed it to the last that made it longer ("Thought for 12 s").
 @MainActor
 final class AgentChatFeed {
     let tabID: UUID
@@ -15,6 +16,10 @@ final class AgentChatFeed {
     private(set) var session = ACPSession()
     /// Called on the main thread after the session changed; `reset` when it started again (a new journal).
     var onChange: ((_ reset: Bool) -> Void)?
+    /// Each thought's length in seconds as it streamed in, by item index (ChatTranscript.blocks' `thoughtTimes`).
+    private(set) var thoughtTimes: [Int: TimeInterval] = [:]
+    /// When each thought still streaming was first read.
+    private var thoughtStarts: [Int: TimeInterval] = [:]
 
     private var reader = ACPSessionJournal.Reader()
     private var offset = 0
@@ -31,15 +36,13 @@ final class AgentChatFeed {
     /// Starts following the tab's journal.
     func start() {
         guard timer == nil else { return }
-        schedule(every: Self.finding)
+        schedule(every: Self.fallback)
         look()
     }
 
-    /// How often the tab's report is looked at until it names a journal.
-    private static let finding: TimeInterval = 1
-    /// How often once it has: the file event drives the reads, and a new journal is followed as soon as the session
-    /// reports it (AgentChatWatch.journalReported); this is only the fallback.
-    private static let following: TimeInterval = 5
+    /// How often the tab's report is looked at: the file event drives the reads, and a journal, the first or a new
+    /// one, is followed as soon as the session reports it (AgentChatWatch.journalReported); this is only the fallback.
+    private static let fallback: TimeInterval = 5
 
     /// The look's clock, at `interval`, replacing the one before.
     private func schedule(every interval: TimeInterval) {
@@ -62,15 +65,13 @@ final class AgentChatFeed {
     /// Follows the journal the tab's session reports now (a new one when the session started again), then reads.
     fileprivate func look() {
         let reported = AgentSessionSocket.reports[tabID]?.journal
-        if let timer {
-            let interval = reported == nil ? Self.finding : Self.following
-            if timer.timeInterval != interval { schedule(every: interval) }
-        }
         if reported != path {
             path = reported
             reader = ACPSessionJournal.Reader()
             offset = 0
             session = ACPSession()
+            thoughtTimes = [:]
+            thoughtStarts = [:]
             source?.cancel()
             source = nil
             if let reported { watch(reported) }
@@ -127,13 +128,32 @@ final class AgentChatFeed {
         reading = false
         guard path == self.path else { return }
         self.reader = reader
+        let before = self.session.items
         self.session = session
         offset += read
+        if changed { time(before: before, after: session.items, now: ProcessInfo.processInfo.systemUptime) }
         if changed { onChange?(false) }
         if again {
             again = false
             self.read()
         }
+    }
+}
+
+extension AgentChatFeed {
+    /// Times the thoughts a read changed: one new is started, one that grew is as long as from its start to now. Only
+    /// the items from the last one before the read on can have changed.
+    fileprivate func time(before: [ACPSession.Item], after: [ACPSession.Item], now: TimeInterval) {
+        for index in max(0, before.count - 1)..<after.count {
+            guard case .thought(let text) = after[index] else { continue }
+            if index < before.count, case .thought(let was) = before[index] {
+                guard was != text, let start = thoughtStarts[index] else { continue }
+                thoughtTimes[index] = now - start
+            } else {
+                thoughtStarts[index] = now
+            }
+        }
+        thoughtStarts = thoughtStarts.filter { $0.key >= after.count - 1 }
     }
 }
 
@@ -147,6 +167,9 @@ enum AgentChatWatch {
         tab.status.running && tab.status.program == CommandClassifier.agentSessionProgram
             && AgentSessionSocket.reports[tab.id]?.journal != nil
     }
+
+    /// The tab's feed, if its chat view started one; never starts one.
+    static func existingFeed(_ tabID: UUID) -> AgentChatFeed? { feeds[tabID] }
 
     /// The feed of `tab`, started on first use.
     static func feed(for tab: TerminalTab) -> AgentChatFeed {

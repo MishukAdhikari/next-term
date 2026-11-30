@@ -365,6 +365,8 @@ enum RestoreBuild {
             record.id = id
             record.pending = plan.pending
             tab.restoredRecord = record
+            // Its queued messages come back paused (plan 050): nothing goes on its own after a restart.
+            if let queued = pane.queued { ChatQueue.restore(tab, queued) }
             if let name = pane.scrollback, let text = scrollback[name], let savedAt { tab.restoredScrollback = (text, savedAt) }
             tab.restoreNote = plan.note.shownBeforeShell()
             tabs[pane.id] = tab

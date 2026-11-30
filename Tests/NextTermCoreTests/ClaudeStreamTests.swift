@@ -101,6 +101,24 @@ import Testing
         #expect(session.tools["toolu_w"]?.changes.first?.path == "/project/new.py")
     }
 
+    /// The change row stays when the result comes, with the counts of Claude Code's own patch (plan 050 U7).
+    @Test func aResultKeepsTheChangeWithThePatchsCounts() {
+        let old = (1...30).map { "line \($0)" }.joined(separator: "\\n")
+        let new = old.replacingOccurrences(of: "line 12", with: "line twelve")
+        let (session, _) = session([
+            #"{"type":"assistant","message":{"id":"msg_6","role":"assistant","content":[{"type":"tool_use","id":"toolu_e","name":"Edit","input":{"file_path":"/project/a.txt","old_string":"OLD","new_string":"NEW"}}]},"parent_tool_use_id":null}"#
+                .replacingOccurrences(of: "OLD", with: old).replacingOccurrences(of: "NEW", with: new),
+            #"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_e","type":"tool_result","content":"The file has been updated."}]},"parent_tool_use_id":null}"#,
+            #"{"type":"assistant","message":{"id":"msg_7","role":"assistant","content":[{"type":"tool_use","id":"toolu_w","name":"Write","input":{"file_path":"/project/c.json","content":"{\n  \"a\": 2\n}"}}]},"parent_tool_use_id":null}"#,
+            #"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_w","type":"tool_result","content":"Updated."}]},"parent_tool_use_id":null,"tool_use_result":{"type":"update","filePath":"/project/c.json","structuredPatch":[{"oldStart":1,"oldLines":3,"newStart":1,"newLines":3,"lines":[" {","-  \"a\": 1","+  \"a\": 2"," }"]}]}}"#,
+        ])
+        #expect(session.tools["toolu_e"]?.status == .completed)
+        #expect(session.tools["toolu_e"]?.output == "The file has been updated.")
+        #expect(session.tools["toolu_e"]?.changes == [.init(path: "/project/a.txt", added: 1, removed: 1, created: false)])
+        #expect(session.tools["toolu_w"]?.changes == [.init(path: "/project/c.json", added: 1, removed: 1, created: false)])
+        #expect(session.tools["toolu_w"]?.output == "Updated.")
+    }
+
     @Test func todoWriteGivesThePlanAndNoToolCall() {
         let (session, _) = session([
             #"{"type":"assistant","message":{"id":"msg_6","role":"assistant","content":[{"type":"tool_use","id":"toolu_t","name":"TodoWrite","input":{"todos":[{"content":"Find the bug","status":"completed","activeForm":"Finding"},{"content":"Fix it","status":"in_progress","activeForm":"Fixing"},{"content":"Test","status":"pending","activeForm":"Testing"}]}}]},"parent_tool_use_id":null}"#,
@@ -296,7 +314,8 @@ import Testing
         #expect(decode(&stream, "Loading plugins...") == .ignore)
         #expect(decode(&stream, "") == .ignore)
         #expect(decode(&stream, #"{"type":"rate_limit_event","rate_limit_info":{}}"#) == .ignore)
-        #expect(decode(&stream, #"{"type":"system","subtype":"compact_boundary"}"#) == .ignore)
+        #expect(decode(&stream, #"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1767261000}}"#) == .ignore)
+        #expect(decode(&stream, #"{"type":"system","subtype":"status","status":"compacting"}"#) == .ignore)
         #expect(decode(&stream, #"[1,2]"#) == .ignore)
     }
 
@@ -321,6 +340,22 @@ import Testing
         #expect(line["message"]?["role"]?.string == "user")
         #expect(line["message"]?["content"]?.string == "two\nlines")
         #expect(line["parent_tool_use_id"] == .null)
+    }
+
+    @Test func aPromptWithAnImageIsAnImageBlockThenTheText() {
+        var stream = ClaudeStream()
+        let image = SessionImage(path: "/tmp/x/01-shot.png", name: "shot.png", mediaType: "image/png", data: Data([1, 2, 3]))
+        let line = object(stream.userMessage("what is this", images: [image]))
+        let content: [ACPWire.Value] = line["message"]?["content"]?.array ?? []
+        #expect(content.count == 2)
+        #expect(content.first?["type"]?.string == "image")
+        #expect(content.first?["source"]?["type"]?.string == "base64")
+        #expect(content.first?["source"]?["media_type"]?.string == "image/png")
+        #expect(content.first?["source"]?["data"]?.string == Data([1, 2, 3]).base64EncodedString())
+        #expect(content.last == .object(["type": .string("text"), "text": .string("what is this")]))
+        // An image alone: no empty text block.
+        let alone = object(stream.userMessage("", images: [image]))
+        #expect(alone["message"]?["content"]?.array?.count == 1)
     }
 
     @Test func interruptAndInitializeGoWithFreshRequestIDs() {
@@ -433,5 +468,35 @@ import Testing
         #expect(AgentSessionVersion.parse("claude 2.2.0-beta.1\nmore") == "2.2.0-beta.1")
         #expect(AgentSessionVersion.parse("Usage: claude [options]") == nil)
         #expect(AgentSessionVersion.parse("") == nil)
+    }
+
+    // MARK: Live progress (plan 050 R25)
+
+    @Test func toolProgressUpdatesTheRunningToolsElapsedTime() {
+        let use = #"{"type":"assistant","message":{"id":"msg_9","role":"assistant","content":[{"type":"tool_use","id":"toolu_9","name":"Bash","input":{"command":"swift build -c release"}}]},"parent_tool_use_id":null}"#
+        func progress(_ seconds: Double) -> String {
+            #"{"type":"tool_progress","tool_use_id":"toolu_9","tool_name":"Bash","parent_tool_use_id":null,"elapsed_time_seconds":\#(seconds),"uuid":"u","session_id":"s"}"#
+        }
+        let (running, events) = session([use, progress(3.2), progress(134.6)])
+        #expect(running.tools["toolu_9"]?.elapsed == 134.6)
+        #expect(running.tools["toolu_9"]?.status == .inProgress)
+        guard case .updates(let updates) = events[1] else { Issue.record("no update"); return }
+        #expect(updates.first?["update"]?["sessionUpdate"]?.string == ACPSession.progressKind)
+
+        // Once the call ended, a late report changes nothing; a line with no call or time is not shown.
+        let result = #"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_9","type":"tool_result","content":"ok","is_error":false}]},"parent_tool_use_id":null}"#
+        let ended = session([use, progress(3), result, progress(9)]).0
+        #expect(ended.tools["toolu_9"]?.elapsed == 3)
+        #expect(ended.tools["toolu_9"]?.status == .completed)
+        var stream = ClaudeStream()
+        #expect(decode(&stream, #"{"type":"tool_progress","tool_name":"Bash"}"#) == .ignore)
+    }
+
+    @Test func aHiddenCallsProgressIsNotShown() {
+        let todo = #"{"type":"assistant","message":{"id":"msg_8","role":"assistant","content":[{"type":"tool_use","id":"toolu_8","name":"TodoWrite","input":{"todos":[]}}]},"parent_tool_use_id":null}"#
+        let progress = #"{"type":"tool_progress","tool_use_id":"toolu_8","tool_name":"TodoWrite","parent_tool_use_id":null,"elapsed_time_seconds":2}"#
+        let (session, events) = session([todo, progress])
+        #expect(events[1] == .ignore)
+        #expect(session.tools["toolu_8"] == nil)
     }
 }

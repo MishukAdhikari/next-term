@@ -75,6 +75,8 @@ public struct NotificationSettings: Equatable, Sendable {
     public var sound = true
     /// "A program’s own bell or notification (OSC 9/777)".
     public var programAlerts = true
+    /// Settings › Notifications › Attention: the local attention metrics are collected (AttentionLog). Off deletes them.
+    public var attention = true
 
     /// Where each is kept in the defaults.
     public enum Key {
@@ -84,7 +86,8 @@ public struct NotificationSettings: Equatable, Sendable {
         public static let threshold = "notifyThresholdSeconds"
         public static let sound = "notificationSound"
         public static let programAlerts = "notifyProgramAlerts"
-        public static let all = [decisions, agentFinished, commands, threshold, sound, programAlerts]
+        public static let attention = "attentionMetrics"
+        public static let all = [decisions, agentFinished, commands, threshold, sound, programAlerts, attention]
     }
 
     public init() {}
@@ -97,6 +100,7 @@ public struct NotificationSettings: Equatable, Sendable {
         threshold = WorkThreshold(rawValue: defaults.integer(forKey: Key.threshold)) ?? .standard
         sound = defaults.object(forKey: Key.sound) as? Bool ?? true
         programAlerts = defaults.object(forKey: Key.programAlerts) as? Bool ?? true
+        attention = defaults.object(forKey: Key.attention) as? Bool ?? true
     }
 
     /// Whether `notice` becomes a notification. Never for the tab you are looking at (`tabVisible`: the

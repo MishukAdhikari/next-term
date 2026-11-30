@@ -31,6 +31,27 @@ import Testing
         ])
     }
 
+    @Test func peekTakesOnlyTheConversationsRecordsFromTheDecoder() {
+        let lines = [
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Half a reco",
+            #"{"type":"user","message":{"role":"user","content":"Tidy the README"}}"#,
+            #"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"A subagent's words"}]}}"#,
+            #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Plan it"},{"type":"text","text":"Done."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
+            #"{"type":"user","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}}"#,
+            #"{"type":"system","subtype":"informational","content":"A notice"}"#,
+            #"{"type":"ai-title","title":"README"}"#,
+        ]
+        let turns = AgentTranscript.turns(tail: Data((lines.joined(separator: "\n") + "\n").utf8), kind: .claude)
+        // The cut first line, the subagent, the thought, the image alone and the notice are not turns.
+        #expect(turns == [
+            AgentTranscript.Turn(role: .user, text: "Tidy the README"),
+            AgentTranscript.Turn(role: .agent, text: "Done.", tools: 1),
+        ])
+        // A tail of bookkeeping alone still reads: a conversation with no turns, not an unparsed one.
+        let bookkeeping = "cut\n" + #"{"type":"ai-title","title":"README"}"# + "\n"
+        #expect(AgentTranscript.turns(tail: Data(bookkeeping.utf8), kind: .claude) == [])
+    }
+
     @Test func aTailWithNoWholeLineIsNoConversation() {
         #expect(AgentTranscript.turns(tail: Data("half a line".utf8), kind: .claude) == nil)
         #expect(AgentTranscript.turns(tail: Data("cut\nnot json either\n".utf8), kind: .codex) == nil)

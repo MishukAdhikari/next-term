@@ -529,15 +529,18 @@ public enum GitRunner {
     /// Output goes to a temporary file, not a pipe. A pipe's end is inherited by any process started at
     /// the same moment (another git, or a new tab's shell, which can live for days), and the end of the
     /// output would never arrive while it is open. A file has no end to wait for: the exit is enough.
-    /// `environment` is added last, over the defaults. `input` is the standard input, from a file too.
+    /// `environment` is added last, over the defaults. `input` is the standard input, from a file too. `directory` is the
+    /// working directory, for a program with no `-C` (gh).
     static func run(_ executable: String, _ arguments: [String], timeout: TimeInterval,
-                    acceptedStatus: Set<Int32> = [0], environment: [String: String] = [:], input: Data? = nil) -> Data? {
+                    acceptedStatus: Set<Int32> = [0], environment: [String: String] = [:], input: Data? = nil,
+                    directory: String? = nil) -> Data? {
         if let flag = arguments.firstIndex(of: "-C"), flag + 1 < arguments.count {
             runCounts.add(arguments[flag + 1], Array(arguments[(flag + 2)...]))
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
+        if let directory { process.currentDirectoryURL = URL(fileURLWithPath: directory) }
         // Inherited GIT_* variables (GIT_DIR, GIT_INDEX_FILE, GIT_WORK_TREE from the shell that launched
         // the app) would point every command at the wrong repository: start from a clean slate.
         var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }

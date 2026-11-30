@@ -48,8 +48,8 @@ final class AgentPlaces {
     /// The agents' session records, followed as they grow.
     private var records = SessionRecords()
     private var missingTranscripts: [String: Date] = [:]
-    /// Command Code's session file for each agent run (by tab id), and when it was last looked for.
-    private var commandCodeFiles: [String: (startedAt: Date, path: String?, looked: Date)] = [:]
+    /// When each Command Code or OpenCode run (by tab id) last looked for its session and found none.
+    private var sessionLooks: [String: (startedAt: Date, looked: Date)] = [:]
 
     /// The moment this version first followed what agents write, kept once: what they did before it is the baseline,
     /// never offered.
@@ -248,6 +248,8 @@ final class AgentPlaces {
         let startedAt: Date
         let working: Bool
         let shellFolder: String
+        /// OpenCode's session as its line resumed it or its title names it.
+        var named: String? = nil
     }
 
     private func tick() {
@@ -266,10 +268,12 @@ final class AgentPlaces {
                 let agent = AgentKind(program: status.program) ?? AgentKind(program: CommandClassifier.programName(status.expandedCommand))
                 probes.append(Probe(key: tab.id.uuidString, title: tab.title, agent: agent, pid: pid,
                                     startedAt: SessionStore.startDate(of: tab, since: since), working: status.state == .working,
-                                    shellFolder: tab.directory))
+                                    shellFolder: tab.directory,
+                                    named: agent == .opencode ? tab.shownSessionID ?? tab.localAgent?.resumedID(in: status.command) : nil))
             }
         }
         guard !probes.isEmpty else {
+            AgentSessionClaims.shared.keep(only: [])
             if !places.isEmpty || !folders.isEmpty {
                 places = [:]
                 folders = [:]
@@ -372,7 +376,8 @@ final class AgentPlaces {
         let keys = Set(probes.map(\.key))
         processFolders = processFolders.filter { keys.contains($0.key) }
         startRepositories = startRepositories.filter { keys.contains($0.key) }
-        commandCodeFiles = commandCodeFiles.filter { keys.contains($0.key) }
+        sessionLooks = sessionLooks.filter { keys.contains($0.key) }
+        AgentSessionClaims.shared.keep(only: keys)
         lifecycle.update(sighting, at: seen) { checkout, from, commit in
             AgentLocation.change(in: checkout, from: from, commit: commit, git: git)
         }
@@ -434,18 +439,48 @@ final class AgentPlaces {
         case .copilot?:
             return records.copilotFolder(pid: probe.pid, home: home).map { RecordRead(folder: $0) }
         case .commandCode?:
-            // The newest session file started in its folder since it started, looked for again every 10 s until found.
-            var known = commandCodeFiles[probe.key]
-            if known?.startedAt != probe.startedAt || known?.path.map(isRegularFile) == false { known = nil }
-            if known == nil || (known?.path == nil && Date().timeIntervalSince(known?.looked ?? .distantPast) >= 10) {
-                known = (probe.startedAt, LiveChat.commandCodeFile(folder: probe.shellFolder, since: probe.startedAt, home: home), Date())
+            // The newest session file started in its folder since it started that no other tab claimed (a second agent
+            // in the same folder), kept once found, looked for again every 10 s until then.
+            let session = settleSession(probe) { taken in
+                LiveChat.commandCodeFile(folder: probe.shellFolder, since: probe.startedAt, taken: taken.files, home: home)
+                    .map(AgentSessionClaims.Session.file)
+            } holds: { session in
+                if case .file(let path) = session { return isRegularFile(path) }
+                return false
             }
-            commandCodeFiles[probe.key] = known
+            guard case .file(let path)? = session else { return nil }
             // Its folder is where it started, which its process says too: only its writes are wanted.
-            return known?.path.map { RecordRead(folder: nil, writes: records.follow($0, kind: .commandCode).writes) }
+            return RecordRead(folder: nil, writes: records.follow(path, kind: .commandCode).writes)
+        case .opencode?:
+            // Only claimed, so a second OpenCode in the same folder never takes this one's session for its own, its
+            // chat shown or not: the session its title names or its line resumed, else the folder's newest since it
+            // started that no other tab claimed.
+            let folder = ProcessInspector.currentDirectory(of: probe.pid) ?? probe.shellFolder
+            settleSession(probe) { taken in
+                LiveChat.Opencode.locate(folder: folder, since: probe.startedAt.addingTimeInterval(-5), named: probe.named,
+                                         taken: taken.opencode, home: home).map(AgentSessionClaims.Session.opencode)
+            } holds: { session in
+                guard let named = probe.named, case .opencode(let source) = session else { return true }
+                return source.session == named
+            }
+            return nil
         default:
             return nil
         }
+    }
+
+    /// The session a Command Code or OpenCode tab's agent writes (AgentSessionClaims): the one it claimed, or the chat's
+    /// feed claimed for it, while `holds` says it still is; else `find`'s, looked for every 10 s until found.
+    @discardableResult
+    private func settleSession(_ probe: Probe, find: @escaping (AgentSessionClaims.Taken) -> AgentSessionClaims.Session?,
+                               holds: (AgentSessionClaims.Session) -> Bool) -> AgentSessionClaims.Session? {
+        var look = sessionLooks[probe.key]
+        if look?.startedAt != probe.startedAt { look = nil }
+        let due = Date().timeIntervalSince(look?.looked ?? .distantPast) >= 10
+        let found = AgentSessionClaims.shared.settle(probe.key, pid: probe.pid, holds: holds, find: due ? find : nil)
+        if found == nil, due { sessionLooks[probe.key] = (probe.startedAt, Date()) }
+        if found != nil { sessionLooks[probe.key] = nil }
+        return found
     }
 
     /// The repository an agent run is matched against: the one holding the folder it started in, kept for

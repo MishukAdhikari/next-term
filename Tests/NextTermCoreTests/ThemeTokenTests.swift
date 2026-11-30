@@ -35,7 +35,7 @@ import Testing
         "ConnectTrackerSheetBuild.swift": 2, "GeneralSettingsView.swift": 1, "GhostSettings.swift": 1,
         "GitWorktrees.swift": 7, "HandoverPicker.swift": 1, "ImportUI.swift": 5, "KeyboardShortcuts.swift": 4,
         "LayoutPickerSheet.swift": 8, "LiveChatToggle.swift": 1, "MCPPasteSheet.swift": 10, "MCPServerSheet.swift": 8,
-        "MCPServersSettingsView.swift": 16, "NotificationsUI.swift": 2, "PostUpdateSheet.swift": 1,
+        "MCPServersSettingsView.swift": 16, "NotificationsUI.swift": 4, "PostUpdateSheet.swift": 1,
         "ProjectSkillsView.swift": 19, "RemoteCompletionConsent.swift": 1, "RemoteTabSheet.swift": 4,
         "ReviewDraft.swift": 2, "SecretApprovalPanel.swift": 11, "SecretEditSheet.swift": 7,
         "SecretFileImportDone.swift": 2, "SecretFileImportRow.swift": 6, "SecretFileImportSheet.swift": 3,

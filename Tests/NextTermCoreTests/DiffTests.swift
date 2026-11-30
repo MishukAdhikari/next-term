@@ -64,6 +64,21 @@ import Testing
         #expect(rows[3].left == nil && rows[3].right?.text == "let c = 3") // filler on the left
     }
 
+    /// A real line diff for a chat's change row (plan 050 U7): one changed line of thirty is one each.
+    @Test func lineChangesMarkOnlyWhatChanged() {
+        let old = (1...30).map { "line \($0)" }.joined(separator: "\n")
+        let new = old.replacingOccurrences(of: "line 12", with: "line twelve")
+        let lines = UnifiedDiff.lineChanges(old: old, new: new)
+        #expect(lines.filter { $0.hasPrefix("-") } == ["-line 12"])
+        #expect(lines.filter { $0.hasPrefix("+") } == ["+line twelve"])
+        #expect(lines.count == 31 && lines.first == " line 1" && lines.last == " line 30")
+        #expect(UnifiedDiff.lineChanges(old: "", new: "a\nb") == ["+a", "+b"])
+        #expect(UnifiedDiff.lineChanges(old: "a\nb", new: "") == ["-a", "-b"])
+        #expect(UnifiedDiff.lineChanges(old: "a\nb", new: "c") == ["-a", "-b", "+c"])
+        #expect(UnifiedDiff.lineChanges(old: "a\nb", new: "a\nb\nc") == [" a", " b", "+c"])
+        #expect(UnifiedDiff.lineChanges(old: "", new: "").isEmpty)
+    }
+
     @Test func wordDiff() {
         let (old, new) = WordDiff.changes(old: "return user.name", new: "return user.fullName ?? \"\"")
         #expect((("return user.name" as NSString).substring(with: old[0])) == "name")

@@ -47,6 +47,19 @@ import Testing
         #expect(usage == AgentUsage(used: 1024, window: 272_000, breakdown: .init(input: 1000, cacheRead: 0, cacheWritten: 0, output: 24)))
     }
 
+    @Test func theFoldOverRecordsGivesWhatTheTailReadGives() {
+        let side = #"{"type":"assistant","isSidechain":true,"message":{"model":"claude-haiku","usage":{"input_tokens":5000}}}"#
+        let data = tail([claudeLine, side, ""])
+        var fold = AgentUsage.Fold(format: .claude)
+        for line in data.split(separator: 0x0A) {
+            for record in AgentRecordDecoder.records(line: Data(line), format: .claude) { fold.take(record) }
+        }
+        #expect(fold.usage == AgentUsage.read(tail: data, kind: .claude))
+        #expect(fold.usage?.used == 84_000)
+        fold.reset()
+        #expect(fold.usage == nil)
+    }
+
     @Test func tokenFormat() {
         #expect(AgentUsage.tokens(950) == "950")
         #expect(AgentUsage.tokens(1_000_000) == "1M")

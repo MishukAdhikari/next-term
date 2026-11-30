@@ -172,7 +172,7 @@ import Testing
         defaults.set(42, forKey: NotificationSettings.Key.threshold)
         let read = NotificationSettings(defaults: defaults)
         #expect(read.commands == .inAnotherApp && read.threshold == .fiveSeconds)
-        #expect(Set(NotificationSettings.Key.all).count == 6)
+        #expect(Set(NotificationSettings.Key.all).count == 7)
     }
 }
 

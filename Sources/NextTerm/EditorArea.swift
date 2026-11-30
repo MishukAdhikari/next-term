@@ -435,9 +435,10 @@ final class EditorArea: NSView, TabBarViewDelegate {
 
     /// The Git Diff tab of the repository at `root` (the one open, else a new one), showing `path`'s changes
     /// on `base` with the file list beside them, or all the files on one page without a path (in `scope`, if
-    /// given).
+    /// given; narrowed to a chat's files with `only`, scrolled to `reveal`).
     @discardableResult
-    func openGitDiff(root: String, path: String? = nil, base: GitRunner.DiffBase = .head, scope: ChangeScope? = nil) -> GitDiffPane {
+    func openGitDiff(root: String, path: String? = nil, base: GitRunner.DiffBase = .head, scope: ChangeScope? = nil,
+                     only: AllFilesView.Only? = nil, reveal: String? = nil) -> GitDiffPane {
         let pane: GitDiffPane
         if let index = panes.firstIndex(where: { ($0 as? GitDiffPane)?.root == root }), let open = panes[index] as? GitDiffPane {
             pane = open
@@ -448,7 +449,7 @@ final class EditorArea: NSView, TabBarViewDelegate {
             insert(pane)
             select(activeIndex, focus: false)
         }
-        if let path { pane.show(path: path, base: base) } else { pane.showOverview(scope: scope) }
+        if let path { pane.show(path: path, base: base) } else { pane.showOverview(scope: scope, only: only, reveal: reveal) }
         window?.makeFirstResponder(pane.focusView)
         return pane
     }

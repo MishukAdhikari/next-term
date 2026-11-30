@@ -25,6 +25,17 @@ import Testing
         #expect(t.title == "Read(/proj2/A.swift)")
     }
 
+    @Test func theAgentsWordsBetweenTwoReadsSplitThem() {
+        let words = ChatBlock(id: "item:1", content: .message(markdown: "Now the other one.", streaming: false))
+        let out = shown([tool("a", "Read(/proj/A.swift)", "read"), words, tool("b", "Read(/proj/B.swift)", "read")])
+        #expect(out.map(\.id) == ["a", "item:1", "b"])
+        #expect(!out.contains { if case .group = $0.content { return true } else { return false } })
+        // Words between runs: two groups, the words between them shown.
+        let runs = shown([tool("a", "Read(/proj/A.swift)", "read"), tool("b", "Read(/proj/B.swift)", "read"), words,
+                          tool("c", "Read(/proj/C.swift)", "read"), tool("d", "Read(/proj/D.swift)", "read")])
+        #expect(runs.map(\.id) == ["group:a", "item:1", "group:c"])
+    }
+
     @Test func finishedLookUpsInARowAreOneGroupNamingTheFiles() {
         let out = shown([tool("a", "Read(/proj/A.swift)", "read"), tool("b", "Read(/proj/B.swift)", "read"),
                          tool("c", "Grep(foo)", "search"), tool("d", "Edit(/proj/C.swift)", "edit")])
@@ -70,6 +81,24 @@ import Testing
         ]
         let words = shown(blocks).compactMap { if case .turnEnded(let w, _, _) = $0.content { return w } else { return nil } }
         #expect(words == ["Done in 48 s \u{00B7} 2 files changed +31 \u{2212}4", "Done in 2 s"])
+    }
+
+    /// One call's change rows, one per file (plan 050 U7): every file keeps its row, and the closing line counts them.
+    @Test func aCallsChangesKeepEveryFile() {
+        let blocks: [ChatBlock] = [
+            ChatBlock(id: "p", content: .prompt(text: "go")),
+            tool("1#0", "apply_patch(src/a.ts)", "edit"),
+            ChatBlock(id: "1#0#change#0", content: .change(ChatChange(toolID: "c", path: "/proj/src/a.ts", added: 1, removed: 1, created: false))),
+            ChatBlock(id: "1#0#change#1", content: .change(ChatChange(toolID: "c", path: "/proj/src/b.ts", added: 2, removed: 0, created: false))),
+            ChatBlock(id: "1#0#change#2", content: .change(ChatChange(toolID: "c", path: "/proj/src/c.ts", added: 1, removed: 0, created: true))),
+            ChatBlock(id: "t", content: .turnEnded(words: "Done", usage: nil, reason: .endTurn)),
+        ]
+        let out = shown(blocks)
+        let paths = out.compactMap { if case .change(let c) = $0.content { return c.path } else { return nil } }
+        #expect(paths == ["src/a.ts", "src/b.ts", "src/c.ts"])
+        #expect(out.filter { $0.id.contains("#change#") }.map(\.id) == ["1#0#change#0", "1#0#change#1", "1#0#change#2"])
+        let words = out.compactMap { if case .turnEnded(let w, _, _) = $0.content { return w } else { return nil } }
+        #expect(words == ["Done \u{00B7} 3 files changed +4 \u{2212}1"])
     }
 
     @Test func thePlanRowShowsWhileStepsAreLeft() {

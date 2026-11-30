@@ -9,7 +9,10 @@ import SwiftTerm
 enum Theme {
     /// The palettes for light and dark windows. More looks are more palettes, one chosen for each.
     nonisolated(unsafe) static var palettes: (light: ThemePalette, dark: ThemePalette) = (.nextLight, .nextDark) {
-        didSet { MainActor.assumeIsolated { ThemeWatch.changed() } }
+        didSet {
+            chatResolved.withLock { $0.removeAll() }
+            MainActor.assumeIsolated { ThemeWatch.changed() }
+        }
     }
 
     static func isDark(_ appearance: NSAppearance) -> Bool {
@@ -116,6 +119,32 @@ enum Theme {
         }
     }
 
+    /// A chat colour by purpose (ChatInk): the palette's token for it, made to read on the chat's paper at WCAG's least
+    /// (plan 050 R35), more so with Increase Contrast. It follows the appearance, the theme and the setting as it draws.
+    static func chat(_ ink: ChatInk) -> NSColor { chatColours[ink] ?? text }
+
+    /// One dynamic colour per purpose, made once; each resolves from a table of what it has worked out, so drawing a
+    /// long transcript does no contrast sums.
+    private static let chatColours: [ChatInk: NSColor] = Dictionary(uniqueKeysWithValues: ChatInk.allCases.map { ink in
+        (ink, NSColor(name: nil) { appearance in
+            let palette = palette(for: appearance), contrast = DisplayOptions.increasesContrast
+            let key = ChatColourKey(palette: palette.id, dark: palette.isDark, ink: ink, contrast: contrast)
+            if let made = chatResolved.withLock({ $0[key] }) { return made }
+            let made = NSColor(hex: palette.chat(ink, increaseContrast: contrast))
+            chatResolved.withLock { $0[key] = made }
+            return made
+        })
+    })
+
+    private struct ChatColourKey: Hashable {
+        var palette: String
+        var dark: Bool
+        var ink: ChatInk
+        var contrast: Bool
+    }
+
+    private static let chatResolved = LockedTable<ChatColourKey, NSColor>()
+
     /// An agent's mark (UIToken.agentOrder), from the palette, darkened on light paper as `mark` does.
     static func agentMark(_ agent: String) -> NSColor {
         let index = UIToken.agentOrder.firstIndex(of: agent) ?? 0
@@ -123,6 +152,21 @@ enum Theme {
             let palette = palette(for: appearance)
             return markColour(palette.agentMarks[index % palette.agentMarks.count], in: palette)
         }
+    }
+
+    /// An agent's mark on the chat's paper (plan 050 U31): its palette colour, moved until it stands 3:1 on the
+    /// background in light and dark (`AgentIdentity.mark(in:)`). It follows the appearance and the theme as it draws.
+    static func chatMark(_ agent: AgentIdentity) -> NSColor {
+        NSColor(name: nil) { appearance in NSColor(hex: agent.mark(in: palette(for: appearance))) }
+    }
+
+    /// An agent's symbol in its chat mark's colour, at `size` points, for a header, a menu row or a notice's line.
+    static func agentSymbol(_ agent: AgentIdentity, size: CGFloat, weight: NSFont.Weight = .semibold) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [chatMark(agent)]))
+        let image = NSImage(systemSymbolName: agent.symbol, accessibilityDescription: agent.name)
+            ?? NSImage(systemSymbolName: "circle.fill", accessibilityDescription: agent.name)
+        return image?.withSymbolConfiguration(config)
     }
 
     /// Git Log's lane colour for `index`, from the palette, darkened on light paper as `mark` does.
@@ -305,6 +349,18 @@ enum Theme {
         colours.cursor = palette.cursor ?? colours.cursor
         colours.selection = palette.selection ?? colours.selection
         return colours
+    }
+}
+
+/// A dictionary behind a lock: a dynamic colour may resolve off the main thread (a notebook lays out there).
+final class LockedTable<Key: Hashable, Value>: @unchecked Sendable {
+    private var values: [Key: Value] = [:]
+    private let lock = NSLock()
+
+    func withLock<T>(_ body: (inout [Key: Value]) -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&values)
     }
 }
 

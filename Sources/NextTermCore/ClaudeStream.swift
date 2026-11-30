@@ -114,7 +114,7 @@ public struct ClaudeStream: Sendable {
 
     /// The line types Claude Code writes today that aren't shown: known, so they aren't counted as drift.
     static let knownQuiet: Set<String> = [
-        "keep_alive", "rate_limit_event", "tool_progress", "auth_status", "streamlined_text", "streamlined_tool_use_summary",
+        "keep_alive", "auth_status", "streamlined_text", "streamlined_tool_use_summary",
     ]
 
     /// The start of the note that ends a session whose stream isn't what Next Term reads (plan 035 U7, as R9's for Codex).
@@ -168,7 +168,10 @@ public struct ClaudeStream: Sendable {
         guard let type = value["type"]?.string else { return .unknownLine("") }
         switch type {
         case "system":
-            return value["subtype"]?.string == "init" ? .initialized(Self.initInfo(value)) : .ignore
+            if value["subtype"]?.string == "init" { return .initialized(Self.initInfo(value)) }
+            return Self.systemQuiet(value).map { (quiet: ChatQuiet) -> Event in Event.updates([ACPSession.quietUpdate(quiet)]) } ?? Event.ignore
+        case "rate_limit_event":
+            return Self.rateLimit(value).map { (quiet: ChatQuiet) -> Event in Event.updates([ACPSession.quietUpdate(quiet)]) } ?? Event.ignore
         case "stream_event":
             return streamEvent(value)
         case "assistant":
@@ -177,6 +180,8 @@ public struct ClaudeStream: Sendable {
             return user(value)
         case "result":
             return result(value)
+        case "tool_progress":
+            return toolProgress(value)
         case "control_request":
             return controlRequest(value)
         case "control_response":
@@ -190,6 +195,38 @@ public struct ClaudeStream: Sendable {
         default:
             return Self.knownQuiet.contains(type) ? .ignore : .unknownLine(type)
         }
+    }
+
+    /// A `tool_progress` line: how long a running call has run (plan 050 R25), for the working row's time. A call kept
+    /// out of the transcript (the plan, a question) has no row to time.
+    private func toolProgress(_ value: ACPWire.Value) -> Event {
+        guard let id = value["tool_use_id"]?.string, !hidden.contains(id),
+              case .number(let seconds)? = value["elapsed_time_seconds"], seconds >= 0 else { return .ignore }
+        return .updates([ACPSession.progressUpdate(callID: id, seconds: seconds)])
+    }
+
+    /// A system line the terminal shows as a quiet row (plan 050 R12): a compaction, a notice. Nil for the rest.
+    static func systemQuiet(_ value: ACPWire.Value) -> ChatQuiet? {
+        let content = (value["content"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        switch value["subtype"]?.string {
+        case "compact_boundary"?: return .compacted
+        case "informational"?: return content.isEmpty ? nil : ChatQuiet(.info, content)
+        case "away_summary"?: return content.isEmpty ? nil : ChatQuiet(.recap, content)
+        default: return nil
+        }
+    }
+
+    /// A `rate_limit_event` worth a row: one that warns or stops, with when the limit resets in local time. Claude
+    /// Code sends one with each turn while all is well, which shows nothing.
+    static func rateLimit(_ value: ACPWire.Value, now: Date = Date(), timeZone: TimeZone = .current) -> ChatQuiet? {
+        let info = value["rate_limit_info"] ?? value
+        let status = info["status"]?.string ?? ""
+        guard !status.isEmpty, status != "allowed" else { return nil }
+        let resets: Date? = info["resetsAt"].flatMap { (field: ACPWire.Value) -> Date? in
+            if case .number(let seconds) = field, seconds > 0 { return Date(timeIntervalSince1970: seconds) }
+            return nil
+        }
+        return ChatQuiet(.rateLimit, ChatQuiet.rateLimitWords(reached: status == "rejected", resetsAt: resets, now: now, timeZone: timeZone))
     }
 
     /// The capabilities in `system/init`, or in the `initialize` control response: a list of names, or an object whose
@@ -258,7 +295,8 @@ public struct ClaudeStream: Sendable {
                 guard main, !alreadyShown, let text = block["thinking"]?.string else { continue }
                 updates.append(ACPWire.chunk("agent_thought_chunk", text))
             case "tool_use":
-                if let update = toolUse(block) { updates.append(update) }
+                // A subagent's call goes under the Task that started it (plan 050 R13).
+                if let update = toolUse(block, parent: main ? nil : value["parent_tool_use_id"]?.string) { updates.append(update) }
             default:
                 continue
             }
@@ -267,10 +305,15 @@ public struct ClaudeStream: Sendable {
         return updates.isEmpty ? .ignore : .updates(updates)
     }
 
-    /// A `tool_use` block as a `tool_call`, or TodoWrite's list as the plan.
-    private mutating func toolUse(_ block: ACPWire.Value) -> ACPWire.Value? {
+    /// A `tool_use` block as a `tool_call` (under `parent`, a subagent's Task), or TodoWrite's list as the plan.
+    private mutating func toolUse(_ block: ACPWire.Value, parent: String? = nil) -> ACPWire.Value? {
         guard let id = block["id"]?.string, let name = block["name"]?.string else { return nil }
         let input = block["input"] ?? .object([:])
+        if name == "TodoWrite", parent != nil {
+            // A subagent's own to-do list is not the session's plan.
+            hidden.insert(id)
+            return nil
+        }
         if name == "TodoWrite" {
             hidden.insert(id)
             let entries: [ACPWire.Value] = (input["todos"]?.array ?? []).compactMap { todo in
@@ -293,6 +336,7 @@ public struct ClaudeStream: Sendable {
         ]
         let diffs = Self.diffs(tool: name, input: input)
         if !diffs.isEmpty { update["content"] = .array(diffs) }
+        if let parent { update[ACPSession.parentKey] = .string(parent) }
         return .object(["update": .object(update)])
     }
 
@@ -309,12 +353,16 @@ public struct ClaudeStream: Sendable {
                     "toolCallId": .string(id),
                     "status": .string(failed ? "failed" : "completed"),
                 ]
-                let content = ACPWire.textContent(Self.resultText(block["content"]))
+                var content = ACPWire.textContent(Self.resultText(block["content"]))
+                // The change the tool made, from its own patch: exact counts, and a Write over a file reads as updated.
+                if let diff = Self.patchDiff(value["tool_use_result"] ?? value["toolUseResult"]) { content.append(diff) }
                 if !content.isEmpty { update["content"] = .array(content) }
                 updates.append(.object(["update": .object(update)]))
             case "text":
-                // Claude's own note that a stop was asked for.
-                if block["text"]?.string?.hasPrefix("[Request interrupted") == true { interrupting = true }
+                // Claude's own note that a stop was asked for (in the session, not a subagent).
+                if value["parent_tool_use_id"]?.string == nil, block["text"]?.string?.hasPrefix("[Request interrupted") == true {
+                    interrupting = true
+                }
             default:
                 continue
             }
@@ -387,10 +435,23 @@ public struct ClaudeStream: Sendable {
 
     // MARK: Lines to Claude
 
-    /// A prompt: one user message on Claude's stdin. A new turn starts, not stopped.
-    public mutating func userMessage(_ text: String) -> Data {
+    /// A prompt: one user message on Claude's stdin. A new turn starts, not stopped. With images (plan 050 U23), the
+    /// content is an array: a base64 `image` block for each, then the text block.
+    public mutating func userMessage(_ text: String, images: [SessionImage] = []) -> Data {
         interrupting = false
-        let message = ACPWire.Value.object(["role": .string("user"), "content": .string(text)])
+        let content: ACPWire.Value
+        if images.isEmpty {
+            content = .string(text)
+        } else {
+            var blocks: [ACPWire.Value] = images.map { image in
+                .object(["type": .string("image"), "source": .object([
+                    "type": .string("base64"), "media_type": .string(image.mediaType), "data": .string(image.base64),
+                ])])
+            }
+            if !text.isEmpty { blocks.append(.object(["type": .string("text"), "text": .string(text)])) }
+            content = .array(blocks)
+        }
+        let message = ACPWire.Value.object(["role": .string("user"), "content": content])
         return ACPWire.line(["type": .string("user"), "session_id": .string(""), "message": message, "parent_tool_use_id": .null])
     }
 
@@ -522,6 +583,34 @@ public struct ClaudeStream: Sendable {
         default:
             return []
         }
+    }
+
+    /// A tool result's change as ACP diff content, from Claude Code's structuredPatch: each hunk's kept and removed
+    /// lines are the old text, its kept and added lines the new, so a line diff of the two gives the patch's own
+    /// counts. Nil without a file and a patch (a created file's patch is empty: the call's own diff stays).
+    static func patchDiff(_ details: ACPWire.Value?) -> ACPWire.Value? {
+        guard let details, let path = details["filePath"]?.string, let hunks = details["structuredPatch"]?.array,
+              !hunks.isEmpty else { return nil }
+        var old: [String] = []
+        var new: [String] = []
+        for hunk in hunks {
+            for line in hunk["lines"]?.array ?? [] {
+                guard let text = line.string, let mark = text.first else { continue }
+                let rest = String(text.dropFirst())
+                switch mark {
+                case "-": old.append(rest)
+                case "+": new.append(rest)
+                case " ":
+                    old.append(rest)
+                    new.append(rest)
+                default: continue
+                }
+            }
+        }
+        var fields: [String: ACPWire.Value] = ["type": .string("diff"), "path": .string(path),
+                                               "newText": .string(new.joined(separator: "\n"))]
+        if details["type"]?.string != "create" { fields["oldText"] = .string(old.joined(separator: "\n")) }
+        return .object(fields)
     }
 
     /// A tool result's text: a string, or its text blocks joined.

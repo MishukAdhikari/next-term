@@ -26,6 +26,11 @@ final class TerminalWindow: NSWindow {
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
         // A tab an agent opened that the user hasn't chosen takes no keyboard, whatever asks for it (AgentArrival).
         if let view = responder as? NextTermView, view.awaitsChoice { return false }
+        // A terminal its pane's chat covers (a tab switch, Go to Next Agent Needing You, a link): the keyboard goes to the
+        // chat the user sees, never to the hidden terminal.
+        if let view = responder as? NextTermView, let pane = view.superview as? PaneView, pane.showsChat, let chat = pane.liveChat {
+            return makeFirstResponder(chat.keyboardView)
+        }
         let made = super.makeFirstResponder(responder)
         if made { onFirstResponderChange?(firstResponder) }
         return made
@@ -1176,6 +1181,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
             if isOnScreen(tab) || interval > WindowTicker.Pace.watching.rawValue || (tickCount + index) % 2 == 0 { tab.pollAgentScreen() }
             tab.status.tick(at: now)
             tab.noteNeed(at: now)
+            tab.checkStatus(at: now)
             if let notice = tab.status.takeNotice() {
                 AppDelegate.shared.post(notice, tab: tab, in: self)
             }
@@ -1340,7 +1346,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
             let title: String = AgentTitle.withoutSpinnerFrame(tab.title)
             // A lost connection cleared the tab's status: what an agent asked there may still wait on the host.
             let lost: Bool = tab.remoteLink == .disconnected
-            return WindowIndex.Tab(id: tab.id, title: title, state: tab.status.state, disconnected: lost, showsAgents: tab.followsHerdr)
+            // An agent the user acknowledged or snoozed in Go to Agent shows without its urgency mark (plan 050 R22).
+            let state: TabState = HerdrAgentMenu.triaged(HerdrAgentMenu.tabKey(tab), tab.status.state, needsSince: tab.needsSince,
+                                                         question: tab.status.question, questionID: MCPControl.questionID(tab))
+            return WindowIndex.Tab(id: tab.id, title: title, state: state, disconnected: lost, showsAgents: tab.followsHerdr)
         }
         let destination: String? = project == nil ? activeTab?.remote?.host.destination : nil
         return WindowIndex.Window(id: indexID, kind: windowKind, project: project, name: windowName, title: windowTitle,
@@ -2166,12 +2175,16 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
 
     private(set) lazy var sessionsPanel: SessionsPanelController = {
         let panel = SessionsPanelController()
+        sessionsPanelMade = true
         panel.onResume = { [weak self] session, fork in
             guard let self else { return }
             AppDelegate.shared.resume(session, fork: fork, project: self.project ?? self.searchRoot)
         }
         return panel
     }()
+
+    /// Whether ⌥⌘O's panel was made: a font size change reaches it only then.
+    private var sessionsPanelMade = false
 
     /// ⌥⌘O: the project's agent sessions, to pick one up again.
     @objc func resumeSession(_ sender: Any?) {
@@ -2727,6 +2740,22 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         editorArea.openGitDiff(root: root, path: String(path.dropFirst(root.count + 1)), base: base)
     }
 
+    /// A chat's Changes pill (plan 050 R40): the Git Diff tab's All files page of the changes not committed yet, narrowed
+    /// to the files `scope` changed (absolute paths, from `folder`'s repository), scrolled to `reveal`. Beeps outside a
+    /// repository.
+    func showChatChanges(_ files: [ChatChanges.File], scope: ChatChanges.Scope, reveal: String? = nil, folder: String) {
+        let top = canonicalPath(ProjectRoot.find(from: folder))
+        guard FileManager.default.fileExists(atPath: (top as NSString).appendingPathComponent(".git")) else { return NSSound.beep() }
+        // Spelled as the repository is (/tmp is /private/tmp), the file's own name as it is.
+        func spelled(_ path: String) -> String {
+            (canonicalPath((path as NSString).deletingLastPathComponent) as NSString).appendingPathComponent((path as NSString).lastPathComponent)
+        }
+        let canonical = files.map { ChatChanges.File(path: spelled($0.path), shown: $0.shown, added: $0.added, removed: $0.removed) }
+        let paths = ChatChanges.repositoryPaths(canonical, root: top)
+        let revealed = reveal.flatMap { ChatChanges.repositoryPaths([ChatChanges.File(path: spelled($0), shown: "", added: 0, removed: 0)], root: top).first }
+        editorArea.openGitDiff(root: top, scope: .uncommitted, only: AllFilesView.Only(title: scope.title, paths: paths), reveal: revealed)
+    }
+
     @objc func saveDocument(_ sender: Any?) { editorArea.saveActive() }
     @objc func saveAllDocuments(_ sender: Any?) { editorArea.saveAll() }
 
@@ -2784,6 +2813,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         let font = Theme.terminalFont(size: AppDelegate.shared.terminalFontSize)
         for tab in tabs { tab.view.font = font }
         editorArea.applyFont()
+        // The session picker follows the chat's sizes while it shows (plan 050 R34).
+        if sessionsPanelMade, sessionsPanel.isVisible { sessionsPanel.applySizes() }
     }
 
     // MARK: menu actions (reached through the responder chain)

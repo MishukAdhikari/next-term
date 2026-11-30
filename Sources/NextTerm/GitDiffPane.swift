@@ -36,6 +36,10 @@ final class GitDiffPane: NSView, NSSplitViewDelegate {
     private var openingBase: GitRunner.DiffBase = .head
     /// A file asked for by name (⌥⌘G) stays selected even when it isn't listed.
     private var askedFor: String?
+    /// The files a chat's Changes pill narrowed All files to (plan 050 R40), until another scope or file is chosen.
+    private(set) var only: AllFilesView.Only?
+    /// The file of `only` to scroll to once the page shows it.
+    private var revealing: String?
 
     // The commits since the base, a page at a time.
     private var order: CommitOrder?
@@ -107,6 +111,7 @@ final class GitDiffPane: NSView, NSSplitViewDelegate {
     /// diff opens on `base`. The way ⌥⌘G opens a file.
     func show(path: String, base: GitRunner.DiffBase = .head) {
         askedFor = path
+        only = nil
         openingBase = base
         let scopeChanges = scope != .uncommitted && context?.effective(scope) != .uncommitted
         if scopeChanges { scope = .uncommitted }
@@ -117,9 +122,19 @@ final class GitDiffPane: NSView, NSSplitViewDelegate {
         if scopeChanges || !hasRead { reload(quietly: hasRead) }
     }
 
-    /// All files, in the scope shown, or in `scope` (Uncommitted, for the sidebar header's counts).
-    func showOverview(scope wanted: ChangeScope? = nil) {
-        guard let wanted, wanted != scope else { return select(path: nil) }
+    /// All files, in the scope shown, or in `scope` (Uncommitted, for the sidebar header's counts), narrowed to a chat's
+    /// files when `only` is given (scrolled to `reveal`), else every file.
+    func showOverview(scope wanted: ChangeScope? = nil, only narrowed: AllFilesView.Only? = nil, reveal: String? = nil) {
+        let narrows = narrowed != only
+        only = narrowed
+        revealing = narrowed == nil ? nil : reveal
+        guard let wanted, wanted != scope else {
+            let showing = selectedPath == nil && allFiles?.entries.isEmpty == false && hasRead
+            select(path: nil)
+            // On All files already: the page is shown again, narrowed or not, with what was read.
+            if showing, narrows || reveal != nil { reload(quietly: true) }
+            return
+        }
         scope = wanted
         askedFor = nil
         // Selecting All files reads unless its page is already up: then the scope's change does.
@@ -160,6 +175,7 @@ final class GitDiffPane: NSView, NSSplitViewDelegate {
         guard scope != self.scope else { return }
         self.scope = scope
         askedFor = nil
+        only = nil
         reload()
     }
 
@@ -277,9 +293,15 @@ final class GitDiffPane: NSView, NSSplitViewDelegate {
             page.reader = reader()
             if let scope = changesScope { page.scope = context?.effective(scope) ?? scope }
             page.untracked = changes?.untracked ?? []
+            page.only = only
             let text = listMessage ?? (unreadable ? "Git could not read these changes." : nil)
             page.show(files: ChangeTree.files(in: tree), diffs: diffs ?? [:], rows: rows, root: root, message: text)
             allFilesKey = changesScope.map { pageKey(for: $0) }
+            if let path = revealing, page.entry(at: path) != nil {
+                revealing = nil
+                page.layoutSubtreeIfNeeded()
+                page.reveal(path)
+            }
         }
         onTitleChange?()
     }
@@ -331,6 +353,7 @@ final class GitDiffPane: NSView, NSSplitViewDelegate {
             if allFiles == nil {
                 let page = AllFilesView(frame: detail.bounds)
                 page.onOpenFile = { [weak self] file in self?.openFile(file) }
+                page.onShowAll = { [weak self] in self?.showOverview() }
                 page.onSideBySide = { [weak self] file in
                     DiffLayout.current = .sideBySide
                     self?.select(path: file.path)
@@ -649,7 +672,11 @@ final class GitDiffPane: NSView, NSSplitViewDelegate {
         topBar.themedBackground(Theme.bar)
         updateTopBar()
 
-        list.onSelectFile = { [weak self] path in self?.select(path: path) }
+        list.onSelectFile = { [weak self] path in
+            // A file, or All files, chosen in the list: every changed file again.
+            self?.only = nil
+            self?.select(path: path)
+        }
         list.onSelectScope = { [weak self] scope in self?.select(scope: scope) }
         list.onNeedMoreCommits = { [weak self] in self?.loadMoreCommits() }
         list.onOpenFile = { [weak self] file in self?.openFile(file) }

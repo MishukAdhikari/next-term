@@ -18,4 +18,18 @@ import Testing
         #expect(!MCPRedaction.redactSparingPaths("export KEY=\(key)", mask: .empty).contains(key))
         #expect(!MCPRedaction.redactSparingPaths("token \(key) here", mask: .empty).contains(key))
     }
+
+    /// Plan 050 R32: the tab's folder is taken off a path only where the path starts with it.
+    @Test func theFolderIsShortenedOnlyAsALeadingComponent() {
+        func short(_ text: String) -> String { ChatPresentation.shorten(text, folder: "/src", home: "/Users/me") }
+        #expect(short("/backup/src/a.swift") == "/backup/src/a.swift")
+        #expect(short("/src/a.swift") == "a.swift")
+        #expect(short("/src2/a.swift") == "/src2/a.swift")
+        #expect(short("Read(/src/a.swift)") == "Read(a.swift)")
+        #expect(short("Read(/backup/src/a.swift)") == "Read(/backup/src/a.swift)")
+        #expect(short("Grep(/src/a.swift /backup/src/b.swift)") == "Grep(a.swift /backup/src/b.swift)")
+        #expect(short("path=/src/a.swift") == "path=a.swift")
+        #expect(short("/Users/me/notes.md") == "~/notes.md")
+        #expect(short("/home/Users/me/notes.md") == "/home/Users/me/notes.md")
+    }
 }

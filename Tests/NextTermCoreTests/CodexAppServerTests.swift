@@ -96,6 +96,17 @@ import Testing
         #expect(interrupt["params"] == .object(["threadId": .string("thr_1"), "turnId": .string("turn_1")]))
     }
 
+    @Test func turnStartWithAnImageIsALocalImageThenTheText() {
+        var codex = started()
+        let start = object(codex.turnStartRequest(threadID: "thr_1", text: "look", imagePaths: ["/tmp/next-term-paste/attach-1/01-a.png"]).line)
+        #expect(start["params"]?["input"] == .array([
+            .object(["type": .string("localImage"), "path": .string("/tmp/next-term-paste/attach-1/01-a.png")]),
+            .object(["type": .string("text"), "text": .string("look")]),
+        ]))
+        let alone = object(codex.turnStartRequest(threadID: "thr_1", text: "", imagePaths: ["/a.png"]).line)
+        #expect(alone["params"]?["input"]?.array?.count == 1)
+    }
+
     // MARK: Happy path
 
     @Test func initializeThenThreadStartGiveTheUserAgentAndTheThread() {
@@ -570,5 +581,55 @@ import Testing
         #expect(AgentSessionVersion.fromUserAgent("codex_cli_rs/0.154.0 (Mac OS 15.5.0; arm64) Next Term") == "0.154.0")
         #expect(AgentSessionVersion.fromUserAgent("codex_test/0.0.1") == "0.0.1")
         #expect(AgentSessionVersion.fromUserAgent("codex") == nil)
+    }
+
+    @Test func itemTypesOnceIgnoredAreShown() {
+        var codex = started()
+        let (session, _) = session(&codex, [
+            #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"contextCompaction","id":"cc_1"}}}"#,
+            #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"imageView","id":"iv_1","path":"/project/shot.png"}}}"#,
+            #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"enteredReviewMode","id":"rv_1","review":"current changes"}}}"#,
+            #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"exitedReviewMode","id":"rv_2","review":"No issues found."}}}"#,
+            #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"plan","id":"pl_1","text":"1. Read the code"}}}"#,
+            #"{"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"collabAgentToolCall","id":"ag_1","tool":"spawn","prompt":"Find the config","status":"inProgress"}}}"#,
+            #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"userMessage","id":"um_1","content":[]}}}"#,
+        ])
+        #expect(session.items == [
+            .prompt("go"),
+            .quiet(.compacted),
+            .tool("iv_1"),
+            .quiet(ChatQuiet(.info, "Review started: current changes")),
+            .quiet(ChatQuiet(.info, "Review ended\nNo issues found.")),
+            .message("1. Read the code"),
+            .tool("ag_1"),
+        ])
+        #expect(session.tools["iv_1"]?.title == "View /project/shot.png" && session.tools["iv_1"]?.kind == "read")
+        #expect(session.tools["ag_1"]?.title == "Agent spawn: Find the config" && session.tools["ag_1"]?.status == .inProgress)
+    }
+
+    // MARK: Live progress (plan 050 R25)
+
+    @Test func outputDeltasAppendInOrderToTheRunningCommand() {
+        var codex = started()
+        let start = #"{"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"commandExecution","id":"cmd_5","command":"make all","cwd":"/project","commandActions":[],"status":"inProgress"}}}"#
+        func delta(_ text: String) -> String {
+            #"{"method":"item/commandExecution/outputDelta","params":{"threadId":"thr_1","turnId":"turn_1","itemId":"cmd_5","delta":"\#(text)"}}"#
+        }
+        let (running, events) = session(&codex, [start, delta("one\\n"), delta("two\\n"), delta("three\\n")])
+        #expect(running.tools["cmd_5"]?.output == "one\ntwo\nthree\n")
+        #expect(running.tools["cmd_5"]?.status == .inProgress)
+        #expect(events[1] != .ignore, "a delta is an update, no longer a quiet notification")
+
+        // The end's whole output replaces what streamed; with none, what streamed stays.
+        var whole = started()
+        let done = #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"commandExecution","id":"cmd_5","command":"make all","cwd":"/project","commandActions":[],"status":"completed","exitCode":0,"aggregatedOutput":"one\ntwo\nthree\nall done"}}}"#
+        #expect(session(&whole, [start, delta("one\\n"), done]).0.tools["cmd_5"]?.output == "one\ntwo\nthree\nall done")
+        var bare = started()
+        let doneBare = #"{"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"commandExecution","id":"cmd_5","command":"make all","cwd":"/project","commandActions":[],"status":"completed","exitCode":0}}}"#
+        let kept = session(&bare, [start, delta("one\\n"), doneBare, delta("late\\n")]).0
+        #expect(kept.tools["cmd_5"]?.output == "one\n", "a delta after the end changes nothing")
+        // A delta for a call never started is not a row.
+        var stray = started()
+        #expect(session(&stray, [delta("x")]).0.tools.isEmpty)
     }
 }

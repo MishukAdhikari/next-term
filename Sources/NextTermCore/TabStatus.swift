@@ -15,6 +15,8 @@ public struct TabNotice: Equatable, Sendable {
     public let stillRunning: Bool
     /// An agent's question when it is blocked on a decision ("Do you want to make this edit to x?").
     public var question: String? = nil
+    /// What the decision would let it do, when the chat knows (plan 050 R20): "Bash: swift build -c release".
+    public var action: String? = nil
     /// How long the work took, for a finished command or an agent that stopped; infinite for a bell.
     public var duration: TimeInterval = 0
     /// The attention came from the program itself (a bell, OSC 9 or OSC 777), not from Next Term.
@@ -24,7 +26,8 @@ public struct TabNotice: Equatable, Sendable {
     public var message: String? = nil
 
     public init(state: TabState, command: String, program: String, kind: CommandKind, stillRunning: Bool,
-                question: String? = nil, duration: TimeInterval = 0, fromProgram: Bool = false, message: String? = nil) {
+                question: String? = nil, duration: TimeInterval = 0, fromProgram: Bool = false, message: String? = nil,
+                action: String? = nil) {
         self.state = state
         self.command = command
         self.program = program
@@ -34,7 +37,33 @@ public struct TabNotice: Equatable, Sendable {
         self.duration = duration
         self.fromProgram = fromProgram
         self.message = message
+        self.action = action
     }
+
+    /// A decision notification's title: "claude needs your decision".
+    public static func decisionTitle(_ agent: String) -> String {
+        "\(agent.isEmpty ? "The agent" : agent) needs your decision"
+    }
+
+    /// A decision notification's body (plan 050 R20): the blocked action, then the question, when both are known and say
+    /// different things ("Bash: swift build -c release · Allow?"); else whichever is known.
+    public static func decisionBody(action: String?, question: String?) -> String {
+        let action = action.flatMap { $0.isEmpty ? nil : $0 }
+        let question = question.flatMap { $0.isEmpty ? nil : $0 }
+        guard let action else { return question ?? "" }
+        guard let question, question != action else { return action }
+        return action + " \u{00B7} " + question
+    }
+
+    /// The state in words wherever one line names it (a tab's tooltip, Go to Agent, the window column): the action when
+    /// known, the screen's question only when it is not (plan 050 R20).
+    public static func decisionState(action: String?, question: String?) -> String? {
+        guard let shown = action.flatMap({ $0.isEmpty ? nil : $0 }) ?? question else { return nil }
+        return "Needs your decision: \(shown)"
+    }
+
+    /// The body this notice's decision gets.
+    public var decisionBody: String { Self.decisionBody(action: action, question: question) }
 }
 
 /// The per-tab status state machine. Pure logic, driven by events with explicit timestamps
@@ -339,7 +368,8 @@ public struct TabStatus {
         lastStop = (now, busySince, marked(.done, duration: now - busySince))
     }
 
-    private var askedAt: TimeInterval = 0
+    /// When the question now shown was asked (0: none yet): how long a needs-you has been set (StatusAccuracy).
+    public private(set) var askedAt: TimeInterval = 0
     /// The amber mark came from a question, so answering it clears the mark.
     private var markedForQuestion = false
 

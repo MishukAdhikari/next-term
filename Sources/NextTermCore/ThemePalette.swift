@@ -456,3 +456,59 @@ public enum UIToken: String, CaseIterable, Sendable {
     /// The agents whose marks `ThemePalette.agentMarks` holds, in its order.
     public static let agentOrder = ["claude", "codex", "commandCode", "gemini", "qwen", "opencode", "cursor", "copilot"]
 }
+
+/// The chat's colours by purpose (plan 050 R35): each drawn on the chat's paper (`ThemePalette.background`) at WCAG's
+/// least, 4.5:1 for text and 3:1 for a mark (a symbol, a change count), in every theme and both appearances. Increase
+/// Contrast asks more of each: 7:1 for text, 4.5:1 for a mark.
+public enum ChatInk: CaseIterable, Sendable {
+    /// The conversation's own text.
+    case text
+    /// Secondary text: metadata, tool rows' words, quiet rows.
+    case dim
+    /// The quietest text: a turn's closing line.
+    case quiet
+    /// The quietest mark: a fold's chevron, a step still to do, a quote's bar.
+    case faint
+    /// A running call's mark.
+    case accent
+    /// A change's counts: lines added and removed.
+    case added, removed
+    /// A failure, its words and its mark.
+    case failed
+    /// What waits on the user, and a warning.
+    case attention
+    /// Open Diff, Show all and the other links.
+    case link
+
+    /// Words, held to text's ratio; else a mark.
+    public var isText: Bool {
+        switch self {
+        case .faint, .accent, .added, .removed: return false
+        default: return true
+        }
+    }
+
+    /// The least contrast with the paper.
+    public func ratio(increaseContrast: Bool = false) -> Double {
+        isText ? (increaseContrast ? 7 : 4.5) : (increaseContrast ? 4.5 : 3)
+    }
+}
+
+extension ThemePalette {
+    /// `ink` in this palette: its token for that purpose, moved until it reads on the paper (`readable`), its hue kept.
+    public func chat(_ ink: ChatInk, increaseContrast: Bool = false) -> UInt32 {
+        let token: UInt32
+        switch ink {
+        case .text: token = text
+        case .dim: token = textDim
+        case .quiet, .faint: token = lineNumber
+        case .accent: token = accent
+        case .added: token = linesAdded
+        case .removed: token = linesRemoved
+        case .failed: token = failed
+        case .attention: token = attention
+        case .link: token = ui(.link) ?? accent
+        }
+        return Self.readable(token, on: background, ratio: ink.ratio(increaseContrast: increaseContrast))
+    }
+}

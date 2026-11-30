@@ -31,6 +31,23 @@ import Testing
         #expect(ACPWire.decode(Data("Loading config...".utf8)) == nil)
     }
 
+    @Test func imagesGoAsImageBlocksOnlyWhenTheAgentTakesThem() {
+        let image = SessionImage(path: "/tmp/p/attach-1/01-a.png", name: "a.png", mediaType: "image/png", data: Data([9]))
+        let params = ACPWire.promptParams(session: "s", text: "see", images: [image])
+        #expect(params["prompt"] == .array([
+            .object(["type": .string("image"), "mimeType": .string("image/png"), "data": .string(Data([9]).base64EncodedString())]),
+            .object(["type": .string("text"), "text": .string("see")]),
+        ]))
+        // The capability, from initialize's result; missing or false means the path goes in the text.
+        #expect(ACPWire.PromptCapabilities(initializeResult: value(#"{"agentCapabilities":{"promptCapabilities":{"image":true,"audio":true}}}"#))
+                == ACPWire.PromptCapabilities(image: true, audio: true))
+        #expect(ACPWire.PromptCapabilities(initializeResult: value(#"{"agentCapabilities":{"promptCapabilities":{"image":false}}}"#)).image == false)
+        #expect(ACPWire.PromptCapabilities(initializeResult: value(#"{"agentCapabilities":{}}"#)) == ACPWire.PromptCapabilities())
+        #expect(ACPWire.PromptCapabilities(initializeResult: nil).image == false)
+        #expect(SessionAttachments.textWithPaths("see", [image]) == "see\n\n/tmp/p/attach-1/01-a.png")
+        #expect(ACPWire.promptParams(session: "s", text: SessionAttachments.textWithPaths("see", [image]))["prompt"]?.array?.count == 1)
+    }
+
     @Test func linesToTheAgentAreOneLineWithWholeIds() {
         let request = String(decoding: ACPWire.request(id: 3, method: "session/prompt",
                                                        params: ACPWire.promptParams(session: "s", text: "two\nlines")), as: UTF8.self)
@@ -79,6 +96,22 @@ import Testing
         #expect(session.lastMessage == "")
     }
 
+    /// A result that sends only its output keeps the change the call showed (plan 050 U7); one with a diff replaces it.
+    @Test func anUpdateWithoutADiffKeepsTheChange() {
+        var session = ACPSession()
+        session.prompted("edit")
+        session.apply(update: update(#"{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Edit app.py","kind":"edit","status":"in_progress","content":[{"type":"diff","path":"app.py","oldText":"a\nb","newText":"a\nc"}]}"#))
+        session.apply(update: update(#"{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}"#))
+        #expect(session.tools["t1"]?.changes == [.init(path: "app.py", added: 1, removed: 1, created: false)])
+        session.apply(update: update(#"{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"done"}}]}"#))
+        #expect(session.tools["t1"]?.changes == [.init(path: "app.py", added: 1, removed: 1, created: false)])
+        #expect(session.tools["t1"]?.output == "done")
+        session.apply(update: update(#"{"sessionUpdate":"tool_call_update","toolCallId":"t1","content":[{"type":"diff","path":"b.py","newText":"x"}]}"#))
+        #expect(session.tools["t1"]?.changes == [.init(path: "b.py", added: 1, removed: 0, created: true)])
+        #expect(ChatTranscript.changePath("change:t1:0", in: session) == "b.py")
+        #expect(ChatTranscript.changePath("change:t1:1", in: session) == nil && ChatTranscript.changePath("change:", in: session) == nil)
+    }
+
     @Test func eachStopReasonHasItsClosingLine() {
         #expect(ACPSession.StopReason.endTurn.words == "Done")
         #expect(ACPSession.StopReason.cancelled.words == "Stopped")
@@ -95,7 +128,7 @@ import Testing
         let asked = session.requested(permission: .string("p1"), params: value(permission))
         #expect(asked?.options.map(\.name) == ["Allow once", "Always allow", "Reject", "Always reject"])
         #expect(session.option(at: 1)?.kind == "allow_always")
-        #expect(asked?.action == "Run `rm -rf build`")
+        #expect(asked?.action == "Run `rm -rf build`?") // as the agent wrote it (plan 050 R16)
         session.moveHighlight(1)
         session.moveHighlight(5)
         #expect(session.pending?.highlighted == 3)
@@ -103,7 +136,7 @@ import Testing
         #expect(picked?.requestID == .string("p1"))
         #expect(picked?.optionID == "r1")
         #expect(session.pending == nil)
-        #expect(session.items.last == .permission(action: "Run `rm -rf build`", answer: "Reject"))
+        #expect(session.items.last == .permission(action: "Run `rm -rf build`?", answer: "Reject"))
         // No options: nothing opens.
         let none = value(#"{"sessionId":"s1","toolCall":{"toolCallId":"t1"},"options":[]}"#)
         #expect(session.requested(permission: .number(4), params: none) == nil)
@@ -115,7 +148,7 @@ import Testing
         session.prompted("clean up")
         session.requested(permission: .number(9), params: value(permission))
         #expect(session.cancelPending() == .number(9))
-        #expect(session.items.last == .permission(action: "Run `rm -rf build`", answer: "Cancelled"))
+        #expect(session.items.last == .permission(action: "Run `rm -rf build`?", answer: "Cancelled"))
         session.turnEnded("cancelled")
         #expect(session.items.last == .turnEnded(.cancelled))
     }
@@ -313,5 +346,43 @@ import Testing
         // Only Claude Code and Codex sessions resume.
         #expect(claude.resumesSessions && ACPAgent.named("codex")!.resumesSessions)
         #expect(!ACPAgent.named("gemini")!.resumesSessions)
+    }
+
+    /// An error or a plan step is kept whole, not cut at 300 or 200 characters (plan 050 R8).
+    @Test func errorsAndPlanStepsAreKeptWhole() {
+        var session = ACPSession()
+        let step = String(repeating: "s", count: 499) + "E"
+        session.apply(update: update(#"{"sessionUpdate":"plan","entries":[{"content":""# + step + #"","status":"pending"}]}"#))
+        #expect(session.plan.map(\.content) == [step])
+        let error = String(repeating: "e", count: 999) + "Z"
+        session.turnFailed(error)
+        #expect(session.items.last == .note("The agent answered with an error: " + error))
+    }
+
+    @Test func terminalBlocksModeChangesAndImagesAreShown() {
+        var session = ACPSession()
+        session.prompted("go")
+        session.apply(update: update(#"{"sessionUpdate":"tool_call","toolCallId":"t1","title":"npm test","kind":"execute","status":"in_progress","content":[{"type":"terminal","terminalId":"term_1","output":"3 passed"}]}"#))
+        #expect(session.tools["t1"]?.output == "3 passed")
+        session.apply(update: update(#"{"sessionUpdate":"tool_call","toolCallId":"t2","title":"make","kind":"execute","status":"in_progress","content":[{"type":"terminal","terminalId":"term_2"}]}"#))
+        #expect(session.tools["t2"]?.output == "Terminal term_2")
+        session.apply(update: update(#"{"sessionUpdate":"current_mode_update","currentModeId":"plan"}"#))
+        #expect(session.items.last == .quiet(ChatQuiet(.info, "Mode: plan")))
+        session.apply(update: update(#"{"sessionUpdate":"agent_message_chunk","content":{"type":"image","mimeType":"image/png","data":"AAAA"}}"#))
+        #expect(session.items.last == .message("[Image]"))
+        let blocks = ChatTranscript.blocks(from: session, expanded: [], thoughtTimes: [:])
+        #expect(blocks.contains { $0.content == .quiet(ChatQuiet(.info, "Mode: plan")) })
+        // The text view draws it as a dim line.
+        let lines = ACPTranscript.draw(.quiet(ChatQuiet(.info, "Mode: plan")), in: session, width: 80)
+        #expect(lines.map(\.text) == ["\u{00B7} Mode: plan"])
+    }
+
+    @Test func aQuietUpdateWithAKindNotKnownIsPassedOver() {
+        var session = ACPSession()
+        session.apply(update: update(#"{"sessionUpdate":"nextterm_quiet","kind":"brand_new","text":"x"}"#))
+        session.apply(update: update(#"{"sessionUpdate":"nextterm_quiet","kind":"info","text":""}"#))
+        #expect(session.items.isEmpty)
+        session.apply(update: ACPSession.quietUpdate(ChatQuiet(.recap, "While you were away")))
+        #expect(session.items == [.quiet(ChatQuiet(.recap, "While you were away"))])
     }
 }
