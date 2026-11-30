@@ -358,6 +358,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
     /// the colour.
     static func title(ofProject project: String?, repository: WorktreeWindow.Repository?) -> String {
         guard let project else { return "" }
+        if let named = ProjectNames.name(of: project) { return named }
         let folder = (project as NSString).lastPathComponent
         guard let repository else { return folder }
         return WorktreeWindow.title(repository: repository.name, folder: folder)
@@ -493,6 +494,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         ])
         editorArea.delegate = self
         editorArea.onShowChanges = { [weak self] url in self?.showChanges(of: url) }
+        // A New File's Save panel opens in the project's folder, else the terminal's in front.
+        editorArea.saveFolder = { [weak self] in self?.project ?? self?.activeTab?.directory }
         editorArea.onSendToAgent = { [weak self] items in self?.send(items) }
         editorArea.tabBar.onReveal = { [weak self] in self?.revealInSidebar(nil) }
         sidebar.header.onBranchClick = { [weak self] in self?.showBranches(nil) }
@@ -500,6 +503,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         sidebar.header.onSummaryClick = { [weak self] in self?.showUncommittedChanges() }
         sidebar.onHeadChange = { [weak self] in self?.editorArea.headMoved() }
         sidebar.onBrowseHome = { [weak self] in self?.browseHomeFolder() }
+        sidebar.onNewFile = { [weak self] in self?.editorArea.newUntitled() }
         sidebar.onLeaveBrowsing = { [weak self] in self?.stopBrowsingHome() }
         // A right-click on the top row: that place's own commands from View, then this window's Project Color
         // (PlaceMenus). The editor's bar has the Project Color choices alone.
@@ -1294,6 +1298,13 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
     /// menu, Mission Control and VoiceOver lead with the project (WindowTitle).
     /// The window's title, set only when it changes (a tab bar lays out again for each); its tab in a merged window is
     /// named by the project, the whole title its tooltip.
+    /// Rename Project… gave the project a name, or took it away: the title and the tab show it.
+    func projectNameChanged() {
+        let repository = project.flatMap(WorktreeWindow.repository(ofLinkedWorktree:))
+        projectTitle = Self.title(ofProject: project, repository: repository)
+        updateTitle()
+    }
+
     func updateTitle() {
         guard let window else { return }
         let title: String = windowTitle
@@ -1324,6 +1335,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         if project != nil { return projectTitle }
         guard let tab = activeTab else { return "Next Term" }
         if let remote = tab.remote { return remote.host.name }
+        // The project the tree shows for the tab, by the name the user gave it (Rename Project…).
+        if !sidebar.browsingOnly, let root = sidebar.root?.path, let named = ProjectNames.name(of: root) { return named }
         let home: String = FileManager.default.homeDirectoryForCurrentUser.path
         return WindowTitle.name(ofFolder: tab.directory, home: home)
     }
@@ -2380,11 +2393,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
     func openFilesForGemini() -> [[String: Any]] {
         let share = activeDiffShare
         if let share, let file = share.geminiFile {
-            let others = editorArea.documents.filter { !$0.holdsSecrets && $0.path != share.path }.sorted { $0.lastFocused > $1.lastFocused }
+            let others = editorArea.documents.filter { $0.sharesPath && $0.path != share.path }.sorted { $0.lastFocused > $1.lastFocused }
             return [file] + others.prefix(9).map { ["path": $0.path, "timestamp": Int($0.lastFocused.timeIntervalSince1970 * 1000)] }
         }
         let active = editorArea.activeEditor
-        let documents = editorArea.documents.filter { !$0.holdsSecrets }
+        let documents = editorArea.documents.filter(\.sharesPath)
             .sorted { ($0 === active?.document ? 1 : 0, $0.lastFocused) > ($1 === active?.document ? 1 : 0, $1.lastFocused) }
         return documents.prefix(10).map { document in
             var file: [String: Any] = ["path": document.path, "timestamp": Int(document.lastFocused.timeIntervalSince1970 * 1000)]
@@ -2417,7 +2430,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         }
         let selected = range.length > 0 && NSMaxRange(range) <= text.length ? text.substring(with: range) : ""
         // A file that holds secrets, by its own name or its link's, is shared as no file at all.
-        let path = editor.document.holdsSecrets ? nil : editor.document.path
+        let path = editor.document.sharesPath ? editor.document.path : nil
         return ClaudeIDEServer.selectionParams(path: path, text: selected,
                                                start: position(range.location), end: position(NSMaxRange(range)))
     }
@@ -2467,6 +2480,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
     func sendEditorSelection() {
         if let editor = editorArea.activeEditor {
             let document = editor.document
+            // An untitled document is no file to point an agent at: save it first.
+            guard !document.isUntitled else { return NSSound.beep() }
             let range = editor.textView.selectedRange()
             var lines: ClosedRange<Int>?
             if range.length > 0 {

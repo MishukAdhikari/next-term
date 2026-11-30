@@ -52,6 +52,8 @@ final class SidebarOutlineView: NSOutlineView {
     var onEnclosingFolder: ((_ isRepeat: Bool) -> Void)?
     /// The right-click menu's other commands (Copy Path, New File…), by their ids in KeyBindings.partCommands.
     var onCommand: ((String) -> Void)?
+    /// The tree whose files the Edit menu's Cut, Copy and Paste act on while this has the keyboard.
+    weak var files: ProjectSidebarView?
     /// The row the last click went down on (a click released over another row dragged across rows).
     private(set) var mouseDownRow = -1
     /// Clicks gone down on the tree so far: the second click of a double-click is the one after its first.
@@ -77,6 +79,19 @@ final class SidebarOutlineView: NSOutlineView {
         dragBegan = false
         whilePressed?()
         super.mouseDown(with: event) // sends the action on mouse-up, and the double action on a double-click
+    }
+
+    // The Edit menu's Cut, Copy and Paste: the selected files, as in Finder.
+    @objc func cut(_ sender: Any?) { files?.cutSelectedFiles() }
+    @objc func copy(_ sender: Any?) { files?.copySelectedFiles() }
+    @objc func paste(_ sender: Any?) { files?.pasteSelectedFiles() }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(cut(_:)), #selector(copy(_:)): return files?.hasFilesToCopy == true
+        case #selector(paste(_:)): return files?.canPasteFiles == true
+        default: return super.validateUserInterfaceItem(item)
+        }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -129,6 +144,8 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
     let projectOffer = ProjectOfferNote()
     /// "No project open"'s Browse Home Folder was clicked: the window shows the home folder's tree (`setRoot(browsing:)`).
     var onBrowseHome: (() -> Void)?
+    /// "No project open"'s New File was clicked: an Untitled tab in this window's editor.
+    var onNewFile: (() -> Void)?
     /// Over the home folder's tree, while a window with no project browses it (`setRoot(breadcrumbs:)`): Back, and the path
     /// to the selected row's folder (SidebarBreadcrumbs.swift).
     let breadcrumbs = BreadcrumbBar()
@@ -237,6 +254,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         outline.onOpen = { [weak self] in self?.openSelected() }
         outline.onEnclosingFolder = { [weak self] isRepeat in self?.selectEnclosingFolder(isRepeat: isRepeat) }
         outline.onCommand = { [weak self] id in self?.perform(command: id) }
+        outline.files = self
         let menu = NSMenu()
         menu.delegate = self
         outline.menu = menu
@@ -267,6 +285,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
             self.delegate?.sidebar(self, openProject: folder)
         }
         noProject.onBrowseHome = { [weak self] in self?.onBrowseHome?() }
+        noProject.onNewFile = { [weak self] in self?.onNewFile?() }
         addSubview(noProject)
         // Row tooltips through one area over the visible rows. Tooltips set on the row views themselves
         // stay live for rows scrolled out of sight, so hovering the header showed some hidden row's path.
@@ -1447,7 +1466,18 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         add(menu, "New File", #selector(newFile), "sidebar.newFile")
         add(menu, "New Folder", #selector(newFolder), "sidebar.newFolder")
         if single && node !== root { add(menu, "Rename…", #selector(renameFromMenu), "sidebar.rename") }
+        if single && node === root && !browsingOnly { add(menu, "Rename Project…", #selector(renameProjectFromMenu), "sidebar.rename") }
         if !nodes.contains(where: { $0 === root }) { add(menu, "Move to Trash", #selector(trashFromMenu), "sidebar.trash") }
+        menu.addItem(.separator())
+        // The files themselves, as Finder's Edit menu has them: Paste in Finder takes them too, and files copied there
+        // paste here.
+        let files = !nodes.contains(where: { $0 === root })
+        if files {
+            add(menu, "Cut", #selector(cutFilesFromMenu), "cut:")
+            add(menu, "Copy", #selector(copyFilesFromMenu), "copy:")
+        }
+        if canPasteFiles { add(menu, pasteTitle, #selector(pasteFilesFromMenu), "paste:") }
+        if files { add(menu, "Duplicate", #selector(duplicateFromMenu), "sidebar.duplicate") }
         menu.addItem(.separator())
         // The menu bar's Send to Agent, which sends the sidebar's selection while it has the keyboard.
         add(menu, nodes.count == 1 ? "Send to Agent" : "Send \(nodes.count) Items to Agent", #selector(sendToAgentFromMenu), "sendToAgent:")
@@ -1617,8 +1647,144 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
     }
 
     private func renameSelected() {
-        guard selectedNodes.count == 1, let node = selectedNodes.first, node !== root else { return }
+        guard selectedNodes.count == 1, let node = selectedNodes.first else { return }
+        guard node !== root else { return browsingOnly ? () : renameProject() }
         beginRename(node)
+    }
+
+    // MARK: the project's own name
+
+    @objc private func renameProjectFromMenu() { renameProject() }
+
+    /// Rename Project…: the name the project goes by in its window's title, its tab, the window column, the Welcome
+    /// window and Open Recent. The folder keeps its name on disk (ProjectNames says why); empty goes back to it.
+    func renameProject() {
+        guard let root, !browsingOnly, let window else { return }
+        let folder = root.name
+        let alert = NSAlert()
+        alert.messageText = "Rename Project"
+        alert.informativeText = "The name it shows in Next Term. The folder “\(folder)” keeps its name on disk, so terminals, agents’ sessions and git keep working. Leave it empty to use the folder’s name."
+        let field = NSTextField(string: ProjectNames.name(of: root.path) ?? folder)
+        field.placeholderString = folder
+        field.frame = NSRect(x: 0, y: 0, width: 280, height: 22)
+        field.setAccessibilityLabel("Project name")
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        let path = root.path
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            let before = ProjectNames.name(of: path)
+            let after = ProjectNames.set(field.stringValue, for: path)
+            guard after != before else { return }
+            AppDelegate.shared.projectNameChanged(path)
+            self?.registerUndo("Rename Project") {
+                ProjectNames.set(before, for: path)
+                AppDelegate.shared.projectNameChanged(path)
+            }
+        }
+    }
+
+    /// The project's name changed: the tree's top row shows it.
+    func showProjectName() {
+        guard let root else { return }
+        outline.reloadItem(root)
+    }
+
+    // MARK: cut, copy, paste and duplicate the files
+
+    /// The pasteboard's mark that its files were cut here: Paste moves them. Finder knows nothing of it and copies.
+    static let cutMark = NSPasteboard.PasteboardType("com.nextterm.cut-files")
+
+    @objc private func cutFilesFromMenu() { putFiles(menuNodes, cut: true) }
+    @objc private func copyFilesFromMenu() { putFiles(menuNodes, cut: false) }
+    @objc private func pasteFilesFromMenu() { pasteFiles(into: targetFolder) }
+    @objc private func duplicateFromMenu() { duplicate(menuNodes) }
+
+    /// The Edit menu's Cut, Copy and Paste while the tree has the keyboard (SidebarOutlineView).
+    func cutSelectedFiles() { putFiles(selectedNodes, cut: true) }
+    func copySelectedFiles() { putFiles(selectedNodes, cut: false) }
+    func pasteSelectedFiles() { pasteFiles(into: selectedNodes.first.map { $0.isDirectory ? $0 : $0.parent ?? root } ?? root) }
+    var hasFilesToCopy: Bool { selectedNodes.contains { $0 !== root } }
+
+    /// Puts the files on the pasteboard as Finder does, so its Paste takes them; `cut` marks them for Paste to move.
+    private func putFiles(_ nodes: [FileNode], cut: Bool) {
+        let urls: [URL] = nodes.filter { $0 !== root }.map(\.url)
+        guard !urls.isEmpty else { return NSSound.beep() }
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.writeObjects(urls.map { $0 as NSURL })
+        board.setString(urls.map(\.path).joined(separator: "\n"), forType: .string)
+        if cut { board.setString(urls.map(\.path).joined(separator: "\n"), forType: Self.cutMark) }
+    }
+
+    /// The files on the pasteboard, and whether they were cut here.
+    private var pastedFiles: (urls: [URL], cut: Bool) {
+        let board = NSPasteboard.general
+        let urls: [URL] = (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        let marked: [String] = board.string(forType: Self.cutMark)?.components(separatedBy: "\n") ?? []
+        return (urls, !urls.isEmpty && marked == urls.map(\.path))
+    }
+
+    var canPasteFiles: Bool { root != nil && !pastedFiles.urls.isEmpty }
+
+    /// "Paste Item" or "Paste 3 Items", as Finder says what it pastes.
+    private var pasteTitle: String {
+        let count = pastedFiles.urls.count
+        return count == 1 ? "Paste Item" : "Paste \(count) Items"
+    }
+
+    /// Copies the pasteboard's files into `folder`, or moves them when they were cut here (once: the pasteboard then
+    /// holds where they went, to paste copies of). A copy beside its original is "name copy.ext".
+    private func pasteFiles(into folder: FileNode?) {
+        let (urls, cut) = pastedFiles
+        guard let folder, folder.isDirectory, !folder.accessDenied, !urls.isEmpty else { return NSSound.beep() }
+        let existing = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !existing.isEmpty else { return NSSound.beep() }
+        guard transfer(existing, into: folder.url, copy: !cut) else { return }
+        if cut {
+            let moved = existing.map { folder.url.appendingPathComponent($0.lastPathComponent) }
+            let board = NSPasteboard.general
+            board.clearContents()
+            board.writeObjects(moved.map { $0 as NSURL })
+        }
+        reveal(folder)
+    }
+
+    /// Duplicate: a copy of each beside it, "name copy.ext"; one alone has its name edited at once, as a new file's is.
+    private func duplicate(_ nodes: [FileNode]) {
+        let items = nodes.filter { $0 !== root }
+        guard !items.isEmpty else { return NSSound.beep() }
+        if isRenaming { window?.makeFirstResponder(outline) }
+        var made: [(parent: FileNode, name: String)] = []
+        for node in items {
+            guard let parent = node.parent ?? root else { continue }
+            let name = FileOps.duplicateName(node.name, in: parent.url)
+            do {
+                try FileManager.default.copyItem(at: node.url, to: parent.url.appendingPathComponent(name))
+                made.append((parent, name))
+            } catch {
+                report(error)
+            }
+        }
+        guard !made.isEmpty else { return }
+        let urls: [URL] = made.map { $0.parent.url.appendingPathComponent($0.name) }
+        registerUndo("Duplicate") { [weak self] in self?.trash(urls, confirm: false) }
+        for parent in Set(made.map { ObjectIdentifier($0.parent) }).compactMap({ id in made.first { ObjectIdentifier($0.parent) == id }?.parent }) {
+            parent.reload(hiding: fileHiding)
+            syncHiddenRow(for: parent)
+            rowCache[ObjectIdentifier(parent)] = nil
+            outline.reloadItem(parent, reloadChildren: true)
+        }
+        let rows = IndexSet(made.compactMap { item in item.parent.children?.first { $0.name == item.name } }.map { outline.row(forItem: $0) }.filter { $0 >= 0 })
+        if !rows.isEmpty { outline.selectRowIndexes(rows, byExtendingSelection: false) }
+        if made.count == 1, let node = made[0].parent.children?.first(where: { $0.name == made[0].name }) { beginRename(node) }
+    }
+
+    /// Opens `folder` in the tree so what was pasted shows.
+    private func reveal(_ folder: FileNode) {
+        if folder !== root { outline.expandItem(folder) }
     }
 
     func beginRename(_ node: FileNode) {

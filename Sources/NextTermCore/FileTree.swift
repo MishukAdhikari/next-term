@@ -352,6 +352,16 @@ public enum FileOps {
         return "\(stem) \(n)\(suffix)"
     }
 
+    /// A copy's name beside the original, as Finder's Duplicate names it: "name copy.ext", then "name copy 2.ext", …
+    /// A name with no extension, or a dot file, keeps its whole name before " copy".
+    public static func duplicateName(_ name: String, in folder: URL, fileManager: FileManager = .default) -> String {
+        let ext = (name as NSString).pathExtension
+        let plain = ext.isEmpty || name.hasPrefix(".") && !name.dropFirst().contains(".")
+        let stem = plain ? name : (name as NSString).deletingPathExtension
+        let suffix = plain ? "" : "." + ext
+        return availableName("\(stem) copy\(suffix)", in: folder, fileManager: fileManager)
+    }
+
     /// Whether `source` can be moved into `folder`: not into itself, a descendant, or where it already is.
     public static func canMove(_ source: URL, into folder: URL) -> Bool {
         let from = canonicalPath(source.path), to = canonicalPath(folder.path)
@@ -366,7 +376,11 @@ public enum FileOps {
         var done: [(URL, URL)] = []
         for source in sources {
             guard copy || canMove(source, into: folder) else { continue }
-            let target = folder.appendingPathComponent(availableName(source.lastPathComponent, in: folder, fileManager: fileManager))
+            // A copy beside its original is "name copy.ext", as Finder's Duplicate and Paste name one.
+            let beside = canonicalPath(source.deletingLastPathComponent().path) == canonicalPath(folder.path)
+            let name = copy && beside ? duplicateName(source.lastPathComponent, in: folder, fileManager: fileManager)
+                : availableName(source.lastPathComponent, in: folder, fileManager: fileManager)
+            let target = folder.appendingPathComponent(name)
             if copy { try fileManager.copyItem(at: source, to: target) } else { try fileManager.moveItem(at: source, to: target) }
             done.append((source, target))
         }

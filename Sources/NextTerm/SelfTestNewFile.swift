@@ -135,7 +135,7 @@ extension SelfTest {
     }
 
     /// A window on `folder` with its tree showing, in front.
-    private static func newFileWindow(_ folder: URL, _ name: String) async -> (NSWindow, ProjectSidebarView)? {
+    static func newFileWindow(_ folder: URL, _ name: String) async -> (NSWindow, ProjectSidebarView)? {
         let w = AppDelegate.shared.openWindow(directory: folder.path)
         guard let window = w.window, let first = w.tabs.first else {
             check(false, "new file: a window \(name)")
@@ -165,7 +165,7 @@ extension SelfTest {
         #endif
     }
 
-    private static func closeNewFileWindow(_ window: NSWindow, _ c: TerminalWindowController) async {
+    static func closeNewFileWindow(_ window: NSWindow, _ c: TerminalWindowController) async {
         let app = AppDelegate.shared!
         guard let w = app.controllers.first(where: { $0.window === window }) else { return }
         for tab in w.tabs { w.remove(tab) }
@@ -200,7 +200,7 @@ extension SelfTest {
 
     /// "editing" while `url`'s name is edited in its row, the only one selected, with the keyboard in it; what
     /// is not so otherwise.
-    private static func nameEdit(_ sidebar: ProjectSidebarView, _ url: URL) -> String {
+    static func nameEdit(_ sidebar: ProjectSidebarView, _ url: URL) -> String {
         let outline = sidebar.outline
         let row = newFileRow(sidebar, url)
         guard row >= 0 else { return "not in the tree" }
@@ -216,26 +216,26 @@ extension SelfTest {
     }
 
     /// Whether any name in the tree is being edited: a row's field has the keyboard.
-    private static func editingAName(_ sidebar: ProjectSidebarView) -> Bool {
+    static func editingAName(_ sidebar: ProjectSidebarView) -> Bool {
         guard let editor = sidebar.outline.window?.firstResponder as? NSTextView, editor.isFieldEditor,
               let cell = (editor.delegate as? NSTextField)?.superview as? FileCellView else { return false }
         return cell.isRenaming && cell.isDescendant(of: sidebar.outline)
     }
 
-    private static func newFileRow(_ sidebar: ProjectSidebarView, _ url: URL) -> Int {
+    static func newFileRow(_ sidebar: ProjectSidebarView, _ url: URL) -> Int {
         let folder = canonicalPath(url.deletingLastPathComponent().path)
         let path = (folder as NSString).appendingPathComponent(url.lastPathComponent)
         guard let node = sidebar.root?.node(at: path) ?? sidebar.root?.node(at: folder)?.children?.first(where: { $0.path == path }) else { return -1 }
         return sidebar.outline.row(forItem: node)
     }
 
-    private enum MenuChoice { case chosen, failed, skipped }
+    enum MenuChoice { case chosen, failed, skipped }
 
     /// A right-click on `url`'s row made of real events, then `title` picked in the menu that opens, with the
     /// arrow keys and Return. The events go through the app's queue, so the menu tracks them as a hand's.
     /// Another app taking the front drops the click or closes the menu: then it tries again, and when that is
     /// all that kept it from working, the choice is skipped rather than failed (as `frontmost` does).
-    private static func choose(_ title: String, inMenuOf url: URL, _ sidebar: ProjectSidebarView) async -> MenuChoice {
+    static func choose(_ title: String, inMenuOf url: URL, _ sidebar: ProjectSidebarView) async -> MenuChoice {
         let outline = sidebar.outline
         guard let window = outline.window, let menu = outline.menu else { return .failed }
         var opened = false, closed = false, leftFront = false
@@ -324,13 +324,13 @@ extension SelfTest {
     }
 
     /// Typed into the name being edited, a key at a time, as the window hands keys over.
-    private static func typeName(_ text: String, in sidebar: ProjectSidebarView) {
+    static func typeName(_ text: String, in sidebar: ProjectSidebarView) {
         // Select all first, as the name's stem is: the whole name is replaced.
         (sidebar.outline.window?.firstResponder as? NSTextView)?.selectAll(nil)
         for character in text { press(sidebar, String(character), 0) }
     }
 
-    private static func press(_ sidebar: ProjectSidebarView, _ key: String, _ code: UInt16) {
+    static func press(_ sidebar: ProjectSidebarView, _ key: String, _ code: UInt16) {
         guard let window = sidebar.outline.window,
               let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                            windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,

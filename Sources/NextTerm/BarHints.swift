@@ -87,7 +87,8 @@ final class BarHints {
         let tab: TerminalTab? = controller.agentTab
         let state: TabState? = tab?.status.state
         let document = lines.editor.document
-        let secret: Bool = document.holdsSecrets || MCPProjects.secretReason(document.path) != nil
+        // An untitled document has no file to send: no hint for it either.
+        let secret: Bool = !document.sharesPath || MCPProjects.secretReason(document.path) != nil
         guard HintTriggers.sendSelection(editorFocused: true, first: lines.first, last: lines.last, agentRuns: tab != nil,
                                          agentBusy: state == .working || state == .attention, holdsSecrets: secret),
               let tab else { return nil }

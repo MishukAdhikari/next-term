@@ -715,12 +715,14 @@ enum SelfTest {
               "a self-test's tabs read its own zsh config, never the user's", "test config \(ownConfig): " + zdotTab.screenTail(4).joined(separator: " | "))
         c.remove(zdotTab)
         #if DEBUG
-        // One part on the project set up so far (NEXTTERM_SELFTEST_ONLY=gitAndViewKeys, composerButtons, messageQueue, imagePaste, import, rollback, places, held, closeWorktree, moveTab, worktreeStrip, worktrees, markdown, mcpWrite, parallel (with scrollback), skills, notifications, services, runGroup, localModels, secrets, agentSession, mcpHub, mcpHubSettings, mcpHubOAuth (only when asked), opencode, tasks, welcome, tabList, terminalPosition, completion, ghostText, textEditing, gitRefresh, clicks, mouse, remote, mcp, newTerminal, cellSnap, projectColor, windowNav, windowColumn, hints, settingsSections, agentsSettings, agentScratch, layoutPicker or database), for its own failures
+        // One part on the project set up so far (NEXTTERM_SELFTEST_ONLY=gitAndViewKeys, filePolish, safety, composerButtons, messageQueue, imagePaste, import, rollback, places, held, closeWorktree, moveTab, worktreeStrip, worktrees, markdown, mcpWrite, parallel (with scrollback), skills, notifications, services, runGroup, localModels, secrets, agentSession, mcpHub, mcpHubSettings, mcpHubOAuth (only when asked), opencode, tasks, welcome, tabList, terminalPosition, completion, ghostText, textEditing, gitRefresh, clicks, mouse, remote, mcp, newTerminal, cellSnap, projectColor, windowNav, windowColumn, hints, settingsSections, agentsSettings, agentScratch, layoutPicker or database), for its own failures
         // without the whole run's 25 minutes.
         switch ProcessInfo.processInfo.environment["NEXTTERM_SELFTEST_ONLY"] {
         case "gitAndViewKeys": return await gitAndViewKeyChecks(c, proj: proj)
         case "import": return await importPartChecks(c, proj: proj)
         case "rollback": return await rollbackChecks(c)
+        case "filePolish": return await filePolishChecks(c) // the tree's Cut, Copy, Paste and Duplicate, Rename Project…, New File
+        case "safety": return await safetyChecks(c, proj: proj) // the sidebar's keys and right-click menu, private saves
         case "promptBox": return await promptBoxChecks() // the prompt box under a tab's terminal
         case "composerButtons": return await composerButtonChecks() // Send, Stop and the mic: right edge, centred (plan 050)
         case "messageQueue": return await messageQueueChecks() // the composer's queue: held, sent in order, paused on Stop (plan 050)
@@ -1146,6 +1148,7 @@ enum SelfTest {
         await menuChecks(c)
         await MainActor.run { acknowledgementsChecks() }
         await newFileChecks(c)
+        await filePolishChecks(c)
         await paneHeaderChecks(c)
 
         await endStrayQuestions(after: "the pane, menu and new-file checks")

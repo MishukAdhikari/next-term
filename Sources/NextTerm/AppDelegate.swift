@@ -1527,7 +1527,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    private var welcome: WelcomeWindowController?
+    private(set) var welcome: WelcomeWindowController?
     /// This launch shows the layout picker over its Welcome window: a new install's first launch (LayoutPicker.isDue).
     private var layoutPickerDue = false
     /// For the self-test, and the card that says Next Term added its tools to the user's agents (MCPRegistrationAnnouncer).
@@ -1751,10 +1751,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if menu.title == "Open Recent" {
             let projects = recentProjects
             for path in projects {
-                let item = menu.addItem(withTitle: (path as NSString).lastPathComponent, action: #selector(openRecentProject(_:)), keyEquivalent: "")
+                let name: String = ProjectNames.name(of: path) ?? (path as NSString).lastPathComponent
+                let item = menu.addItem(withTitle: name, action: #selector(openRecentProject(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = path
-                let title = NSMutableAttributedString(string: (path as NSString).lastPathComponent)
+                let title = NSMutableAttributedString(string: name)
                 title.append(Typography.gap(10, font: .menuFont(ofSize: 0)))
                 title.append(NSAttributedString(string: RecentProjects.abbreviate(path), attributes: [.foregroundColor: NSColor.secondaryLabelColor]))
                 item.attributedTitle = title
@@ -2554,6 +2555,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         item(shell, "New Tab", #selector(TerminalWindowController.newTab(_:)), "t")
         item(shell, "New Window", #selector(newWindow(_:)), "n", target: self)
         item(shell, "New Remote Tab…", #selector(TerminalWindowController.newRemoteTab(_:)), "t", [.command, .option])
+        // ⌘N is New Window; ⌥⌘N the project tree's New File, which makes a file on disk at once. This one is named when saved.
+        item(shell, "New File", #selector(TerminalWindowController.newUntitledFile(_:)), "n", [.command, .control])
         item(shell, "Duplicate Tab", #selector(TerminalWindowController.duplicateTab(_:)), "")
         item(shell, "Reopen Closed Tab", #selector(TerminalWindowController.reopenClosedTab(_:)), "t", [.command, .shift])
         shell.addItem(.separator())

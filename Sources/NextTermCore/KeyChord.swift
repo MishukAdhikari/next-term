@@ -153,6 +153,8 @@ public struct KeyBindings: Equatable, Sendable {
         PartCommand(id: "sidebar.newFolder", title: "New Folder", part: .sidebar, chord: KeyChord(key: "n", command: true, shift: true)),
         PartCommand(id: "sidebar.rename", title: "Rename", part: .sidebar, chord: KeyChord(key: "\r")),
         PartCommand(id: "sidebar.trash", title: "Move to Trash", part: .sidebar, chord: KeyChord(key: "\u{8}", command: true)),
+        // Finder's; ⌘D is Split Right while a terminal has the keyboard (a terminal command, so the two share it).
+        PartCommand(id: "sidebar.duplicate", title: "Duplicate", part: .sidebar, chord: KeyChord(key: "d", command: true)),
         PartCommand(id: "sidebar.insertPath", title: "Insert Path in Terminal", part: .sidebar, chord: nil),
         // VS Code's, as Finder's Copy as Pathname is ⌥⌘C.
         PartCommand(id: "sidebar.copyPath", title: "Copy Path", part: .sidebar, chord: KeyChord(key: "c", command: true, option: true)),

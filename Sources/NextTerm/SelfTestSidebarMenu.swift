@@ -64,12 +64,12 @@ extension SelfTest {
         func barKey(_ id: String) -> String {
             shortcuts.commands.first { $0.id == id }?.item.flatMap(KeyboardShortcuts.chord(of:))?.display ?? "none"
         }
-        let titles = ["Open", "Open Folder in New Tab", "Reveal in Finder", "New File", "New Folder", "Rename…", "Move to Trash", "Send to Agent",
-                      "Insert Path in Terminal", "Copy Path", "Copy Relative Path", "Refresh"]
+        let titles = ["Open", "Open Folder in New Tab", "Reveal in Finder", "New File", "New Folder", "Rename…", "Move to Trash", "Cut", "Copy",
+                      "Duplicate", "Send to Agent", "Insert Path in Terminal", "Copy Path", "Copy Relative Path", "Refresh"]
         let shown = keys(menu(forRow: fileRow()))
         let listed = titles.map { "\($0) \(shown[$0] ?? "missing")" }
         let expected = ["Open ⌘↓", "Open Folder in New Tab none", "Reveal in Finder ⌥⌘R", "New File ⌥⌘N", "New Folder ⇧⌘N", "Rename… none",
-                        "Move to Trash ⌘⌫", "Send to Agent ⌥⌘K", "Insert Path in Terminal none", "Copy Path ⌥⌘C", "Copy Relative Path ⌥⇧⌘C",
+                        "Move to Trash ⌘⌫", "Cut ⌘X", "Copy ⌘C", "Duplicate ⌘D", "Send to Agent ⌥⌘K", "Insert Path in Terminal none", "Copy Path ⌥⌘C", "Copy Relative Path ⌥⇧⌘C",
                         "Refresh none"]
         check(listed == expected, "sidebar menu keys: a file's right-click menu shows each command's key", listed.joined(separator: ", "))
         // ↩, a key without ⌘ or ⌃, is named in Rename…'s tooltip: on the item it could be the open menu's own key.
