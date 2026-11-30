@@ -39,6 +39,9 @@ public final class MCPHubFakeRemote: @unchecked Sendable {
     /// Requests (by their JSON-RPC method) whose connection is dropped once, unanswered: a kept-alive connection a
     /// server or proxy closed.
     public var dropOnce: Set<String> = []
+    /// Answers whatever comes first with a plain-text HTTP error and closes: an https request's handshake fails at
+    /// once, as against a port that doesn't speak TLS.
+    public var plainTextOnly = false
 
     private let lock = NSLock()
     private var listener: Int32 = -1
@@ -109,6 +112,12 @@ public final class MCPHubFakeRemote: @unchecked Sendable {
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 65536)
+        if plainTextOnly {
+            guard read(fd, &buffer, buffer.count) > 0 else { return }
+            let answer = Array("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".utf8)
+            _ = write(fd, answer, answer.count)
+            return
+        }
         var head: [String] = []
         var bodyStart = 0
         while true {

@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import Testing
 @testable import NextTermCore
 
@@ -204,26 +203,14 @@ import Testing
     /// Against a real socket: https to a port that answers the handshake with plain text fails it at once, as a
     /// connection dropped mid-handshake does: out of reach, tried again on its own, never said as a certificate.
     @Test func aHandshakeThatFailsIsOutOfReach() throws {
-        let listener = try NWListener(using: .tcp, on: .any)
-        listener.newConnectionHandler = { connection in
-            connection.start(queue: .global())
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
-                connection.send(content: Data("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".utf8),
-                                completion: .contentProcessed { _ in connection.cancel() })
-            }
-        }
-        let ready = DispatchSemaphore(value: 0)
-        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
-        listener.start(queue: .global())
-        defer { listener.cancel() }
-        // A loaded CI Mac took more than 5 seconds to make a listener ready.
-        try #require(ready.wait(timeout: .now() + 60) == .success)
-        let port = try #require(listener.port?.rawValue)
+        let fake = try MCPHubFakeRemote()
+        fake.plainTextOnly = true
         let remote = MCPHubRemote(name: "plain", clientVersion: "1.0")
-        let url = URL(string: "https://127.0.0.1:\(port)/mcp")!
+        let url = URL(string: "https://127.0.0.1:\(fake.port)/mcp")!
         let tried = remote.tools(MCPHubRemote.Endpoint(url: url, headers: [:], keyed: false), until: soon(10))
         guard case .failure(let failure) = tried else { Issue.record("an https start to a plain-text port succeeded"); return }
         #expect(failure.kind == .unreachable, "\(failure.text)")
+        #expect(failure.text.contains("can't be reached"), "a refused handshake, not a wait that ran out: \(failure.text)")
         #expect(!failure.text.contains("certificate") && !failure.text.contains("doesn't keep trying"), "\(failure.text)")
     }
 
