@@ -433,6 +433,8 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
             window?.makeFirstResponder(textView)
             return
         }
+        // Being typed into the agent now: it is no longer the queue's to change.
+        if ChatQueue.of(tab).queue.sending == id { return showNote("This message is being sent now.") }
         if editing != nil { saveEdit() }
         let draft: Bool = !textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
         if draft { return showNote("Send or clear the message in the box first, then edit the queued one.") }
@@ -495,9 +497,12 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     @objc private func queueChanged(_ notification: Notification) {
         guard let id = notification.object as? UUID, id == tab?.id else { return }
         // Deleted, or sent, while open for Edit: the box lets it go.
+        // Deleted elsewhere (the chat's composer or the box under the terminal) or put back after a failure under a
+        // new place: the words stay in the box as a new message, and the box says so.
         if let editing, ChatQueue.existing(id)?.message(editing) == nil {
             self.editing = nil
-            hideNote()
+            if let queue = ChatQueue.existing(id), queue.editing == editing { queue.editing = nil }
+            showNote("That queued message is gone from the queue; your words stay here as a new message.")
         }
         refreshQueue()
     }
@@ -551,6 +556,8 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
             if self.textView.string == text { self.textView.string = "" }
             self.textChanged()
             self.reviewSent(review)
+            // In flight, as a message typed straight in is: the next one waits for it.
+            if let tab = self.tab { ChatQueue.of(tab).wentDirectly(text) }
             self.onSent?(text, self.command(in: text))
         }
     }
