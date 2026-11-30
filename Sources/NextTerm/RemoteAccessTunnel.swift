@@ -11,9 +11,11 @@ import NextTermCore
 ///   loopback port picked each start, and the token through a pipe on its standard input, written once and closed
 ///   (R30). Neither its arguments nor its environment hold the token. `/ready` and `/config` are read through a URL
 ///   session with no proxy and no cache. The first time it is ready, the hostname from `/config` waits for the user
-///   (Confirm Host); a different one later stops it. Connected with no routing for 2 minutes, it stops.
-/// - Funnel: `tailscale status --json` first, then `tailscale funnel http://127.0.0.1:<port>` in the foreground, so
-///   the share ends with the child, and `tailscale funnel status --json` at each check.
+///   (Confirm Host); a different one later stops it. Connected with no routing for 2 minutes, it stops. Its lines
+///   are read: Cloudflare refusing the tunnel stops it (RemoteAccessTunnelWatch has when).
+/// - Funnel: `tailscale status --json` first, and again before each restart (logged out or no longer allowed since
+///   stops), then `tailscale funnel http://127.0.0.1:<port>` in the foreground, so the share ends with the child, and
+///   `tailscale funnel status --json` at each check.
 /// - Your own server (U15): the system ssh with U15's arguments, one reverse forward from the server's
 ///   `127.0.0.1:<server port>` to the door and nothing else, on a connection of its own. It never prompts and never
 ///   takes a host key: an unknown or changed one stops it (R47). Before each start, `ssh -G` with the same arguments
@@ -437,8 +439,8 @@ final class RemoteAccessTunnel: RemoteAccessTunnelRunner {
     }
 
     /// The child exited by itself: what is left of its process group is ended and then its record goes, and the
-    /// watch says when it restarts. ssh's exit waits for the end of its output, at most a second, so the watch has
-    /// every line that says why before it (U15).
+    /// watch says when it restarts. ssh's and cloudflared's exits wait for the end of their output, at most a second,
+    /// so the watch has every line that says why before it (U15).
     private func exited(_ pid: pid_t, in run: Run) {
         guard self.run === run, let child = run.child, child.pid == pid else { return }
         guard let lines = run.lines else { return handleExit(pid, in: run) }
@@ -567,7 +569,7 @@ final class RemoteAccessTunnel: RemoteAccessTunnelRunner {
 
     // MARK: output and warnings
 
-    /// The child's output, kept masked; nothing else sees it. ssh's is read line by line for what it says (U15).
+    /// The child's output, kept masked; nothing else sees it. ssh's and cloudflared's are read line by line for what they say (U15).
     private func listen(to pipe: Pipe, for run: Run, lines: Lines?) {
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
@@ -600,7 +602,7 @@ final class RemoteAccessTunnel: RemoteAccessTunnelRunner {
             for line in read {
                 guard self.run === run, run.lines === lines else { return }
                 output.append(Data((line + "\n").utf8))
-                if Config.cloudflaredRefused(line) { perform(run.watch.cloudflaredRefused(at: Date()), in: run) }
+                if let refusal = Config.cloudflaredRefusal(line) { perform(run.watch.cloudflared(refusal, at: Date()), in: run) }
             }
             return
         }
@@ -613,7 +615,7 @@ final class RemoteAccessTunnel: RemoteAccessTunnelRunner {
         }
     }
 
-    /// ssh's output ended: its last line is read, then an exit that waited for it is handled.
+    /// ssh's or cloudflared's output ended: its last line is read, then an exit that waited for it is handled.
     private func outputEnded(_ lines: Lines, in run: Run) {
         guard !lines.ended else { return }
         said(lines.reader.finish(), from: lines, in: run)
@@ -832,7 +834,7 @@ final class RemoteAccessTunnel: RemoteAccessTunnelRunner {
         var token: Config.Token?
         /// Your own server and its server port.
         var server: Config.OwnServer?
-        /// The newest ssh child's output.
+        /// The newest ssh or cloudflared child's output (none for Funnel).
         var lines: Lines?
         var watch: RemoteAccessTunnelWatch
         let timings: Timings

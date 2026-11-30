@@ -12,7 +12,12 @@ import Foundation
 ///   reported for this run (R33, AE8).
 /// - Cloudflare connected but with no routing after 2 minutes stops: the tunnel is managed from a local config file
 ///   (2026-10-11). Funnel has no such limit; its CLI waits there for Funnel to be enabled.
-/// - An exit restarts after 1 second, doubling to 60, counted from the last time it was ready (R32).
+/// - Cloudflare refusing the tunnel in cloudflared's lines stops: a token cloudflared can't read at its exit; the
+///   edge refusing it (Unauthorized, Failed to get tunnel) once it has for `Config.refusedFor` with no ready since,
+///   restarting meanwhile, as its own incidents have said the same of a good token.
+/// - Funnel reads Tailscale's status again before each restart: logged out, awaiting approval, no name or port 443
+///   not allowed stops with that reason (`restartRefused`); turned off or not running yet restarts.
+/// - Any other exit restarts after 1 second, doubling to 60, counted from the last time it was ready (R32).
 /// - Down for 10 minutes tells the Mac once per outage (R32).
 /// - Your own server (U15): ready once ssh logged in and the server took the forward. An unknown or changed host key
 ///   stops (R47). A login that needs the user waits for a visible tab's login, once, then ssh starts again; still
@@ -96,8 +101,10 @@ public struct RemoteAccessTunnelWatch: Sendable {
     public private(set) var awaitingLogin = false
     /// The tunnel was ready once in this run.
     private var wasReady = false
-    /// Cloudflare refused the tunnel in cloudflared's lines, since then; nil once it is ready again.
+    /// Cloudflare refused the tunnel in cloudflared's lines, since then, across restarts; nil once it is ready again.
     public private(set) var refusedSince: Date?
+    /// cloudflared said it can't read the token, for this child.
+    private var invalidToken = false
 
     public init(kind: Config.Kind, host: String?, port: Int, limits: Limits = .standard,
                 server: Config.OwnServer? = nil, askedAt: Date? = nil) {
@@ -122,6 +129,7 @@ public struct RemoteAccessTunnelWatch: Sendable {
         awaitingLogin = false
         sshLoggedIn = false
         sshTrouble = nil
+        invalidToken = false
         if downSince == nil { downSince = now }
         return []
     }
@@ -130,7 +138,8 @@ public struct RemoteAccessTunnelWatch: Sendable {
     /// decides first; the app hands them all over before the exit.
     public mutating func exited(at now: Date) -> [Output] {
         guard running, !finished else { return [] }
-        if refusedSince != nil, kind == .cloudflare { return finish(.tunnelFailed(Config.cloudflaredRefusedProblem)) }
+        if kind == .cloudflare, invalidToken { return finish(.tunnelFailed(Config.cloudflaredRefusedProblem)) }
+        if let stop = refusedStop(at: now) { return stop }
         if let trouble = sshTrouble, kind == .ownServer, let server {
             switch trouble {
             case .hostKey:
@@ -182,10 +191,11 @@ public struct RemoteAccessTunnelWatch: Sendable {
         }
     }
 
-    /// cloudflared said Cloudflare refuses the tunnel. Its exit then stops (cloudflared gives up by itself after a
-    /// minute or two of its own tries); one still running refused for `Config.refusedFor` without being ready stops too.
-    public mutating func cloudflaredRefused(at now: Date) -> [Output] {
+    /// cloudflared said Cloudflare refuses the tunnel. A token it can't read stops at its exit; the edge's refusal
+    /// once it has lasted `Config.refusedFor` with no ready since, at an exit or a check.
+    public mutating func cloudflared(_ refusal: Config.CloudflaredRefusal, at now: Date) -> [Output] {
         guard kind == .cloudflare, running, !finished else { return [] }
+        if refusal == .invalidToken { invalidToken = true }
         if refusedSince == nil { refusedSince = now }
         return []
     }

@@ -8,7 +8,8 @@ extension URLError {
         case certificate
         /// The server wants a client certificate, or refused the one sent.
         case clientCertificate
-        /// The TLS handshake failed for another reason (or the address doesn't speak TLS at all).
+        /// The TLS handshake failed for another reason: the address doesn't speak TLS, or the connection dropped
+        /// mid-handshake (a wake, a Wi-Fi or VPN switch), which may mend by itself.
         case secureConnection
     }
 

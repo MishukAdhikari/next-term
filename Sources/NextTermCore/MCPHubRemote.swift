@@ -490,20 +490,25 @@ public final class MCPHubRemote: @unchecked Sendable {
     }
 
     /// Why a request got no answer at all. Out of reach (`.unreachable`, which Next Term tries again on its own) unless
-    /// the server was reached and its certificate or secure connection refused: that stays wrong until the user fixes
-    /// the certificate or the URL, so it is said as what it is and never tried again unasked.
+    /// the server was reached and refused for its certificate, or wants a client certificate: that stays wrong until
+    /// the user changes the server or the URL, so it is said as what it is and never tried again unasked. A handshake
+    /// that failed otherwise is out of reach: a connection dropped mid-handshake (a wake, a Wi-Fi or VPN switch) says
+    /// the same.
     func noAnswer(_ error: Error?, url: URL) -> Failure {
         let why = error.map { ": " + $0.localizedDescription } ?? "."
-        guard let code = (error as? URLError)?.code, let trouble = URLError.tlsTrouble(code) else {
-            return Failure("\(name) can't be reached at \(Self.shown(url))\(why)", kind: .unreachable)
-        }
-        let what: String
+        let unreachable = Failure("\(name) can't be reached at \(Self.shown(url))\(why)", kind: .unreachable)
+        guard let code = (error as? URLError)?.code, let trouble = URLError.tlsTrouble(code) else { return unreachable }
+        let never = " Next Term doesn't keep trying it on its own."
         switch trouble {
-        case .certificate: what = "\(name)'s certificate at \(Self.shown(url)) isn't one Next Term can trust (expired, self-signed or for another name)"
-        case .clientCertificate: what = "\(name) at \(Self.shown(url)) asks for a client certificate, which Next Term doesn't send"
-        case .secureConnection: what = "Next Term couldn't set up a secure connection to \(name) at \(Self.shown(url))"
+        case .certificate:
+            return Failure("\(name)'s certificate at \(Self.shown(url)) isn't one Next Term can trust (expired, self-signed or "
+                + "for another name)\(why) Ask the user to fix the server's certificate or the URL." + never)
+        case .clientCertificate:
+            return Failure("\(name) at \(Self.shown(url)) asks for a client certificate, which Next Term doesn't send\(why) Ask "
+                + "the user for a URL of it that doesn't." + never)
+        case .secureConnection:
+            return unreachable
         }
-        return Failure(what + why + " Ask the user to fix the server's certificate or URL; Next Term doesn't keep trying it on its own.")
     }
 
     /// A URL as a sentence shows it: its scheme, host, port and path, never its query (which may hold a key).
