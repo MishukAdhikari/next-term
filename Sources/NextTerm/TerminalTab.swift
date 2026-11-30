@@ -1227,8 +1227,10 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
     /// that reads the clipboard gets one ⌃V per image, the clipboard set to each just before and given back after, then
     /// the text and Return; anything else on this Mac the images' paths (kept 0600) before the text; a tab on a server
     /// a copy there first, and nothing at all when the copy fails. `done` gets nil once sent, or the note saying why
-    /// nothing was, on the main thread.
-    func sendComposer(text: String, images: [ChatImage], names: [String] = [], done: @escaping (String?) -> Void) {
+    /// nothing was, on the main thread. A ⌃V send that stops partway hands `partway` what went first (the images whose
+    /// ⌃V was pressed, the text if typed), so the composer's retry sends only the rest.
+    func sendComposer(text: String, images: [ChatImage], names: [String] = [],
+                      partway: ((ImagePaste.ControlVProgress) -> Void)? = nil, done: @escaping (String?) -> Void) {
         if runsAgentSession { return sendToSession(text: text, images: images, names: names, done: done) }
         var way: ImagePaste = ImagePaste.sendWay(remote: remote != nil, agent: localAgent, programs: programsInFront)
         #if DEBUG
@@ -1238,6 +1240,8 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         let asked: String? = askedNow
         switch way {
         case .elsewhere:
+            // The rest of a send that stopped partway may hold no images: its text goes as typed.
+            if images.isEmpty { return typeMessage(text, done: done) }
             done("Nothing was sent: the images are on this Mac, and this tab is logged in elsewhere (ssh).")
         case .controlV:
             view.onKeyboard?()
@@ -1245,18 +1249,22 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             let saved: [NSPasteboardItem] = Self.copyItems(board)
             // Agents read a PNG off the clipboard: an image made JPEG to fit the limit goes as PNG here.
             let pngs: [Data] = images.map { $0.format == .png ? $0.data : (NextTermView.png($0.data) ?? $0.data) }
-            // `done` once the last step ran: nil when every step went, a note when the tab stopped taking input partway.
+            // `done` once the last step ran: nil when every step went, a note when the tab stopped taking input partway,
+            // after `partway` has what went.
             var stopped = false
+            var went = ImagePaste.ControlVProgress()
             for (step, at) in ImagePaste.sendPlan(images: images.count, text: hasText) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + at) { [weak self] in
                     let isLast: Bool = { if case .enter = step { return true } else { return false } }()
                     guard !stopped, let self, MCPControl.canType(self) else {
                         stopped = true
                         if isLast {
-                            done("This tab stopped taking input partway, so the message may not have gone. Check the terminal before sending again.")
+                            partway?(went)
+                            done(went.note(total: images.count))
                         }
                         return
                     }
+                    went.record(step, message: text)
                     switch step {
                     case .image(let index):
                         board.clearContents()

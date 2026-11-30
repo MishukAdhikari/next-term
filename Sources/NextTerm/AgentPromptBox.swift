@@ -53,6 +53,10 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     private var sendWhenReady = false
     /// A message with images is on its way (kept, copied to a server): Return waits for it.
     private var sending = false
+    /// A ⌃V send stopped partway, and what went: the retry types only the text that follows what was typed (the images
+    /// that went are gone from the strip already), and Return goes even when nothing else is left. Cleared once a send
+    /// goes, or when the user empties the box.
+    private var typedPartway: ImagePaste.ControlVProgress?
     private weak var tab: TerminalTab?
     /// What was sent last, for ↑.
     private var last: String?
@@ -351,7 +355,7 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     func submit() {
         endDictation()
         let text = textView.string
-        if !attachments.isEmpty { return submitWithImages(text) }
+        if !attachments.isEmpty || typedPartway != nil { return submitWithImages(text) }
         guard let tab, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, MCPControl.canType(tab) else { return }
         let review: [ReviewComment] = reviewToSend(with: text)
         let asked: String? = tab.askedNow
@@ -380,14 +384,26 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         let names: [String] = attachments.filter(\.isReady).map(\.name)
         let review: [ReviewComment] = reviewToSend(with: text)
         let message: String = ReviewComments.message(review, text: text, relativeTo: canonicalPath(tab.directory))
+        // After a send that stopped partway, only what it had not typed yet.
+        let before: ImagePaste.ControlVProgress = typedPartway ?? ImagePaste.ControlVProgress()
+        let rest: String = before.remainingText(message)
         textChanged()
-        tab.sendComposer(text: message, images: images, names: names) { [weak self] note in
+        tab.sendComposer(text: rest, images: images, names: names, partway: { [weak self] went in
+            // The images that went are in the agent's input: their chips go, so a retry sends only the others.
+            guard let self else { return }
+            let gone: [UUID] = Array(sent.prefix(went.images))
+            self.attachments.removeAll { gone.contains($0.id) }
+            self.rebuildStrip()
+            let all: ImagePaste.ControlVProgress = before.then(went, of: message)
+            self.typedPartway = all.isEmpty ? nil : all
+        }) { [weak self] note in
             guard let self else { return }
             self.sending = false
             if let note {
                 self.textChanged()
                 return self.showNote(note)
             }
+            self.typedPartway = nil
             self.hideNote()
             self.last = text
             self.attachments.removeAll { sent.contains($0.id) }
@@ -645,7 +661,11 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
 
     // MARK: size
 
-    func textDidChange(_ notification: Notification) { textChanged() }
+    func textDidChange(_ notification: Notification) {
+        // Emptied by the user: a message that stopped partway is given up, and the next one goes whole.
+        if textView.string.isEmpty { typedPartway = nil }
+        textChanged()
+    }
 
     private func textChanged() {
         fitHeight()

@@ -126,6 +126,43 @@ struct ImagePasteTests {
         #expect(text.map(\.step) == [.text, .enter] && abs(text[1].at - 0.25) < 0.001)
     }
 
+    /// A ⌃V send that stops partway keeps what went, and a retry sends only the rest: the images not yet pasted, then
+    /// the text not yet typed, then Return.
+    @Test func aRetryAfterAStopPartwaySendsOnlyTheRest() {
+        let message = "what is in these"
+        let all: [String] = ["a.png", "b.png", "c.png"]
+        // Stopped after the second image's ⌃V.
+        var went = ImagePaste.ControlVProgress()
+        for (step, _) in ImagePaste.sendPlan(images: 3, text: true).prefix(2) { went.record(step, message: message) }
+        #expect(went == ImagePaste.ControlVProgress(images: 2, text: ""))
+        #expect(went.remainingImages(all) == ["c.png"])
+        #expect(went.remainingText(message) == message)
+        #expect(went.note(total: 3).contains("after 2 of 3 images"))
+        #expect(ImagePaste.sendPlan(images: went.remainingImages(all).count, text: true).map(\.step) == [.image(0), .text, .enter])
+
+        // Stopped after the text, before Return: the retry is Return alone.
+        var typed = ImagePaste.ControlVProgress()
+        for (step, _) in ImagePaste.sendPlan(images: 3, text: true).dropLast() { typed.record(step, message: message) }
+        #expect(typed == ImagePaste.ControlVProgress(images: 3, text: message))
+        #expect(typed.remainingImages(all).isEmpty && typed.remainingText(message).isEmpty)
+        #expect(typed.note(total: 3).contains("after the text"))
+        let rest: String = typed.remainingText(message)
+        #expect(ImagePaste.sendPlan(images: 0, text: !rest.isEmpty).map(\.step) == [.enter])
+
+        // Words added after the typed part go alone; a message changed inside it goes whole.
+        let partway = ImagePaste.ControlVProgress(text: message)
+        #expect(partway.remainingText(message + ", please") == ", please")
+        #expect(partway.remainingText("something else") == "something else")
+        // A retry that went partway too adds to what went before.
+        #expect(partway.then(ImagePaste.ControlVProgress(text: ", please"), of: message + ", please").text == message + ", please")
+        #expect(partway.then(ImagePaste.ControlVProgress(images: 1, text: "new"), of: "new") == ImagePaste.ControlVProgress(images: 1, text: "new"))
+
+        // Nothing went: everything goes again; more images counted than there are never crash.
+        let none = ImagePaste.ControlVProgress()
+        #expect(none.isEmpty && none.remainingImages(all) == all && none.note(total: 3).contains("before anything"))
+        #expect(ImagePaste.ControlVProgress(images: 9).remainingImages(all).isEmpty)
+    }
+
     @Test func pathsGoBeforeTheText() {
         #expect(ImagePaste.textWithPaths(["/tmp/a b/pasted.png", "/tmp/c/pasted.jpg"], "what's this") == "'/tmp/a b/pasted.png' /tmp/c/pasted.jpg what's this")
         #expect(ImagePaste.textWithPaths([], "hi") == "hi")

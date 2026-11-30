@@ -81,6 +81,66 @@ public enum ImagePaste: Equatable, Sendable {
         return steps
     }
 
+    /// What of a composer message sent by ⌃V reached the tab before it stopped taking input: the leading images whose
+    /// ⌃V was pressed and the text typed. A retry sends only the rest, so nothing already in the agent's input goes twice.
+    public struct ControlVProgress: Equatable, Sendable {
+        /// The leading images whose ⌃V was pressed.
+        public var images: Int
+        /// The message's text already typed (all of it or none: the text goes as one paste).
+        public var text: String
+
+        public init(images: Int = 0, text: String = "") {
+            self.images = max(0, images)
+            self.text = text
+        }
+
+        /// Nothing went yet.
+        public var isEmpty: Bool { images == 0 && text.isEmpty }
+
+        /// After `step` of a send of `message` went (`message` is what that send typed, the rest on a retry).
+        public mutating func record(_ step: SendStep, message: String) {
+            switch step {
+            case .image: images += 1
+            case .text: text = message
+            case .enter: break
+            }
+        }
+
+        /// The images still to send, in order.
+        public func remainingImages<Element>(_ all: [Element]) -> [Element] {
+            Array(all.dropFirst(min(images, all.count)))
+        }
+
+        /// The text still to type: what follows the part already typed. A message the user changed before the typed
+        /// part ends goes whole, as they now wrote it.
+        public func remainingText(_ message: String) -> String {
+            guard !text.isEmpty, message.hasPrefix(text) else { return message }
+            return String(message.dropFirst(text.count))
+        }
+
+        /// This progress followed by `later`, what a retry of `message` sent (only its rest, by `remainingText`): the
+        /// images add up, and the text joins, unless the message no longer began with the typed part and went whole.
+        public func then(_ later: ControlVProgress, of message: String) -> ControlVProgress {
+            let resumed: Bool = !text.isEmpty && message.hasPrefix(text)
+            return ControlVProgress(images: images + later.images, text: resumed ? text + later.text : later.text)
+        }
+
+        /// The note for a send of `total` images that stopped here.
+        public func note(total: Int) -> String {
+            let went: String
+            if isEmpty {
+                return "This tab stopped taking input before anything was sent. Check the terminal, then press Return to send."
+            } else if images < total {
+                went = "after \(images) of \(total) image\(total == 1 ? "" : "s")"
+            } else if !text.isEmpty {
+                went = "after the text, before Return"
+            } else {
+                went = "after the images"
+            }
+            return "This tab stopped taking input \(went). Check the terminal; Return sends only the rest."
+        }
+    }
+
     /// A message for a program that takes images by path: each path quoted, then the text.
     public static func textWithPaths(_ paths: [String], _ text: String) -> String {
         guard !paths.isEmpty else { return text }
