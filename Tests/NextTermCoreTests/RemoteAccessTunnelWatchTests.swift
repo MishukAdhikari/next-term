@@ -209,6 +209,115 @@ import Testing
         #expect(watch.exited(at: at(30)) == [.report(.notReady), .restart(after: 1)], "ready again starts over")
     }
 
+    // MARK: refused by Cloudflare or Tailscale
+
+    /// cloudflared's own lines, as it printed them for a malformed token and for a tunnel Cloudflare doesn't know
+    /// (2026.10.7), and as users report them for a revoked one.
+    static let refusedLines = [
+        "Provided Tunnel token is not valid.",
+        "2026-11-30T20:35:30Z ERR Register tunnel error from server side error=\"Failed to get tunnel\" connIndex=0 event=0 ip=198.41.192.37",
+        "2026-11-30T20:35:30Z ERR failed to serve incoming request error=\"Failed to get tunnel\"",
+        "2026-11-30T20:37:01Z ERR initial tunnel connection failed error=\"Failed to get tunnel\"",
+        "2026-11-30T20:35:30Z ERR Register tunnel error from server side error=\"Unauthorized: Failed to get tunnel\" connIndex=0",
+        "2026-11-30T20:35:30Z ERR Register tunnel error from server side error=\"Unauthorized\" connIndex=0",
+    ]
+
+    @Test func cloudflaredsRefusalLinesAreKnownAndOthersAreNot() {
+        #expect(Config.cloudflaredRefusal(Self.refusedLines[0]) == .invalidToken)
+        for line in Self.refusedLines.dropFirst() { #expect(Config.cloudflaredRefusal(line) == .refused, "\(line)") }
+        let others = [
+            "2026-11-30T20:35:29Z INF Tunnel connection curve preferences: [X25519MLKEM768] connIndex=0",
+            "2026-11-30T20:35:30Z INF Retrying connection in up to 4s connIndex=0 event=0",
+            "2026-11-30T20:35:30Z ERR Failed to dial a quic connection error=\"failed to dial to edge with quic: timeout: no recent network activity\"",
+            "2026-11-30T20:35:30Z ERR Serve tunnel error error=\"connection with edge closed\" connIndex=0",
+            "2026-11-30T20:35:30Z INF Request to origin said error=\"Unauthorized\"",
+            "2026-11-30T20:35:30Z ERR origin answered error=\"Failed to get tunnel information from the origin\"",
+            "Failed to get tunnel",
+            "",
+        ]
+        for line in others { #expect(Config.cloudflaredRefusal(line) == nil, "\(line)") }
+        #expect(Config.cloudflaredRefusedProblem.contains("pasted wrong") && Config.cloudflaredRefusedProblem.contains("Settings \u{203A} Remote Access"))
+    }
+
+    @Test func aTokenCloudflaredCantReadStopsAtItsExit() {
+        var watch = watch()
+        _ = watch.cloudflared(.invalidToken, at: at(1))
+        #expect(watch.exited(at: at(1)) == [.report(.tunnelFailed(Config.cloudflaredRefusedProblem))])
+        #expect(watch.finished)
+        #expect(watch.cloudflared(.refused, at: at(2)).isEmpty)
+    }
+
+    /// The edge refusing the tunnel restarts as any exit does, since an incident of Cloudflare's has said the same of
+    /// a good token, and stops once it has refused for `Config.refusedFor` with no ready since, across restarts.
+    @Test func theEdgeRefusingTheTunnelStopsOnceItHasForHalfAnHour() {
+        var watch = watch()
+        _ = watch.cloudflared(.refused, at: at(10))
+        #expect(watch.exited(at: at(100)) == [.report(.notReady), .restart(after: 1)])
+        var t: TimeInterval = 101
+        while t < 10 + Config.refusedFor - 120 {
+            _ = watch.started(at: at(t))
+            #expect(watch.checked(cloudflare(ready: down, config: noRoutingYet), at: at(t + 5)).allSatisfy {
+                if case .report(.tunnelFailed) = $0 { return false }
+                return true
+            })
+            _ = watch.cloudflared(.refused, at: at(t + 6))
+            #expect(watch.exited(at: at(t + 95)).contains { if case .restart = $0 { return true }; return false })
+            t += 155
+        }
+        #expect(!watch.finished && watch.refusedSince == at(10))
+        _ = watch.started(at: at(10 + Config.refusedFor))
+        #expect(watch.exited(at: at(10 + Config.refusedFor + 1)) == [.report(.tunnelFailed(Config.cloudflaredRefusedProblem))])
+        #expect(watch.finished)
+    }
+
+    @Test func aRefusedTunnelStillRunningStopsAtACheckOnceItHasForHalfAnHour() {
+        var watch = watch()
+        _ = watch.cloudflared(.refused, at: at(10))
+        #expect(watch.checked(cloudflare(ready: down, config: noRoutingYet), at: at(100)) == [.report(.notReady)])
+        #expect(watch.checked(cloudflare(ready: down, config: noRoutingYet), at: at(10 + Config.refusedFor)) == [
+            .report(.tunnelFailed(Config.cloudflaredRefusedProblem)),
+        ])
+        #expect(watch.finished)
+    }
+
+    /// One connection of four refused while the tunnel is ready (a re-registration during a blip) is forgotten at
+    /// the next ready check.
+    @Test func aRefusalThatClearsUpIsForgottenOnceReady() {
+        var watch = watch()
+        _ = watch.cloudflared(.refused, at: at(10))
+        #expect(watch.checked(cloudflare(ready: up, config: config([rule()])), at: at(20)) == [.report(.ready(host: Self.host))])
+        #expect(watch.refusedSince == nil)
+        #expect(watch.checked(cloudflare(ready: up, config: config([rule()])), at: at(10 + Config.refusedFor)) == [
+            .report(.ready(host: Self.host)),
+        ])
+        #expect(watch.exited(at: at(4000)) == [.report(.notReady), .restart(after: 1)])
+    }
+
+    @Test func refusalsMeanNothingToTheOtherTunnels() {
+        var watch = watch(.funnel)
+        #expect(watch.cloudflared(.invalidToken, at: at(1)).isEmpty)
+        #expect(watch.refusedSince == nil)
+        #expect(watch.exited(at: at(2)) == [.report(.notReady), .restart(after: 1)])
+    }
+
+    @Test func funnelStopsBeforeARestartOnlyWhenTailscaleNeedsTheUser() {
+        typealias Problem = Config.TailscaleProblem
+        for problem in [Problem.notLoggedIn, .needsApproval, .noName, .port443Off] {
+            let said = Config.funnelRestartProblem(.failure(problem))
+            #expect(said?.hasPrefix(problem.message) == true && said?.hasSuffix(", then turn Remote access on again.") == true, "\(problem)")
+            #expect(said?.contains(". Then") == false, "\(problem)")
+        }
+        for problem in [Problem.unreadable, .stopped, .notRunning, .noHTTPS, .funnelOff] {
+            #expect(Config.funnelRestartProblem(.failure(problem)) == nil, "\(problem)")
+        }
+        #expect(Config.funnelRestartProblem(.success(Self.tailnetHost)) == nil)
+        var watch = watch(.funnel)
+        _ = watch.exited(at: at(1))
+        let reason = Config.funnelRestartProblem(.failure(.notLoggedIn))!
+        #expect(watch.restartRefused(reason, at: at(2)) == [.report(.tunnelFailed(reason))])
+        #expect(watch.finished)
+    }
+
     @Test func theRestartWaitsFollowTheScale() {
         var watch = watch(limits: Watch.Limits(restartScale: 0.25))
         #expect(watch.exited(at: at(5)) == [.report(.notReady), .restart(after: 0.25)])

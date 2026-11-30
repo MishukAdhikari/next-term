@@ -184,10 +184,8 @@ public final class MCPHubOAuthHTTP: NSObject, URLSessionDataDelegate, @unchecked
         }
         if exchange.tooLarge { return .failure(.lost("\(host) sent an answer larger than a sign-in\u{2019}s.")) }
         guard let response = exchange.response else {
-            let never: Set<URLError.Code> = [.cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .notConnectedToInternet,
-                                             .badURL, .unsupportedURL, .appTransportSecurityRequiresSecureConnection]
             let why = "\(host) can\u{2019}t be reached" + (exchange.error.map { ": " + $0.localizedDescription } ?? ".")
-            if let code = (exchange.error as? URLError)?.code, never.contains(code), task.countOfBytesSent == 0 { return .failure(.unsent(why)) }
+            if NetworkFailure(exchange.error)?.beforeSending == true, task.countOfBytesSent == 0 { return .failure(.unsent(why)) }
             return .failure(.lost(why))
         }
         var headers: [String: String] = [:]

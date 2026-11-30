@@ -453,6 +453,47 @@ public enum RemoteAccessTunnelConfig {
     public static let noRoutes = "This tunnel gets no routes from Cloudflare. Use a tunnel created in the Cloudflare "
         + "dashboard (Networking › Tunnels) and paste its token."
 
+    /// Cloudflare refused the tunnel: its token pasted wrong, or the tunnel deleted or its token rotated since.
+    public static let cloudflaredRefusedProblem = "Cloudflare refused this tunnel\u{2019}s token: it was pasted wrong, the "
+        + "tunnel was deleted, or its token was rotated. Paste the tunnel\u{2019}s current token in Settings \u{203A} Remote "
+        + "Access, then turn Remote access on again."
+
+    /// What a line of cloudflared's output says of the tunnel's token.
+    public enum CloudflaredRefusal: Equatable, Sendable {
+        /// cloudflared can't read the token at all: no restart mends it.
+        case invalidToken
+        /// The edge refused the tunnel's registration (`Unauthorized`, `Failed to get tunnel`): a deleted tunnel or
+        /// a rotated token, though Cloudflare's own incidents have said the same for a while.
+        case refused
+    }
+
+    /// One line of cloudflared's output: cloudflared's own word for a token it can't read, or the edge's answer to
+    /// the tunnel's registration. A line that only repeats those words elsewhere doesn't count.
+    public static func cloudflaredRefusal(_ line: String) -> CloudflaredRefusal? {
+        let text = line.trimmingCharacters(in: .whitespaces)
+        if text.hasPrefix("Provided Tunnel token is not valid") { return .invalidToken }
+        guard text.contains(" ERR "), let start = text.range(of: " error=\"") else { return nil }
+        let said = text[start.upperBound...]
+        return said.hasPrefix("Unauthorized") || said.hasPrefix("Failed to get tunnel\"") ? .refused : nil
+    }
+
+    /// Before a Funnel child starts again: Tailscale's status, when it says the Mac can't carry Funnel until the user
+    /// acts (logged out, awaiting approval, no name, port 443 not allowed), as the stop's reason. Turned off, not
+    /// running yet or unreadable may mend by itself (Tailscale restarting after an update), so the child starts again.
+    public static func funnelRestartProblem(_ status: Result<String, TailscaleProblem>) -> String? {
+        guard case .failure(let problem) = status else { return nil }
+        let again = " then turn Remote access on again."
+        switch problem {
+        case .notLoggedIn: return problem.message + " Log in from the Tailscale menu," + again
+        case .needsApproval: return problem.message + " Approve it there," + again
+        case .noName: return problem.message + " Once it has one," + again
+        case .port443Off:
+            return problem.message + " Allow it in your tailnet\u{2019}s access controls," + again
+        case .unreadable, .stopped, .notRunning, .noHTTPS, .funnelOff:
+            return nil
+        }
+    }
+
     public enum MetricsPath: String, Sendable {
         case ready
         case config
@@ -1268,6 +1309,9 @@ public enum RemoteAccessTunnelConfig {
     public static let longestRestartWait: TimeInterval = 60
     /// Seconds down before the Mac is told.
     public static let notifyAfter: TimeInterval = 600
+    /// Cloudflare refusing the tunnel this long, never ready since, stops: longer than its own incidents have said
+    /// the same of a good token, and far shorter than a restart a minute forever.
+    public static let refusedFor: TimeInterval = 1800
 
     /// The wait before restart number `attempt` (1 for the first): 1 second, doubling, at most 60.
     public static func restartWait(attempt: Int) -> TimeInterval {

@@ -178,6 +178,42 @@ import Testing
         #expect(answered)
     }
 
+    /// A server reached whose certificate or secure connection is refused is said as that, never as out of reach:
+    /// out of reach is tried again on its own (MCPHubReconnectControl), and a bad certificate stays bad until fixed.
+    @Test func aRefusedCertificateIsNotOutOfReach() {
+        let remote = MCPHubRemote(name: "linear", clientVersion: "1.0")
+        let url = URL(string: "https://mcp.example.com/mcp?key=s3cret")!
+        func failure(_ code: URLError.Code) -> MCPHubRemote.Failure { remote.noAnswer(URLError(code), url: url) }
+        for code: URLError.Code in [.serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+                                    .serverCertificateHasUnknownRoot, .clientCertificateRejected, .clientCertificateRequired] {
+            let said = failure(code)
+            #expect(said.kind == .other, "\(code)")
+            #expect(said.text.contains("doesn't keep trying") && !said.text.contains("can't be reached") && !said.text.contains("s3cret"), "\(said.text)")
+        }
+        #expect(failure(.serverCertificateHasBadDate).text.contains("certificate at https://mcp.example.com/mcp isn't one Next Term can trust"))
+        #expect(failure(.clientCertificateRequired).text.contains("client certificate") && !failure(.clientCertificateRequired).text.contains("fix the server's certificate"))
+        // A handshake that failed otherwise may be a connection dropped mid-handshake (a wake, a Wi-Fi switch).
+        for code: URLError.Code in [.secureConnectionFailed, .cannotConnectToHost, .cannotFindHost, .notConnectedToInternet, .networkConnectionLost, .timedOut] {
+            #expect(failure(code).kind == .unreachable, "\(code)")
+            #expect(failure(code).text.contains("can't be reached"))
+        }
+        #expect(remote.noAnswer(nil, url: url).kind == .unreachable)
+    }
+
+    /// Against a real socket: https to a port that answers the handshake with plain text fails it at once, as a
+    /// connection dropped mid-handshake does: out of reach, tried again on its own, never said as a certificate.
+    @Test func aHandshakeThatFailsIsOutOfReach() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.plainTextOnly = true
+        let remote = MCPHubRemote(name: "plain", clientVersion: "1.0")
+        let url = URL(string: "https://127.0.0.1:\(fake.port)/mcp")!
+        let tried = remote.tools(MCPHubRemote.Endpoint(url: url, headers: [:], keyed: false), until: soon(10))
+        guard case .failure(let failure) = tried else { Issue.record("an https start to a plain-text port succeeded"); return }
+        #expect(failure.kind == .unreachable, "\(failure.text)")
+        #expect(failure.text.contains("can't be reached"), "a refused handshake, not a wait that ran out: \(failure.text)")
+        #expect(!failure.text.contains("certificate") && !failure.text.contains("doesn't keep trying"), "\(failure.text)")
+    }
+
     // MARK: keys
 
     @Test func aRefusedKeySaysToCheckItInSettings() throws {
