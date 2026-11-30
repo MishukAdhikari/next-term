@@ -15,12 +15,22 @@ import NextTermCore
 /// For an agent with a voice input of its own (AgentVoice, plan 050 R38), a mic beside Send starts macOS dictation into
 /// the box, so the words can be changed before they go; Next Term records nothing. For a terminal Claude Code tab its
 /// menu also hands off to Claude Code's own voice mode.
+/// While the agent works and the box holds nothing to send, Send becomes Stop: Esc to the tab, as the agent stops on it.
+/// Send (or Stop) sits at the box's right edge and the mic just left of it, both centred to the box's height in every
+/// state (one line or eight, chips over the text, a narrow pane); the text's column ends before them, so it never
+/// runs under either (plan 050, Composer buttons).
 final class AgentPromptBox: NSView, NSTextViewDelegate {
     let textView = PromptTextView()
     private let scroll = NSScrollView()
-    private let send = NSButton()
+    let send = ComposerButton()
+    /// The agent works now (the chat says so): an empty box offers Stop in Send's place.
+    var working = false {
+        didSet { if working != oldValue { textChanged() } }
+    }
+    /// Send shows Stop now.
+    private(set) var showsStop = false
     /// The mic (plan 050 R38): shown only for an agent that takes voice input.
-    let mic = NSButton()
+    let mic = ComposerButton()
     private let buttons = NSStackView()
     /// Dictation was started from the mic and has not ended: the mic shows filled.
     private(set) var dictating = false
@@ -148,10 +158,12 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         mic.refusesFirstResponder = true
         mic.isHidden = true
         buttons.orientation = .horizontal
-        buttons.spacing = 4
-        buttons.alignment = .bottom
+        buttons.spacing = Self.buttonGap
+        buttons.alignment = .centerY
         buttons.detachesHiddenViews = true
         buttons.translatesAutoresizingMaskIntoConstraints = false
+        // As wide as its buttons: the text's column takes the rest, so Send stays at the right edge.
+        buttons.setHuggingPriority(.required, for: .horizontal)
         buttons.addArrangedSubview(mic)
         buttons.addArrangedSubview(send)
         addSubview(buttons)
@@ -171,12 +183,13 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
             strip.topAnchor.constraint(equalTo: stripScroll.contentView.topAnchor),
             strip.heightAnchor.constraint(equalToConstant: AttachmentChip.height),
             height,
-            buttons.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            buttons.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
-            send.widthAnchor.constraint(equalToConstant: 22),
-            send.heightAnchor.constraint(equalToConstant: 22),
-            mic.widthAnchor.constraint(equalToConstant: 22),
-            mic.heightAnchor.constraint(equalToConstant: 22),
+            buttons.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.buttonInset),
+            buttons.centerYAnchor.constraint(equalTo: centerYAnchor),
+            buttons.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 4),
+            send.widthAnchor.constraint(equalToConstant: Self.buttonSize),
+            send.heightAnchor.constraint(equalToConstant: Self.buttonSize),
+            mic.widthAnchor.constraint(equalToConstant: Self.buttonSize),
+            mic.heightAnchor.constraint(equalToConstant: Self.buttonSize),
         ])
         setAccessibilityElement(false)
         NotificationCenter.default.addObserver(self, selector: #selector(reviewChanged(_:)), name: ReviewDraft.changed, object: nil)
@@ -187,6 +200,11 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Send's and the mic's side, the gap between them, and Send's from the box's right edge.
+    static let buttonSize: CGFloat = 22
+    static let buttonGap: CGFloat = 4
+    static let buttonInset: CGFloat = 8
 
     override var isFlipped: Bool { true }
 
@@ -315,7 +333,11 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
 
     // MARK: sending
 
-    @objc private func sendClicked() { submit() }
+    /// Send, or Stop while the agent works and the box is empty: Esc to the tab, as the agent stops on it.
+    @objc private func sendClicked() {
+        if showsStop { return escape() }
+        submit()
+    }
 
     /// Return: the text as one paste, then Return a moment later (as `send_to_tab` does), and the box empties. With
     /// images, it waits until every chip is ready, then the tab sends them and the text as one prompt; a send that
@@ -623,9 +645,19 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     private func textChanged() {
         fitHeight()
         updateMenu()
-        let ready = (!textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty) && !sending
-        send.isEnabled = ready
-        send.contentTintColor = ready ? Theme.system(.accent) : Theme.system(.tertiaryLabel)
+        let typed: Bool = !textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+        let ready: Bool = typed && !sending
+        let stop: Bool = working && !typed && !sending
+        if stop != showsStop || send.image == nil {
+            showsStop = stop
+            let label: String = stop ? "Stop" : "Send"
+            send.image = NSImage(systemSymbolName: stop ? "stop.circle.fill" : "arrow.up.circle.fill", accessibilityDescription: label)?
+                .withSymbolConfiguration(.init(pointSize: 18, weight: .regular))
+            send.toolTip = stop ? "Stop (Esc)" : "Send (Return)"
+            send.setAccessibilityLabel(label)
+        }
+        send.isEnabled = ready || stop
+        send.contentTintColor = stop ? Theme.system(.label) : (ready ? Theme.system(.accent) : Theme.system(.tertiaryLabel))
         textView.needsDisplay = true
     }
 
@@ -660,6 +692,12 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         get { textView.string }
         set { textView.string = newValue; textChanged() }
     }
+}
+
+/// Send and the mic: their frame is their square, with no alignment insets from the symbol, so the symbol drawn centred
+/// in it is centred where the constraints put the button.
+final class ComposerButton: NSButton {
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
 }
 
 /// The prompt box's text view: Return, Esc and ↑ as `AgentPromptBox` describes, file drops and Finder pastes as paths,

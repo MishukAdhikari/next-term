@@ -715,13 +715,14 @@ enum SelfTest {
               "a self-test's tabs read its own zsh config, never the user's", "test config \(ownConfig): " + zdotTab.screenTail(4).joined(separator: " | "))
         c.remove(zdotTab)
         #if DEBUG
-        // One part on the project set up so far (NEXTTERM_SELFTEST_ONLY=gitAndViewKeys, imagePaste, import, rollback, places, held, closeWorktree, moveTab, worktreeStrip, worktrees, markdown, mcpWrite, parallel (with scrollback), skills, notifications, services, runGroup, localModels, secrets, agentSession, mcpHub, mcpHubSettings, mcpHubOAuth (only when asked), opencode, tasks, welcome, tabList, terminalPosition, completion, ghostText, textEditing, gitRefresh, clicks, mouse, remote, mcp, newTerminal, cellSnap, projectColor, windowNav, windowColumn, hints, settingsSections, agentsSettings, agentScratch, layoutPicker or database), for its own failures
+        // One part on the project set up so far (NEXTTERM_SELFTEST_ONLY=gitAndViewKeys, composerButtons, imagePaste, import, rollback, places, held, closeWorktree, moveTab, worktreeStrip, worktrees, markdown, mcpWrite, parallel (with scrollback), skills, notifications, services, runGroup, localModels, secrets, agentSession, mcpHub, mcpHubSettings, mcpHubOAuth (only when asked), opencode, tasks, welcome, tabList, terminalPosition, completion, ghostText, textEditing, gitRefresh, clicks, mouse, remote, mcp, newTerminal, cellSnap, projectColor, windowNav, windowColumn, hints, settingsSections, agentsSettings, agentScratch, layoutPicker or database), for its own failures
         // without the whole run's 25 minutes.
         switch ProcessInfo.processInfo.environment["NEXTTERM_SELFTEST_ONLY"] {
         case "gitAndViewKeys": return await gitAndViewKeyChecks(c, proj: proj)
         case "import": return await importPartChecks(c, proj: proj)
         case "rollback": return await rollbackChecks(c)
         case "promptBox": return await promptBoxChecks() // the prompt box under a tab's terminal
+        case "composerButtons": return await composerButtonChecks() // Send, Stop and the mic: right edge, centred (plan 050)
         case "imagePaste": // ⌘V of an image in a tab, and the composer's images (plan 050 R37)
             let pasteTab = c.addTab(directory: proj.path)
             _ = await wait(20) { pasteTab.status.integrated }
@@ -963,6 +964,7 @@ enum SelfTest {
         await promptBoxChecks()
         await liveChatChecks()
         #if DEBUG
+        await composerButtonChecks() // plan 050, Composer buttons
         await agentChatChecks() // plan 047
         #endif
         await contextGaugeChecks()

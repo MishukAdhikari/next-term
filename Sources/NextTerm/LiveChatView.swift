@@ -696,6 +696,7 @@ final class LiveChatView: NSView {
         refreshUsage()
         let agent = agentName
         refreshWorking(agent: agent)
+        composer.working = isWorking // Send becomes Stop while it works
         let asked = decision()
         let draft = !composer.textView.string.isEmpty
         if let question = asked.question {
