@@ -460,7 +460,14 @@ extension SelfTest {
         let path = folder + "/s2.jsonl"
         FileManager.default.createFile(atPath: path, contents: Data(text.utf8))
         // A found file's feed looks for a moved one every 5 s (its clock restarts each time the chat shows): one look's wait.
-        guard await wait(7, { feed.path == path && chat.shownBlocks.count > 10 }) else {
+        // Until the next frame after the feed moves, the chat still shows the old file's blocks: wait for the new one's.
+        func showsNewFile() -> Bool {
+            chat.shownBlocks.contains { block in
+                if case .prompt(let text) = block.content { return text.hasPrefix("Earlier question") }
+                return false
+            }
+        }
+        guard await wait(7, { feed.path == path && chat.shownBlocks.count > 10 && showsNewFile() }) else {
             return check(false, "live chat: a 3 MB transcript the agent moves to shows", feed.path ?? "no file")
         }
         let first = chat.shownBlocks.first
