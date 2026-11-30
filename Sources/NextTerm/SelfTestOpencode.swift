@@ -575,8 +575,10 @@ extension SelfTest {
         }
         chat.composer.text = "Also fix the title"
         chat.composer.submit()
+        #if DEBUG
         check(await wait(2) { chat.workingWords == "Sent" }, "OpenCode chat: the composer's message reads Sent until the store has it",
               chat.workingWords ?? "no row")
+        #endif
         let asked = now + 2000
         run("""
             INSERT INTO message VALUES ('msg_3', 'ses_selftest', \(asked), \(asked), \(json(["role": "user"])));

@@ -173,6 +173,7 @@ extension SelfTest {
                   "leading \(lead), line \(lineWidth)")
             // Prose stops at about 90 characters where the column is wider than that; code keeps the whole width (KTD3).
             let measure = proseAndCodeLines(chat)
+            #if DEBUG
             if width >= 1400 {
                 check(chat.transcript.shownProseCap != nil && (80...95).contains(measure.prose) && measure.codeReachesEdge,
                       "live chat: at 1400 pt a paragraph of prose stops at about 90 characters, and code runs to the column\u{2019}s edge",
@@ -182,6 +183,7 @@ extension SelfTest {
                       "live chat: at \(Int(width)) pt, narrower than the measure, prose has no cap and code still fills the column",
                       "longest prose line \(measure.prose) characters, code \(measure.detail)")
             }
+            #endif
             await screenshot(window, suffix: "-" + suffix)
         }
         // Squeezed to almost nothing (a column or the sidebar opening) and grown again: the text is the visible width,
@@ -221,7 +223,9 @@ extension SelfTest {
         func read() -> String { (try? String(contentsOfFile: got, encoding: .utf8)) ?? "" }
         check(await wait(5) { read().contains("\u{1b}[200~Also fix the title\u{1b}[201~\r") },
               "live chat: the composer types into the agent as one paste and Return", read().debugDescription)
+        #if DEBUG
         await liveChatReceiptCheck(chat, session: session)
+        #endif
         check(tab.status.running && tab.view.frame.maxY == terminalTop, "live chat: the agent keeps running under the chat, its terminal untouched")
 
         pane.chatStrip.terminalButton.performClick(nil)
@@ -287,12 +291,16 @@ extension SelfTest {
         await liveChatQuietAndSmooth(pane: pane, tab: tab, window: window, tickFlag: base + "/tick")
         pane.setChat(shown: true)
         if await wait(3, { pane.showsChat }), let live = pane.liveChat {
+            #if DEBUG
             await liveChatLivePath(live, session: session, window: window, tickFlag: base + "/tick")
+            #endif
             await liveChatPictureScroll(live, window: window, folder: base)
         } else {
             check(false, "live chat: the chat shows for the live path's timing")
         }
+        #if DEBUG
         await liveChatViewStateCheck(pane: pane, tab: tab, window: window, session: session)
+        #endif
         // Last, so its 3 MB stays out of the timing above.
         pane.setChat(shown: true)
         guard await wait(3, { pane.showsChat }), let shownAgain = pane.liveChat else { return check(false, "live chat: the chat shows again") }
@@ -301,6 +309,7 @@ extension SelfTest {
 
     /// The message the composer just sent says what became of it (plan 050 R41): "Sent" in the row under the
     /// conversation until the transcript has it, then "Accepted" under its prompt, the only receipt said plainly.
+    #if DEBUG
     @MainActor static func liveChatReceiptCheck(_ chat: LiveChatView, session: String) async {
         func receipt() -> ChatReceipt? {
             chat.shownBlocks.last { if case .prompt(let text) = $0.content { return text == "Also fix the title" }; return false }?.receipt
@@ -320,6 +329,7 @@ extension SelfTest {
         let older = chat.shownBlocks.filter { $0.receipt != nil }.count
         check(older == 1, "live chat: only the message sent from the chat has a receipt", "\(older) receipts")
     }
+    #endif
 
     /// A subagent's rows under its Task (plan 050 R13), in the live chat's own view: folded, the Task row says how many
     /// tools its subagent used and that one failed; unfolded, the failed one shows under it, set in.
@@ -635,6 +645,7 @@ extension SelfTest {
     /// - Hidden, the chat builds and draws nothing while lines come in; shown again, it builds once.
     /// - An appearance switch draws the transcript again once and keeps the block at the top where it was.
     /// - A streaming message drawn from its kept paragraphs is the same text as drawn whole.
+    #if DEBUG
     @MainActor static func liveChatLivePath(_ chat: LiveChatView, session: String, window: NSWindow, tickFlag: String) async {
         let fm = FileManager.default
         func line(_ object: [String: Any]) -> String {
@@ -756,6 +767,7 @@ extension SelfTest {
               "live chat: a streaming message drawn from its kept paragraphs is the same as drawn whole",
               differs ?? "kept paragraphs not used")
     }
+    #endif
 
     /// Whether the chat's content stays inside it: the transcript's text no wider than its clip view, and no visible
     /// sideways scroller anywhere in the chat. The detail names what is wider, for a failure.
@@ -904,6 +916,7 @@ extension SelfTest {
     /// - unfolding a row at the end raises no Jump to Latest;
     /// - a block above the view growing by about 200 pt moves nothing that shows;
     /// - 20 switches free each view built, and memory stays about flat.
+    #if DEBUG
     @MainActor static func liveChatViewStateCheck(pane: PaneView, tab: TerminalTab, window: NSWindow, session: String) async {
         func line(_ object: [String: Any]) -> String {
             String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self) + "\n"
@@ -1082,6 +1095,7 @@ extension SelfTest {
         check(freed == 20 && endMB - startMB < 40, "chat view state: 20 switches free each view built, and memory stays about flat",
               String(format: "freed %d of 20, memory %.1f MB → %.1f MB", freed, startMB, endMB))
     }
+    #endif
 }
 
 extension SelfTest {
