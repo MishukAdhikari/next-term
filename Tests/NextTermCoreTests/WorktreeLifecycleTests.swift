@@ -220,6 +220,17 @@ import Testing
         #expect(!notHeld)
     }
 
+    @Test func aWorktreeInAnAgentsTemporaryFolderIsNeverOffered() {
+        let box = Box()
+        let scratch = "/private/tmp/claude-501/-Users-me-Code/0f3c/scratchpad/repo-wt-1"
+        for folder in [scratch, "/tmp/agent-run/repo-wt-2", "/private/var/folders/xy/T/repo-wt-3", NSTemporaryDirectory() + "repo-wt-4"] {
+            #expect(strip(box, folder) == nil, "\(folder)")
+            #expect(box.offers.state(of: "7", in: folder) == nil && !box.offers.offerable("7", folder), "\(folder)")
+        }
+        // A worktree next to the repository is still offered.
+        #expect(strip(box, sibling) == sibling)
+    }
+
     @Test func aNewerWorktreeTakesTheStripAndTheEarlierStaysOffered() {
         let box = Box()
         #expect(strip(box, sibling) == sibling)

@@ -15,6 +15,9 @@ extension SelfTest {
         let fm = FileManager.default
         let base = canonicalPath(NSTemporaryDirectory()) + "/nt-wtstrip-\(getpid())"
         try? fm.removeItem(atPath: base)
+        // Its fixtures are in the temporary folder, where a worktree is never offered (AgentScratch): they stand in for
+        // the user's own.
+        AgentScratch.projectForTest = base
         let repo = base + "/shop", bin = base + "/bin", control = base + "/control"
         let first = base + "/shop-wt-120", second = base + "/shop-wt-130"
         for folder in [repo, bin, control] { try? fm.createDirectory(atPath: folder, withIntermediateDirectories: true) }
@@ -43,6 +46,7 @@ extension SelfTest {
         let holder = app.openWindow(directory: repo, project: canonicalPath(repo))
         var made: [TerminalWindowController] = [holder]
         defer {
+            AgentScratch.projectForTest = nil
             app.projectTarget = savedTarget
             Preferences.appearance = savedAppearance
             SessionStore.home = sessionsHome

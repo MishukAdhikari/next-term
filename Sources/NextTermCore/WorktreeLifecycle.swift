@@ -213,10 +213,11 @@ extension WorktreeLifecycle {
         /// The worktree `key`'s strip shows now, if any, given where its agent works (`placement`, nil when nowhere
         /// known), whether that is the repository's main checkout, the checkout its window shows, and how long ago the
         /// person last typed in that tab. A worktree first seen as the baseline stays it; one never seen is offered once
-        /// the tab has been quiet for HintRules' quiet interval.
+        /// the tab has been quiet for HintRules' quiet interval. One in a temporary folder (an agent's scratchpad, as
+        /// AgentScratch tells it) is never offered, so neither the strip nor the tab's menu shows it.
         public mutating func strip(for key: String, placement: Placement?, isMain: Bool, shown: String?,
                                    sinceUserKey: TimeInterval) -> String? {
-            guard let placement, !isMain, placement.checkout != shown else { return nil }
+            guard let placement, !isMain, placement.checkout != shown, !AgentScratch.isTemporary(placement.checkout) else { return nil }
             let worktree = placement.checkout
             switch state(of: key, in: worktree) {
             case nil:
