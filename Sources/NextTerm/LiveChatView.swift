@@ -277,6 +277,21 @@ final class LiveChatView: NSView {
             guard let self, !self.card.isHidden else { return false }
             return self.window?.makeFirstResponder(self.card) ?? false
         }
+        // Shift-Tab (or ⌘↑ in an empty box) reaches the conversation while no card asks; Escape, Tab or Shift-Tab there comes
+        // back. ⌘F from the box searches the conversation (plan mac-keyboard R12).
+        composer.onBacktab = { [weak self] in
+            guard let self, self.card.isHidden else { return false }
+            return self.transcript.takeKeyboard()
+        }
+        transcript.onLeave = { [weak self] in
+            guard let self else { return }
+            self.window?.makeFirstResponder(self.composer.textView)
+        }
+        composer.onFind = { [weak self] sender in
+            guard let self, let window = self.window, window.makeFirstResponder(self.transcript.textView) else { return false }
+            self.transcript.textView.performFindPanelAction(sender)
+            return true
+        }
         switch source {
         case .live(let feed): feed.onChange = { [weak self] _ in self?.feedChanged() }
         case .session(let feed): feed.onChange = { [weak self] _ in self?.feedChanged() }
