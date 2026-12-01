@@ -570,8 +570,10 @@ extension SelfTest {
                   "worktrees: it asks once, naming each by folder and branch, the commits not pushed and the folder already gone", text)
             let remove = sheetButtons(window).first { $0.title.hasPrefix("Remove ") }
             let cancel = sheetButtons(window).first { $0.title == "Cancel" }
-            check(remove?.hasDestructiveAction == true && cancel?.keyEquivalent == "\u{1b}" && sheetButtons(window).count == 2,
-                  "worktrees: its Remove N is destructive, with Cancel on Esc", sheetButtons(window).map(\.title).joined(separator: ", "))
+            // Return never presses Remove N (GitPrompt gives it to Cancel); which button holds Return while a focus ring
+            // is on another, and Escape, are DialogKeys' and its self-test's.
+            check(remove?.hasDestructiveAction == true && remove?.keyEquivalent != "\r" && cancel != nil && sheetButtons(window).count == 2,
+                  "worktrees: its Remove N is destructive and never on Return, with Cancel", sheetButtons(window).map { "\($0.title)=\($0.keyEquivalent.debugDescription)" }.joined(separator: ", "))
             if let title = remove?.title, await press(title) {
                 let gone = await wait(30) { !sh(repo, "worktree", "list").contains("xcloud-wt-bulk") }
                 check(gone && !fm.fileExists(atPath: bulkA) && !fm.fileExists(atPath: bulkB)
