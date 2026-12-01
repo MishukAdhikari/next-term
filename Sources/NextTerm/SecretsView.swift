@@ -802,13 +802,19 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
 
     @objc func deleteKey() {
         guard let entry = selectedEntry else { return }
+        confirm(Self.deleteAlert(entry.name)) { [weak self] in self?.run(.delete(name: entry.name)) { _ in } }
+    }
+
+    /// Secrets › Delete…'s confirm: Return and Escape press Cancel, as every destructive Secrets confirm has it; Delete
+    /// takes a click (or Tab to it and Space).
+    static func deleteAlert(_ name: String) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Delete \(entry.name)?"
+        alert.messageText = "Delete \(name)?"
         alert.informativeText = "Commands and MCP servers that use it will stop getting it. A server already running keeps it until it quits."
         alert.addButton(withTitle: "Delete").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
         alert.returnCancels()
-        confirm(alert) { [weak self] in self?.run(.delete(name: entry.name)) { _ in } }
+        return alert
     }
 
     @objc func startOver() {
