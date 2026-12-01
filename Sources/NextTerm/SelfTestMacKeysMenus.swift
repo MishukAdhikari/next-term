@@ -270,6 +270,17 @@ extension SelfTest {
             check(found?.primary == primary && (found?.chord?.display ?? "none") == key,
                   "mac keys R27: \(title) is \(primary)'s ⌥ alternate on \(key)", "\(found.map { "\($0.primary) \($0.chord?.display ?? "none")" } ?? "missing")")
         }
+        // ⌥⌘Q given to a command by the user: that command has it, and Quit and Keep Windows gives it up.
+        let shortcuts = KeyboardShortcuts.shared
+        let optionQ = KeyChord(key: "q", command: true, option: true)
+        shortcuts.set(optionQ, for: "newTab:")
+        let quitKeep = shortcuts.alternateKeys.first { $0.title == "Quit and Keep Windows" }
+        let quitKeepItem = NSApp.mainMenu?.items.first?.submenu?.items.first { $0.title == "Quit and Keep Windows" }
+        check(quitKeep != nil && quitKeep?.chord == nil && quitKeepItem?.isHidden == true,
+              "mac keys R27: a command given ⌥⌘Q takes it from Quit and Keep Windows", quitKeep?.chord?.display ?? "none")
+        shortcuts.reset("newTab:")
+        check(shortcuts.alternateKeys.first { $0.title == "Quit and Keep Windows" }?.chord?.display == "⌥⌘Q" && quitKeepItem?.isHidden == false,
+              "mac keys R27: and gets it back once the command lets it go")
         let tab = c.activeTab ?? c.addTab(directory: proj.path)
         c.show(tab)
         window.makeFirstResponder(tab.view)

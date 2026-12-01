@@ -319,7 +319,7 @@ final class KeyboardShortcuts {
         if let alias = goToFileAliasItem, !chords.contains(where: { $0.1 == Self.goToFileKey }) {
             Self.set(Self.goToFileKey, on: alias)
         }
-        followPrimaries()
+        followPrimaries(taken: Set(chords.compactMap(\.1)))
         terminalEditingKeys = [:]
         for command in TerminalTextEditing.commands {
             if let chord = chord(for: command.id), terminalEditingKeys[chord] == nil { terminalEditingKeys[chord] = command.id }
@@ -328,13 +328,16 @@ final class KeyboardShortcuts {
     }
 
     /// Each ⌥ alternate on its item's key with ⌥ added: no key when the item has none. One whose item already takes ⌥
-    /// would share its key, so it hides (its item still works).
-    private func followPrimaries() {
+    /// would share its key, so it hides (its item still works). So does one whose key the user gave a command (`taken`,
+    /// the commands' keys now): ⌥⌘Q recorded for a command runs that command, never Quit and Keep Windows behind it.
+    private func followPrimaries(taken: Set<KeyChord>) {
         for (alternate, primary) in alternates {
             let mask = primary.keyEquivalentModifierMask
-            alternate.isHidden = mask.contains(.option)
-            alternate.keyEquivalent = alternate.isHidden ? "" : primary.keyEquivalent
+            alternate.keyEquivalent = mask.contains(.option) ? "" : primary.keyEquivalent
             alternate.keyEquivalentModifierMask = mask.union(.option)
+            let clashes = Self.chord(of: alternate).map { taken.contains($0) } ?? false
+            alternate.isHidden = mask.contains(.option) || clashes
+            if clashes { alternate.keyEquivalent = "" }
         }
     }
 
