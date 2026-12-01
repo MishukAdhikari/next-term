@@ -497,6 +497,23 @@ final class FindInFilesController: NSWindowController, NSWindowDelegate, NSOutli
     @objc func toggleSearchWholeWords(_ sender: Any?) { toggle(wordButton) }
     @objc func toggleSearchRegularExpression(_ sender: Any?) { toggle(regexButton) }
 
+    /// Out of the responder chain, the switches' menu items are off without being asked again: their checkmarks go too,
+    /// so a disabled ✓ Match Case never shows over the editor.
+    func windowDidResignKey(_ notification: Notification) { clearSwitchMarks() }
+    func windowWillClose(_ notification: Notification) { clearSwitchMarks() }
+
+    private func clearSwitchMarks() {
+        let switches: [Selector] = [#selector(toggleSearchMatchCase(_:)), #selector(toggleSearchWholeWords(_:)),
+                                    #selector(toggleSearchRegularExpression(_:))]
+        for item in NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(Self.allItems) ?? [] where item.action.map(switches.contains) == true {
+            item.state = .off
+        }
+    }
+
+    private static func allItems(_ menu: NSMenu) -> [NSMenuItem] {
+        menu.items.flatMap { item -> [NSMenuItem] in [item] + (item.submenu.map(allItems) ?? []) }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(toggleSearchMatchCase(_:)): item.state = caseButton.state
