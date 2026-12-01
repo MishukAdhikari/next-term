@@ -85,7 +85,9 @@ extension TerminalWindowController {
         case #selector(revertDocumentToSaved(_:)):
             return editorArea.canRevertActive && window?.attachedSheet == nil
         case #selector(printFront(_:)), #selector(exportFrontAsPDF(_:)):
-            return window?.attachedSheet == nil && printable() != nil
+            // Not printable() itself: the menu bar asks on every opening, and a long scrollback is read only to print it.
+            let content = isEditorFocused ? editorArea.activeEditor != nil : activeTab != nil
+            return window?.attachedSheet == nil && content
         case #selector(renameProject(_:)):
             return sidebar.root != nil && !sidebar.browsingOnly && window?.attachedSheet == nil
         case #selector(moveTabLeft(_:)), #selector(moveTabRight(_:)):

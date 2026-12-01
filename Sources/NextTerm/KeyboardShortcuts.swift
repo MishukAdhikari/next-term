@@ -1155,7 +1155,7 @@ final class ShortcutRecorder: NSButton {
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             // A key typed in another window (a panel that took the keyboard) is that window's, and recording stops.
-            guard event.window === self.window else {
+            guard (event.window ?? NSApp.keyWindow) === self.window else {
                 self.stopRecording()
                 return event
             }
