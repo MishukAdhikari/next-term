@@ -19,6 +19,8 @@ import Foundation
 /// - **Answers.** No `resultType` is a complete result. Input the server needs from the user isn't passed on (that
 ///   would be a prompt on the Mac): it is a sentence for the agent. An answer that only asks to be asked again
 ///   (`requestState` alone) is, up to three times.
+/// - **Parameters as headers** (2026-07-28 over HTTP). A parameter marked `x-mcp-header` goes as `Mcp-Param-<name>` too;
+///   a tool whose marks break MCP's rules is left out, as MCP says.
 public enum MCPClientDialect {
     /// The era a server is spoken to in, and the version.
     public enum Era: Equatable, Sendable {
@@ -215,6 +217,114 @@ public enum MCPClientDialect {
         var again = params
         again["requestState"] = state
         return again
+    }
+
+    // MARK: parameters as headers
+
+    /// One tool parameter a 2026-07-28 server wants mirrored as a header (`x-mcp-header` in its input schema): the
+    /// header's name after `Mcp-Param-`, and where the value is in the arguments (property names from the top).
+    public struct HeaderParam: Equatable, Sendable {
+        public let header: String
+        public let path: [String]
+
+        public init(header: String, path: [String]) {
+            self.header = header
+            self.path = path
+        }
+    }
+
+    /// What a tool's `x-mcp-header` annotations say: the parameters to mirror (none for most tools), or why they
+    /// can't be, in which case a client must leave the tool out.
+    public enum HeaderParams: Equatable, Sendable {
+        case valid([HeaderParam])
+        case invalid(reason: String)
+    }
+
+    /// The schema words under which a parameter is no longer one plain argument (a list's item, one of several
+    /// shapes, a condition, a reference): an `x-mcp-header` there can't be mirrored.
+    private static let indirect: Set<String> = [
+        "items", "prefixItems", "contains", "additionalProperties", "patternProperties", "propertyNames",
+        "unevaluatedItems", "unevaluatedProperties", "dependentSchemas", "oneOf", "anyOf", "allOf", "not",
+        "if", "then", "else", "$defs", "definitions",
+    ]
+
+    /// The parameters a tool's input schema marks with `x-mcp-header`. Only one reached from the top through
+    /// `properties` alone counts (an object's property inside another's is fine); its name must be an HTTP token
+    /// (RFC 9110), not empty and not used twice in any case; its type `string`, `integer` or `boolean`. Any other
+    /// mark (on a number, an object or a list, under `items`, `oneOf`, `anyOf`, `allOf`, `not`, `if`/`then`/`else`
+    /// or beside a `$ref`) makes the tool invalid.
+    public static func headerParams(schema: Any?) -> HeaderParams {
+        var found: [HeaderParam] = []
+        var problem: String?
+        func walk(_ node: Any?, path: [String], direct: Bool) {
+            guard problem == nil else { return }
+            if let list = node as? [Any] { list.forEach { walk($0, path: path, direct: false) }; return }
+            guard let schema = node as? [String: Any] else { return }
+            if let mark = schema["x-mcp-header"] {
+                if let reason = invalid(mark, schema: schema, path: path, direct: direct, found: found) { problem = reason; return }
+                found.append(HeaderParam(header: mark as? String ?? "", path: path))
+            }
+            if let properties = schema["properties"] as? [String: Any] {
+                for (name, property) in properties.sorted(by: { $0.key < $1.key }) {
+                    walk(property, path: path + [name], direct: direct)
+                }
+            }
+            for (word, under) in schema where indirect.contains(word) {
+                if word == "patternProperties" || word == "$defs" || word == "definitions" || word == "dependentSchemas",
+                   let named = under as? [String: Any] {
+                    named.values.forEach { walk($0, path: path, direct: false) }
+                } else {
+                    walk(under, path: path, direct: false)
+                }
+            }
+        }
+        walk(schema, path: [], direct: true)
+        if let problem { return .invalid(reason: problem) }
+        return .valid(found)
+    }
+
+    /// Why one `x-mcp-header` mark can't be mirrored, or nil when it can.
+    private static func invalid(_ mark: Any, schema: [String: Any], path: [String], direct: Bool, found: [HeaderParam]) -> String? {
+        let at = path.isEmpty ? "the input" : path.joined(separator: ".")
+        guard let name = mark as? String, !name.isEmpty else { return "\(at): its x-mcp-header has no name" }
+        guard name.unicodeScalars.allSatisfy(isTokenCharacter) else { return "\(at): x-mcp-header \"\(name)\" isn't an HTTP header name" }
+        guard direct, !path.isEmpty, schema["$ref"] == nil else { return "\(at): x-mcp-header \"\(name)\" isn't on a plain parameter" }
+        guard let type = schema["type"] as? String, ["string", "integer", "boolean"].contains(type) else {
+            return "\(at): x-mcp-header \"\(name)\" is on a value that isn't a string, an integer or a boolean"
+        }
+        if found.contains(where: { $0.header.lowercased() == name.lowercased() }) { return "\(at): x-mcp-header \"\(name)\" is used twice" }
+        return nil
+    }
+
+    /// RFC 9110's `tchar`: a letter, a digit, or one of !#$%&'*+-.^_`|~. No space, CR or LF.
+    private static func isTokenCharacter(_ scalar: Unicode.Scalar) -> Bool {
+        guard scalar.isASCII else { return false }
+        if ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) || ("0"..."9").contains(scalar) { return true }
+        return "!#$%&'*+-.^_`|~".unicodeScalars.contains(scalar)
+    }
+
+    /// The header values for a call's `arguments`, by header name (`Mcp-Param-` left off), plain: httpHeaders encodes
+    /// each one that can't go as it is. A string goes as it is, a boolean as `true` or `false`, an integer in
+    /// decimal (42.0 as 42); a number with a fraction or beyond ±(2^53 − 1), a null and a missing value go as none.
+    public static func mirror(arguments: [String: Any], params: [HeaderParam]) -> [String: String] {
+        var headers: [String: String] = [:]
+        for param in params {
+            var value: Any? = arguments
+            for name in param.path { value = (value as? [String: Any])?[name] }
+            if let text = headerText(value) { headers[param.header] = text }
+        }
+        return headers
+    }
+
+    /// One argument's value as a header's text, or nil when it goes as none.
+    static func headerText(_ value: Any?) -> String? {
+        if let text = value as? String { return text }
+        guard let number = value as? NSNumber else { return nil }
+        if CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue ? "true" : "false" }
+        let double = number.doubleValue
+        let most = 9_007_199_254_740_991.0
+        guard double.rounded() == double, abs(double) <= most else { return nil }
+        return String(Int64(double))
     }
 
     // MARK: sentences

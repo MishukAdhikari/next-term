@@ -800,8 +800,8 @@ import Testing
             fake.refuseInitialize = refusal
             let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
             let tools = try remote.tools(endpoint(fake), until: soon()).get()
-            #expect(tools.count == 8, "\(String(describing: refusal))")
-            #expect(remote.status == .running(tools: 8))
+            #expect(tools.count == 7, "\(String(describing: refusal))")
+            #expect(remote.status == .running(tools: 7))
             let result = try remote.call("echo", arguments: ["say": "hi"], endpoint: endpoint(fake), until: soon()).get()
             #expect(text(result) == "hello from remote" && (result["structuredContent"] as? [String: Any])?["said"] as? String == "hi")
             let seen = fake.seen
@@ -1006,6 +1006,57 @@ import Testing
         #expect(late.text == "slowpoke didn't answer Next Term's call in time." && late.kind == .other)
         #expect(Date().timeIntervalSince(began) < 2)
         #expect(fake.seen.filter { $0.method == "tools/call" }.count == 1)
+    }
+
+    // MARK: parameters as headers
+
+    /// A tool whose `x-mcp-header` mark breaks MCP's rules (`badheader`, on a number) is left out; the rest are listed.
+    @Test func aToolWithABrokenHeaderMarkIsLeftOut() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+        let names = try remote.tools(endpoint(fake), until: soon()).get().compactMap { $0["name"] as? String }
+        #expect(!names.contains("badheader"))
+        #expect(Set(names) == ["echo", "big", "slow", "again", "ask", "region", "héllo"])
+    }
+
+    /// A marked parameter goes as its `Mcp-Param-*` header, and the call passes the fake's strict check.
+    @Test func aMarkedParameterGoesAsAHeader() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+        #expect(text(try remote.call("region", arguments: ["region": "eu"], endpoint: endpoint(fake), until: soon()).get()) == "in eu")
+        let sent = try #require(fake.seen.last)
+        #expect(sent.method == "tools/call" && sent.headers["mcp-param-region"] == "eu" && passesTheDoor(sent))
+        #expect(text(try remote.call("echo", arguments: ["region": "eu"], endpoint: endpoint(fake), until: soon()).get()) == "hello from remote")
+        #expect(fake.seen.last?.headers.keys.contains { $0.hasPrefix("mcp-param-") } == false)
+    }
+
+    /// A list that changed since (the header renamed) gets a -32020: the tools are listed again and the call sent once
+    /// more, with the new header. A call refused that way again is said in the server's words, after one retry only.
+    @Test func aChangedHeaderListsAgainAndRetriesOnce() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+        _ = try remote.tools(endpoint(fake), until: soon()).get()
+        fake.regionHeader = "Zone"
+        #expect(text(try remote.call("region", arguments: ["region": "eu"], endpoint: endpoint(fake), until: soon()).get()) == "in eu")
+        #expect(fake.seen.map(\.method) == ["initialize", "server/discover", "tools/list", "tools/call", "tools/list", "tools/call"])
+        #expect(fake.seen[3].headers["mcp-param-region"] == "eu" && fake.seen[5].headers["mcp-param-zone"] == "eu")
+        #expect(fake.seen[5].headers["mcp-param-region"] == nil)
+
+        guard let refused = failure(remote.call("region", arguments: [:], endpoint: endpoint(fake), until: soon()), "a call with no region was answered") else { return }
+        #expect(refused.text == "modern refused Next Term's call: Header mismatch: Mcp-Param-Zone does not match the region argument")
+        #expect(fake.seen.dropFirst(6).map(\.method) == ["tools/call", "tools/list", "tools/call"])
+    }
+
+    /// The earlier era ignores the marks: a server that speaks it sees no `Mcp-Param-*` header.
+    @Test func aLegacyServerGetsNoParamHeaders() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .dualEra
+        let remote = MCPHubRemote(name: "both", clientVersion: "1.0")
+        _ = try remote.call("echo", arguments: ["region": "eu"], endpoint: endpoint(fake), until: soon()).get()
+        #expect(fake.seen.allSatisfy { !$0.headers.keys.contains { $0.hasPrefix("mcp-param-") } })
     }
 
     final class Asked: @unchecked Sendable {

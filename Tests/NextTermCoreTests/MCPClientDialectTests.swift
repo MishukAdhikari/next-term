@@ -211,4 +211,82 @@ import Testing
         #expect(Dialect.unknownTypeSentence(name: "linear", tool: "t", type: "task").contains("(task)"))
         #expect(Dialect.roundsSentence(name: "linear", tool: "t") == "linear asked Next Term to send t again more than 3 times.")
     }
+
+    // MARK: parameters as headers
+
+    func schema(_ properties: [String: Any]) -> [String: Any] { ["type": "object", "properties": properties] }
+
+    func reason(_ schema: Any?) -> String? {
+        if case .invalid(let reason) = Dialect.headerParams(schema: schema) { return reason }
+        return nil
+    }
+
+    @Test func markedParametersAreFoundOnPlainPathsOnly() {
+        let valid = schema([
+            "region": ["type": "string", "x-mcp-header": "Region"],
+            "dry": ["type": "boolean", "x-mcp-header": "Dry-Run"],
+            "place": ["type": "object", "properties": ["zone": ["type": "integer", "x-mcp-header": "Zone"]]],
+            "plain": ["type": "string"],
+        ])
+        #expect(Dialect.headerParams(schema: valid) == .valid([
+            .init(header: "Dry-Run", path: ["dry"]), .init(header: "Zone", path: ["place", "zone"]), .init(header: "Region", path: ["region"]),
+        ]))
+        #expect(Dialect.headerParams(schema: ["type": "object"]) == .valid([]))
+        #expect(Dialect.headerParams(schema: nil) == .valid([]))
+    }
+
+    @Test func eachBrokenMarkLeavesTheToolOut() {
+        let string: [String: Any] = ["type": "string"]
+        func marked(_ name: Any, _ base: [String: Any] = ["type": "string"]) -> [String: Any] {
+            var each = base
+            each["x-mcp-header"] = name
+            return each
+        }
+        let broken: [(String, [String: Any])] = [
+            ("empty name", schema(["a": marked("")])),
+            ("not a string", schema(["a": marked(7)])),
+            ("not a token", schema(["a": marked("Re gion")])),
+            ("a colon", schema(["a": marked("Region:")])),
+            ("CR/LF", schema(["a": marked("Re\r\ngion")])),
+            ("not ASCII", schema(["a": marked("Régión")])),
+            ("used twice in another case", schema(["a": marked("Region"), "b": marked("region")])),
+            ("on a number", schema(["a": marked("Count", ["type": "number"])])),
+            ("on an object", schema(["a": marked("Thing", ["type": "object"])])),
+            ("on an array", schema(["a": marked("Things", ["type": "array"])])),
+            ("with no type", schema(["a": marked("Thing", [:])])),
+            ("on the input itself", marked("Whole", ["type": "object"])),
+            ("under items", schema(["a": ["type": "array", "items": marked("Item")]])),
+            ("under oneOf", schema(["a": ["oneOf": [marked("One"), string]]])),
+            ("under anyOf", schema(["a": ["anyOf": [marked("Any")]]])),
+            ("under allOf", ["allOf": [schema(["a": marked("All")])]]),
+            ("under not", schema(["a": ["not": marked("Not")]])),
+            ("under if", schema(["a": ["if": marked("If")]])),
+            ("under then", schema(["a": ["then": marked("Then")]])),
+            ("under else", schema(["a": ["else": marked("Else")]])),
+            ("beside a $ref", schema(["a": marked("Ref", ["type": "string", "$ref": "#/$defs/r"])])),
+            ("through a $ref", ["type": "object", "properties": ["a": ["$ref": "#/$defs/r"]], "$defs": ["r": marked("Ref")]]),
+        ]
+        for (what, schema) in broken {
+            #expect(reason(schema) != nil, "\(what)")
+        }
+    }
+
+    @Test func argumentsGoAsHeaderText() {
+        let params: [Dialect.HeaderParam] = [
+            .init(header: "A", path: ["a"]), .init(header: "B", path: ["b"]), .init(header: "C", path: ["c"]),
+            .init(header: "D", path: ["d"]), .init(header: "E", path: ["e"]), .init(header: "F", path: ["f"]),
+            .init(header: "G", path: ["g"]), .init(header: "Z", path: ["in", "z"]), .init(header: "Gone", path: ["gone"]),
+        ]
+        let arguments: [String: Any] = ["a": 42.0, "b": 1.5, "c": 1 << 60, "d": true, "e": NSNull(), "f": "Zürich", "g": 42,
+                                        "in": ["z": false]]
+        let headers = Dialect.mirror(arguments: arguments, params: params)
+        #expect(headers == ["A": "42", "D": "true", "F": "Zürich", "G": "42", "Z": "false"])
+        // As JSON from an agent brings them.
+        let decoded = json(#"{"a": 42.0, "d": false, "g": -7, "b": 9007199254740993}"#)
+        #expect(Dialect.mirror(arguments: decoded, params: params) == ["A": "42", "D": "false", "G": "-7"])
+        // A value that isn't plain ASCII goes encoded.
+        let message = Dialect.request(method: "tools/call", params: ["name": "region"], id: 1, era: modern, clientVersion: "1")
+        #expect(header(Dialect.httpHeaders(message: message, era: modern, mirrored: headers), "mcp-param-f")
+                == MCPWire.encodeHeaderValue("Zürich"))
+    }
 }
