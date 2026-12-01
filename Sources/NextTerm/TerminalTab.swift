@@ -157,7 +157,7 @@ final class NextTermView: LocalProcessTerminalView {
 
     /// Undo and Redo follow TerminalUndo: never the window's undo manager from here.
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
-        validateUndo(item) ?? super.validateUserInterfaceItem(item)
+        validateUndo(item) ?? validatePromptKeys(item) ?? super.validateUserInterfaceItem(item)
     }
 
     /// A key Clear Buffer shares with a command for everywhere (⌘K, Commit… under the JetBrains set) is Clear

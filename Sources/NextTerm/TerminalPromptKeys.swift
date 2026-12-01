@@ -87,6 +87,12 @@ extension NextTermView {
     @objc func scrollPageUpInBuffer(_ sender: Any?) { runPromptKey(.pageUp) }
     @objc func scrollPageDownInBuffer(_ sender: Any?) { runPromptKey(.pageDown) }
 
+    /// Edit › Navigate's items are on whenever this terminal has the keyboard (SwiftTerm turns off what it doesn't know).
+    func validatePromptKeys(_ item: NSValidatedUserInterfaceItem) -> Bool? {
+        guard let action = item.action, TerminalPromptKeys.menuEntries.contains(where: { $0.action == action }) else { return nil }
+        return true
+    }
+
     private func runPromptKey(_ key: TerminalPromptKeys.Key) {
         if !perform(key) { NSSound.beep() }
     }
