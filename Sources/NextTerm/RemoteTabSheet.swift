@@ -321,6 +321,7 @@ final class RemoteTabSheet: NSObject, NSTextFieldDelegate {
             + "Sessions kept on the host (tmux, herdr) keep running there."
         alert.addButton(withTitle: "Remove").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
         alert.beginSheetModal(for: panel) { [weak self] response in
             guard let self, response == .alertFirstButtonReturn else { return }
             RemoteHosts.remove(id: host.id)

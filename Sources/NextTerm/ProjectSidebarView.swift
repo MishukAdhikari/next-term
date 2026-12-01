@@ -1902,6 +1902,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
             alert.informativeText = "You can undo this with ⌘Z, or put it back from the Trash."
             alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
             alert.addButton(withTitle: "Cancel")
+            alert.returnCancels()
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
         var restored: [(from: URL, to: URL)] = []

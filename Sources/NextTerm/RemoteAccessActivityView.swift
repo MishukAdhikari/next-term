@@ -143,8 +143,8 @@ final class RemoteAccessActivityView: NSView, NSTableViewDataSource, NSTableView
         alert.informativeText = "Every entry goes, from this file and the older ones. This can't be undone."
         alert.addButton(withTitle: "Clear Log")
         alert.addButton(withTitle: "Cancel")
-        alert.buttons.first?.keyEquivalent = ""
-        alert.buttons.last?.keyEquivalent = "\u{1b}"
+        alert.buttons.first?.hasDestructiveAction = true
+        alert.returnCancels() // Escape still cancels (DialogKeys)
         let answer: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             MainActor.assumeIsolated {
                 guard response == .alertFirstButtonReturn else { return }

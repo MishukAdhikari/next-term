@@ -553,6 +553,7 @@ extension WrapUpSheet {
             alert.informativeText = "“\(title)” went to \(place) less than a minute ago."
             alert.addButton(withTitle: "Add Again")
             alert.addButton(withTitle: "Cancel")
+            alert.returnCancels() // a second Return of a double press adds nothing twice
             alert.beginSheetModal(for: self.window) { [weak self] response in
                 MainActor.assumeIsolated {
                     if response == .alertFirstButtonReturn { self?.confirmPages(all, pages: pages, now: now) }

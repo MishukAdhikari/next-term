@@ -143,8 +143,9 @@ extension DatabasePane {
             alert.alertStyle = .warning
             alert.messageText = "Stop editing with an unsaved change to “\(CellText.line(cell.column, limit: 80))”?"
             alert.informativeText = "Your change is lost: nothing is written to the file."
-            alert.addButton(withTitle: "Stop Editing")
+            alert.addButton(withTitle: "Stop Editing").hasDestructiveAction = true
             alert.addButton(withTitle: "Cancel")
+            alert.returnCancels() // the change is kept unless Stop Editing is clicked or reached with Tab
             alert.beginSheetModal(for: window) { [weak self] response in
                 guard response == .alertFirstButtonReturn else { return }
                 self?.stopEditing(asking: false)

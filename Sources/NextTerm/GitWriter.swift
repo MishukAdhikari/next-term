@@ -617,6 +617,14 @@ enum GitPrompt {
             if index == destructive { button.hasDestructiveAction = true }
             if title == "Cancel" { button.keyEquivalent = "\u{1b}" }
         }
+        // Return presses the first choice unless it destroys something: then Cancel, else the first that doesn't.
+        let flags: [Bool] = buttons.indices.map { (index: Int) -> Bool in index == destructive }
+        if let safe = DialogDefaults.returnButton(current: 0, titles: buttons, destructive: flags), safe != 0 {
+            alert.buttons.forEach { if $0.keyEquivalent == "\r" { $0.keyEquivalent = "" } }
+            alert.buttons[safe].keyEquivalent = "\r"
+        } else if destructive == 0 {
+            alert.buttons.first?.keyEquivalent = ""
+        }
         let finish = { (response: NSApplication.ModalResponse) in completion(response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue) }
         if let window { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
     }

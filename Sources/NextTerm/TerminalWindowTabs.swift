@@ -187,6 +187,7 @@ final class MergedWindowClose {
             .filter { !$0.isEmpty }.joined(separator: "\n\n")
         alert.addButton(withTitle: "Close Window").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
         alert.beginSheetModal(for: shown) { response in
             guard response == .alertFirstButtonReturn else { return close.stop() }
             close.run()

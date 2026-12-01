@@ -287,8 +287,9 @@ extension PostUpdateSheet {
         let alert = NSAlert()
         alert.messageText = "Replace your edits?"
         alert.informativeText = "The draft is built again from today’s handoffs, tasks and commits."
-        alert.addButton(withTitle: "Replace")
+        alert.addButton(withTitle: "Replace").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels() // the edits stay unless Replace is clicked or reached with Tab
         alert.beginSheetModal(for: window) { [weak self] answer in
             guard answer == .alertFirstButtonReturn else { return }
             MainActor.assumeIsolated { self?.gather() }
