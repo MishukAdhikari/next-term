@@ -34,6 +34,15 @@ extension WorktreeLifecycle {
             return SetupAgent.promptOption[id(of: agent)] != nil
         }
 
+        /// The agent a tab runs and the program word to start it with: `running` is the name Next Term knows its
+        /// process by, an agent's other names folded into its own (opencode2 runs as "opencode"), and `typed` the program
+        /// the tab's command line names. The typed word wins when it names the same agent, since that one is on the
+        /// user's PATH. Nil when neither is an agent Next Term can start with a prompt.
+        public static func agent(running: String, typed: String) -> (kind: AgentKind, program: String)? {
+            guard let kind = AgentKind(program: running) ?? AgentKind(program: typed), canStart(kind) else { return nil }
+            return (kind, AgentKind(program: typed) == kind ? typed : running)
+        }
+
         /// The first prompt: where the session starts, that another one works there too, and what to read first.
         /// `repository` is the repository's name; nil leaves it out.
         public static func prompt(worktree: Checkout, repository: String?, agent: AgentKind) -> String {

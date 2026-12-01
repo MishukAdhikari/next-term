@@ -388,6 +388,8 @@ import Testing
         #expect(WorktreeRemoval.verdict(F(head: sha)) == .remove)
         #expect(WorktreeRemoval.verdict(F(isMissing: true, headOnNoBranch: true, head: sha)) == .forget(losing: "4f2a9c1"))
         #expect(WorktreeRemoval.arguments(path: "/w") == ["worktree", "remove", "/w"]) // never --force
+        // The popup reads agents' busy worktrees: never the index lock.
+        #expect(WorktreeRemoval.statusArguments(path: "/w").starts(with: ["-C", "/w", "--no-optional-locks", "status"]))
         // git status's entries: a rename's old path is no entry of its own.
         #expect(WorktreeRemoval.countStatus(Data(" M a.txt\0?? new.txt\0R  b.txt\0old b.txt\0".utf8)) == 3)
         #expect(WorktreeRemoval.countStatus(Data()) == 0)
@@ -396,17 +398,17 @@ import Testing
     @Test func theRefusalNamesTheFilesThatBlockIt() {
         typealias F = WorktreeRemoval.Facts
         #expect(WorktreeRemoval.verdict(F(changedFiles: 4, changedPaths: [".brief/", "phpunit.12134.xml", "tests/Foo.php"]))
-            == .refuse("It has 4 changed or untracked files: .brief/, phpunit.12134.xml, tests/Foo.php and 1 more.", goTo: false))
+            == .refuse("It has 4 uncommitted changes: .brief/, phpunit.12134.xml, tests/Foo.php and 1 more.", goTo: false))
         #expect(WorktreeRemoval.verdict(F(changedFiles: 1, changedPaths: ["new.txt"]))
-            == .refuse("It has 1 changed or untracked file: new.txt.", goTo: false))
+            == .refuse("It has 1 uncommitted change: new.txt.", goTo: false))
         #expect(WorktreeRemoval.verdict(F(changedFiles: 2, changedPaths: ["a.txt", "b/"]))
-            == .refuse("It has 2 changed or untracked files: a.txt and b/.", goTo: false))
+            == .refuse("It has 2 uncommitted changes: a.txt and b/.", goTo: false))
         #expect(WorktreeRemoval.verdict(F(changedFiles: 3, changedPaths: ["a", "b", "c"]))
-            == .refuse("It has 3 changed or untracked files: a, b and c.", goTo: false))
+            == .refuse("It has 3 uncommitted changes: a, b and c.", goTo: false))
         // Without the names, only the count, as before.
         #expect(WorktreeRemoval.verdict(F(changedFiles: 2)) == .refuse("It has 2 changed files.", goTo: false))
         #expect(WorktreeRemoval.refusals(F(lockReason: "moving", changedFiles: 5, changedPaths: ["a", "b", "c"]))
-            == ["It is locked: moving.", "It has 5 changed or untracked files: a, b, c and 2 more."])
+            == ["It is locked: moving.", "It has 5 uncommitted changes: a, b, c and 2 more."])
         // git status's names: a rename by its new name, an untracked folder with its slash, at most `limit`.
         let status = Data(" M a.txt\0R  b.txt\0old b.txt\0?? .brief/\0?? x y.xml\0".utf8)
         #expect(WorktreeRemoval.statusPaths(status, limit: 3) == ["a.txt", "b.txt", ".brief/"])

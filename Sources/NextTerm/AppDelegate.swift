@@ -1398,10 +1398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func newSessionAgent(of tab: TerminalTab) -> (kind: AgentKind, program: String)? {
         let status = tab.status
         guard tab.remote == nil, status.running, status.kind == .agent else { return nil }
-        let typed = CommandClassifier.programName(status.expandedCommand)
-        guard let kind = AgentKind(program: status.program) ?? AgentKind(program: typed),
-              WorktreeLifecycle.NewSession.canStart(kind) else { return nil }
-        return (kind, AgentKind(program: status.program) == kind ? status.program : typed)
+        return WorktreeLifecycle.NewSession.agent(running: status.program, typed: CommandClassifier.programName(status.expandedCommand))
     }
 
     #if DEBUG

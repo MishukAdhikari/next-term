@@ -80,6 +80,19 @@ extension SelfTest {
               && !strip.buttonsTakeKeysForTest,
               "worktree strip: Not Now, Open with New Session and Open as Project, which takes no key", "\(strip.buttonsForTest)")
         check(strip.secondaryLeftOfPrimaryForTest, "worktree strip: Open with New Session sits directly left of Open as Project")
+        if let offered = strip.worktree {
+            // A narrow pane: Open with New Session gives way and the message keeps some room; wide again, it is back.
+            let lone = WorktreeStrip(frame: NSRect(x: 0, y: 0, width: 900, height: WorktreeStrip.height))
+            lone.onNewSession = {}
+            lone.show(offered)
+            let wide = lone.buttonsForTest
+            lone.setFrameSize(NSSize(width: 360, height: WorktreeStrip.height))
+            let narrow = lone.buttonsForTest, room = lone.messageWidthForTest
+            lone.setFrameSize(NSSize(width: 900, height: WorktreeStrip.height))
+            check(wide.count == 3 && narrow == ["Not Now", "Open as Project"] && room >= 60 && lone.buttonsForTest.count == 3,
+                  "worktree strip: at 360 pt Open with New Session gives way and the message keeps room",
+                  "\(wide) → \(narrow), message \(Int(room)) pt → \(lone.buttonsForTest)")
+        }
         check(strip.accessibilityLabel() == strip.messageForTest, "worktree strip: VoiceOver hears its words", strip.accessibilityLabel() ?? "")
         await pause(0.5)
         check(size() == before, "worktree strip: the terminal keeps its size while it shows", "\(before) → \(size())")

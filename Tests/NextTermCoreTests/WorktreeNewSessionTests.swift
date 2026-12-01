@@ -38,6 +38,21 @@ import Testing
         #expect(NewSession.commandLine(agent: .copilot, program: nil, prompt: "Hi there") == "copilot -i 'Hi there'")
     }
 
+    @Test func theTypedProgramWinsForTheSameAgent() {
+        // opencode2 runs as "opencode", a name the user may not have: the word typed starts it.
+        #expect(NewSession.agent(running: "opencode", typed: "opencode2").map { "\($0.kind) \($0.program)" } == "opencode opencode2")
+        #expect(NewSession.agent(running: "claude", typed: "claude").map(\.program) == "claude")
+        // A typed word of no agent (a wrapper, an interpreter) leaves the running one.
+        #expect(NewSession.agent(running: "claude", typed: "node").map { "\($0.kind) \($0.program)" } == "claude claude")
+        #expect(NewSession.agent(running: "claude", typed: "opencode").map { "\($0.kind) \($0.program)" } == "claude claude")
+        #expect(NewSession.agent(running: "", typed: "codex").map(\.program) == "codex")
+        #expect(NewSession.agent(running: "vim", typed: "vim") == nil)
+        let line = NewSession.agent(running: "opencode", typed: "opencode2").flatMap {
+            NewSession.commandLine(agent: $0.kind, program: $0.program, prompt: "Hi")
+        }
+        #expect(line == "opencode2 --prompt=Hi")
+    }
+
     @Test func programIsTheTabsOwnWhenPlain() {
         #expect(NewSession.commandLine(agent: .commandCode, program: "command-code", prompt: "Hi") == "command-code Hi")
         #expect(NewSession.commandLine(agent: .commandCode, program: nil, prompt: "Hi") == "cmd Hi")

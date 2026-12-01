@@ -582,8 +582,8 @@ public enum WorktreeRemoval {
     /// How many changed and untracked files the refusal names, at most.
     public static let shownPaths = 3
 
-    /// "It has 4 changed or untracked files: .brief/, a.xml, tests/Foo.php and 1 more.", or without the names (none
-    /// read), "It has 4 changed files."
+    /// "It has 4 uncommitted changes: .brief/, a.xml, tests/Foo.php and 1 more.", as git status lists them (an untracked
+    /// folder is one, by its name with a slash), or without the names (none read), "It has 4 changed files."
     static func changes(_ count: Int, _ paths: [String]) -> String {
         let plural = count == 1 ? "" : "s"
         let named = Array(paths.prefix(min(shownPaths, count)))
@@ -591,7 +591,7 @@ public enum WorktreeRemoval {
         let more = count - named.count
         let list = more > 0 ? named.joined(separator: ", ") + " and \(more) more"
             : named.count == 1 ? named[0] : named.dropLast().joined(separator: ", ") + " and " + named[named.count - 1]
-        return "It has \(count) changed or untracked file\(plural): \(list)."
+        return "It has \(count) uncommitted change\(plural): \(list)."
     }
 
     /// "A rebase of fix/x", "A merge".
@@ -726,6 +726,12 @@ public enum WorktreeRemoval {
         ["worktree", "remove", path]
     }
 
+    /// git status for `changes`, without the optional index lock: the Branches popup reads every linked worktree, agents'
+    /// busy ones too, and a git add or commit there must never meet a lock this read holds.
+    public static func statusArguments(path: String) -> [String] {
+        ["-C", path, "--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=normal"]
+    }
+
     /// The changed and untracked files in the worktree at `path` (git status's count); nil when git can't say.
     public static func changedFiles(at path: String, git: String) -> Int? {
         changes(at: path, git: git)?.count
@@ -734,7 +740,7 @@ public enum WorktreeRemoval {
     /// The changed and untracked files in the worktree at `path`: git status's count, and the first `shownPaths` of
     /// them by name; nil when git can't say.
     public static func changes(at path: String, git: String) -> (count: Int, paths: [String])? {
-        GitRunner.run(git, ["-C", path, "status", "--porcelain", "-z", "--untracked-files=normal"], timeout: 30)
+        GitRunner.run(git, statusArguments(path: path), timeout: 30)
             .map { (countStatus($0), statusPaths($0, limit: shownPaths)) }
     }
 

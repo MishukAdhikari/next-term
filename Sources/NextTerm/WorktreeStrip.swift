@@ -6,7 +6,8 @@ import NextTermCore
 /// fresh session of the same agent in the worktree's window, the tab left working where it is) when Next Term can start
 /// that agent with a prompt, and Open as Project, the one primary. It lies over the pane's top rows and never resizes
 /// the terminal (each resize redraws the agent's screen), never covers the bottom rows where agents keep their input, and takes no key: Return still goes to the
-/// terminal, and no button joins the key-view loop (the tab's menu has both Opens for the keyboard).
+/// terminal, and no button joins the key-view loop (the tab's menu has both Opens for the keyboard). In a pane too
+/// narrow for all three buttons and some of the message, Open with New Session gives way (the tab's menu still has it).
 /// WorktreeLifecycle.Offers decides when it shows; TerminalWindowController.updateWorktreeStrips feeds it.
 final class WorktreeStrip: NSView {
     static let height: CGFloat = 32
@@ -20,8 +21,12 @@ final class WorktreeStrip: NSView {
     var onOpen: (() -> Void)?
     /// Open with New Session; nil hides that button (an agent Next Term can't start with a prompt).
     var onNewSession: (() -> Void)? {
-        didSet { secondary.isHidden = onNewSession == nil }
+        didSet { updateSecondary() }
     }
+    /// Whether the strip is wide enough for Open with New Session and some of the message beside it.
+    private var secondaryFits = true
+    /// The least the message keeps before Open with New Session gives way.
+    static let messageRoom: CGFloat = 120
     var onNotNow: (() -> Void)?
 
     /// The worktree it offers now, nil while hidden.
@@ -97,6 +102,24 @@ final class WorktreeStrip: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        let fits = newSize.width >= widthForSecondary
+        guard fits != secondaryFits else { return }
+        secondaryFits = fits
+        updateSecondary()
+    }
+
+    /// The width that holds the glyph, the message's least room and all three buttons, with the row's insets and gaps.
+    private var widthForSecondary: CGFloat {
+        let buttons = [notNow, secondary, primary].reduce(0) { $0 + $1.intrinsicContentSize.width }
+        return 12 + 14 + 7 + Self.messageRoom + 12 + buttons + 2 * 10 + 10
+    }
+
+    private func updateSecondary() {
+        secondary.isHidden = onNewSession == nil || !secondaryFits
+    }
 
     /// What it says for `worktree`: its folder's name and its branch (or the commit it is detached at).
     static func words(for worktree: Checkout) -> String {
@@ -180,6 +203,11 @@ final class WorktreeStrip: NSView {
         layoutSubtreeIfNeeded()
         let a = secondary.convert(secondary.bounds, to: self), b = primary.convert(primary.bounds, to: self)
         return !secondary.isHidden && a.maxX <= b.minX && b.minX - a.maxX <= 12
+    }
+    /// The message's width as laid out.
+    var messageWidthForTest: CGFloat {
+        layoutSubtreeIfNeeded()
+        return message.frame.width
     }
     func pressForTest(_ title: String) {
         [notNow, secondary, primary].first { !isHidden && !$0.isHidden && $0.title == title }?.performClick(nil)
