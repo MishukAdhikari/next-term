@@ -3028,7 +3028,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         window.addItem(.separator())
         // Its ⌥ alternate, Arrange in Front, is AppKit's own: it adds that one (with Fill, Center and Move & Resize) to the
-        // windows menu, never Minimize All or Zoom All (plan question 1).
+        // windows menu, never Minimize All or Zoom All (plan question 1); a copy of Next Term's made two ⌥ items there.
         window.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         item(window, "Welcome to Next Term", #selector(showWelcome(_:)), "", target: self)
         item(window, "Skills", #selector(showSkills(_:)), "", target: self)
