@@ -378,15 +378,19 @@ extension GitActions {
 
     // MARK: Remove N Worktrees That Can Go…
 
-    /// The worktrees at `paths` read again now (what decides a removal is never kept from earlier), those that still can
-    /// go named in one question, then removed one at a time as Remove Worktree… removes each, with one message at the end.
-    func removeWorktreesThatCanGo(_ paths: [String]) {
+    /// The repository read again now, and every linked worktree weighed again (what decides a removal is never kept
+    /// from earlier: one added, changed or taken by an agent since the line was drawn is judged as it is now), those that
+    /// can go named in one question, then removed one at a time as Remove Worktree… removes each, with one message at the end.
+    func removeWorktreesThatCanGo() {
+        popup.reload { [self] in weighAndAsk() }
+    }
+
+    private func weighAndAsk() {
         guard let model else { return NSSound.beep() }
-        let rows = model.worktrees.filter { w in paths.contains { canonicalPath($0) == canonicalPath(w.path) } }
-            .compactMap { BranchPopupController.worktreeRow(at: $0.path, in: model) }
+        let rows = BranchPopupController.linkedWorktreeRows(in: model)
         var read: [String: WorktreeRemoval.Bulk.Candidate] = [:]
         var left = rows.count
-        guard left > 0 else { return NSSound.beep() }
+        guard left > 0 else { return toast("No worktree can go now") }
         for row in rows {
             Self.removalFacts(row, in: model, countUnpushed: true) { facts, _ in
                 let w = row.worktree

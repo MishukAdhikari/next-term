@@ -542,7 +542,9 @@ extension SelfTest {
         GitToast.dismiss()
 
         // Remove N Worktrees That Can Go…: one line under the worktrees once two or more can go, one question naming each
-        // (the commits not pushed, a folder already gone), then each removed in turn and the branches kept.
+        // (the commits not pushed, a folder already gone), then each removed in turn and the branches kept. The line may
+        // still count the worktrees read before these three were added: the click reads them all again, so the question
+        // names the new ones too.
         let bulkA = code + "/xcloud-wt-bulk-a", bulkB = code + "/xcloud-wt-bulk-b", bulkGone = code + "/xcloud-wt-bulk-gone"
         sh(repo, "worktree", "add", "-q", bulkA, "fix/7050-pr")
         sh(repo, "worktree", "add", "-q", "-b", "bulk/b", bulkB, "fix/7611-3ds-confirm-bypass")
@@ -567,8 +569,9 @@ extension SelfTest {
                   && text.contains("Folders already gone are forgotten") && !text.contains("xcloud-wt-7027-sso"),
                   "worktrees: it asks once, naming each by folder and branch, the commits not pushed and the folder already gone", text)
             let remove = sheetButtons(window).first { $0.title.hasPrefix("Remove ") }
-            check(remove?.hasDestructiveAction == true && sheetButtons(window).last?.title == "Cancel",
-                  "worktrees: its Remove N is destructive, with Cancel", sheetButtons(window).map(\.title).joined(separator: ", "))
+            let cancel = sheetButtons(window).first { $0.title == "Cancel" }
+            check(remove?.hasDestructiveAction == true && cancel?.keyEquivalent == "\u{1b}" && sheetButtons(window).count == 2,
+                  "worktrees: its Remove N is destructive, with Cancel on Esc", sheetButtons(window).map(\.title).joined(separator: ", "))
             if let title = remove?.title, await press(title) {
                 let gone = await wait(30) { !sh(repo, "worktree", "list").contains("xcloud-wt-bulk") }
                 check(gone && !fm.fileExists(atPath: bulkA) && !fm.fileExists(atPath: bulkB)

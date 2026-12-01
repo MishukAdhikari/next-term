@@ -268,7 +268,7 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
     private func checkWhichCanGo(_ model: BranchModel) {
         canGoChecks += 1
         let check = canGoChecks
-        let rows = model.worktrees.filter { !$0.isBare && !model.isMainCheckout($0) }.compactMap { Self.worktreeRow(at: $0.path, in: model) }
+        let rows = Self.linkedWorktreeRows(in: model)
         guard rows.count >= WorktreeRemoval.Bulk.minimum else {
             if canGo != nil { canGo = nil; rebuild() }
             return
@@ -495,6 +495,12 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
 
     /// The row of the worktree at `path`, as the popup would show it, for the prompt about a branch it holds
     /// (GitActions.held): one set of facts for both.
+    /// Every linked worktree of `model`'s repository as a row: what Remove N Worktrees That Can Go… weighs, both for the
+    /// line and when it is clicked.
+    static func linkedWorktreeRows(in model: BranchModel) -> [WorktreeRow] {
+        model.worktrees.filter { !$0.isBare && !model.isMainCheckout($0) }.compactMap { worktreeRow(at: $0.path, in: model) }
+    }
+
     static func worktreeRow(at path: String, in model: BranchModel) -> WorktreeRow? {
         let place = canonicalPath(path)
         guard let worktree = model.worktrees.first(where: { canonicalPath($0.path) == place }) else { return nil }
@@ -640,9 +646,9 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
             if worktreeRow.worktree.isPrunable { return showMenu(row: row) }
             close()
             GitActions(self).openWorktree(worktreeRow.worktree.path)
-        case let .removeWorktrees(paths):
+        case .removeWorktrees:
             close()
-            GitActions(self).removeWorktreesThatCanGo(paths)
+            GitActions(self).removeWorktreesThatCanGo()
         case let .tag(name, _):
             close()
             GitActions(self).checkoutTag(name)
