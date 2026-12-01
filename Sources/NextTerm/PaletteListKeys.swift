@@ -6,6 +6,36 @@ import NextTermCore
 /// the field's. Go to File, Go to Anything, Go to Heading, the branch popup, the agent sessions list and Welcome use it.
 @MainActor
 enum PaletteListKeys {
+    /// The palettes' search fields: ⌘↑ and ⌘↓ reach them as commands (a field editor binds no command to them).
+    private static let fields = NSHashTable<NSTextField>.weakObjects()
+    private static var monitor: Any?
+
+    /// ⌘↑ and ⌘↓ typed in `field` go to its delegate as moveToBeginningOfDocument: and moveToEndOfDocument:, as in a
+    /// text view, so its list answers them with the other list keys. A field editor has no command for them.
+    nonisolated static func watch(_ field: NSTextField) {
+        MainActor.assumeIsolated { watchOnMain(field) }
+    }
+
+    private static func watchOnMain(_ field: NSTextField) {
+        fields.add(field)
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { (event: NSEvent) -> NSEvent? in
+            MainActor.assumeIsolated { edgeKey(event) ? nil : event }
+        }
+    }
+
+    private static func edgeKey(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+              event.keyCode == 125 || event.keyCode == 126,
+              let window = event.window ?? NSApp.keyWindow, window.isKeyWindow,
+              let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
+              let field = editor.delegate as? NSTextField, fields.contains(field),
+              let handler = field.delegate as? NSControlTextEditingDelegate,
+              editor.hasMarkedText() == false else { return false }
+        let selector: Selector = event.keyCode == 125 ? #selector(NSResponder.moveToEndOfDocument(_:)) : #selector(NSResponder.moveToBeginningOfDocument(_:))
+        return handler.control?(field, textView: editor, doCommandBy: selector) ?? false
+    }
+
     /// The row the list's selection moves to for the field's command `selector`, or nil when the command is no list key
     /// (or the list has no row to select).
     static func target(_ selector: Selector, in table: NSTableView, count: Int,

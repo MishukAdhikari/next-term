@@ -853,6 +853,7 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
             .font: NSFont.systemFont(ofSize: 14), .foregroundColor: Theme.system(.placeholder),
         ])
         field.delegate = self
+        PaletteListKeys.watch(field)
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.setAccessibilityLabel("Search branches and actions")

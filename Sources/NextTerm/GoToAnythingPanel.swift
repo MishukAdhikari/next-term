@@ -131,6 +131,7 @@ final class GoToAnythingPanel: NSPanel, NSTableViewDataSource, NSTableViewDelega
         // One field, Spotlight's way: large type on the panel itself, a hairline under it, no box drawn inside the box.
         search.placeholderString = "Go to a tab or project"
         search.delegate = self
+        PaletteListKeys.watch(search)
         search.focusRingType = .none
         search.font = .systemFont(ofSize: 18)
         search.isBezeled = false

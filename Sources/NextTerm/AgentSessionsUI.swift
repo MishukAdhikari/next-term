@@ -363,6 +363,7 @@ final class SessionsPanelController: NSObject, NSTextFieldDelegate, NSTableViewD
         field.focusRingType = .none
         field.textColor = Theme.text
         field.delegate = self
+        PaletteListKeys.watch(field)
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         let rule = NSBox()

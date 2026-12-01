@@ -259,6 +259,7 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate, NSTab
         versionLabel.textColor = Theme.textDim
         search.placeholderString = "Search projects and servers"
         search.delegate = self
+        PaletteListKeys.watch(search)
         search.sendsSearchStringImmediately = true
         search.target = self
         search.action = #selector(searchChanged)
@@ -308,6 +309,7 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate, NSTab
         sessionSearch.placeholderString = "Search sessions"
         sessionSearch.setAccessibilityLabel("Search agent sessions")
         sessionSearch.delegate = self
+        PaletteListKeys.watch(sessionSearch)
         sessionSearch.sendsSearchStringImmediately = true
         sessionSearch.target = self
         sessionSearch.action = #selector(sessionSearchChanged)

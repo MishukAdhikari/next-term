@@ -256,6 +256,7 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
     }
     var footerText: String { footer.stringValue }
     var panelWindow: NSWindow { panel }
+    var selectedIndex: Int { table.selectedRow }
     func openFirst() {
         table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         openSelected()
@@ -292,6 +293,7 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
             .font: NSFont.systemFont(ofSize: 16), .foregroundColor: Theme.system(.placeholder),
         ])
         field.delegate = self
+        PaletteListKeys.watch(field)
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.setAccessibilityLabel("Go to file")

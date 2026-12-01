@@ -136,6 +136,7 @@ final class GoToHeadingController: NSObject, NSTextFieldDelegate, NSTableViewDat
             .font: NSFont.systemFont(ofSize: 16), .foregroundColor: Theme.system(.placeholder),
         ])
         field.delegate = self
+        PaletteListKeys.watch(field)
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.setAccessibilityLabel("Go to heading")
