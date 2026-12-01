@@ -193,6 +193,10 @@ enum DialogKeys {
     /// Done of one that just tells (DialogDefaults.escapeButton). Never a button that destroys something, nor a go-ahead.
     private static func escape(in window: NSWindow) -> Bool {
         guard asks(window) || (window is NSPanel && window.styleMask.contains(.titled)), let content = window.contentView else { return false }
+        // A search field with text clears first (its own cancelOperation:); the next Escape answers the dialog (R2).
+        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor, editor.delegate is NSSearchField, !editor.string.isEmpty {
+            return false
+        }
         let buttons: [NSButton] = allViews(in: content).compactMap { $0 as? NSButton }
             .filter { (button: NSButton) -> Bool in
                 button.isEnabled && !button.isHiddenOrHasHiddenAncestor && !(button is NSPopUpButton) && isPushButton(button)
