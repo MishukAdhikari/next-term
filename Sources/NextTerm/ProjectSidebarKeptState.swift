@@ -127,12 +127,12 @@ extension ProjectSidebarView {
     }
 
     private func restoreStep(_ node: FileNode, relative: String, open: Set<String>, in tree: FileNode) {
-        loadFolder(node) { [weak self] in
+        load(node) { [weak self] in
             guard let self, self.root === tree else { return }
             for child in node.children ?? [] where child.isDirectory {
                 let path = relative.isEmpty ? child.name : relative + "/" + child.name
                 guard open.contains(path) else { continue }
-                self.loadFolder(child) { [weak self] in
+                self.load(child) { [weak self] in
                     guard let self, self.root === tree else { return }
                     self.expandForSidebar(child)
                     self.restoreStep(child, relative: path, open: open, in: tree)

@@ -784,12 +784,9 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         needsLayout = true
     }
 
-    /// `load` for the kept state's restore.
-    func loadFolder(_ node: FileNode, then completion: @escaping () -> Void) { load(node, then: completion) }
-
     /// Reads a folder off the main thread, then installs it and updates the outline. A second call while
     /// it is being read waits for the same read (a reveal right after the tree changed root).
-    private func load(_ node: FileNode, then completion: (() -> Void)? = nil) {
+    func load(_ node: FileNode, then completion: (() -> Void)? = nil) {
         if node.isLoaded {
             completion?()
             return

@@ -1,6 +1,5 @@
 import Foundation
 
-
 /// The project sidebar's groups whose closed state is kept for a project.
 public enum SidebarGroupID: String, CaseIterable, Equatable, Hashable, Sendable {
     case sessions

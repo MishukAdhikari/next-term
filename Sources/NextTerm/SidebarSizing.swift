@@ -16,7 +16,7 @@ enum SidebarSizing {
         }
     }
 
-    static private(set) var current = SidebarTextSizes(scale: scale, system: systemSize)
+    static private(set) var current = sizes(for: scale)
     /// Bumped with every change of sizes, so a cell made at one size is never reused at another (`cellID`).
     static private(set) var generation = 0
 
@@ -39,9 +39,14 @@ enum SidebarSizing {
         }
     }
 
+    /// `scale`'s sizes: the Mac's own sidebar size is asked only for As macOS, the one scale that reads it.
+    private static func sizes(for scale: SidebarTextScale) -> SidebarTextSizes {
+        SidebarTextSizes(scale: scale, system: scale == .asMacOS ? systemSize : .medium)
+    }
+
     /// Reads the sizes again; every sidebar draws again when they differ.
     static func refresh() {
-        let sizes = SidebarTextSizes(scale: scale, system: systemSize)
+        let sizes = sizes(for: scale)
         guard sizes != current else { return }
         current = sizes
         generation += 1

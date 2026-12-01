@@ -203,7 +203,7 @@ final class BreadcrumbButton: FillButton {
         self.showsTitle = showsTitle
         self.symbol = symbol
         symbolWeight = showsTitle ? .regular : .medium
-        icon = symbol.map { (_: String) -> NSImageView in NSImageView() }
+        icon = symbol == nil ? nil : NSImageView()
         super.init(title: name)
         applySizes()
         Typography.singleLine(label, truncation: .byTruncatingMiddle)

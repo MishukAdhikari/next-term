@@ -135,8 +135,6 @@ final class NoProjectView: NSView {
         connectRow.show(key: KeyboardShortcuts.shared.chord(for: SwitcherWayIn.connect.command))
     }
 
-    /// The recent projects, newest first, as Recent Projects keeps them (RecentProjects.existing: one in a protected
-    /// place is listed as saved, never looked at). With none, no heading either.
     /// Takes the sidebar's sizes now (SidebarSizing): its words, its rows, and the recent projects made again.
     func applySizes() {
         let sizes = SidebarSizing.current
@@ -148,6 +146,8 @@ final class NoProjectView: NSView {
         show(recent: shown)
     }
 
+    /// The recent projects, newest first, as Recent Projects keeps them (RecentProjects.existing: one in a protected
+    /// place is listed as saved, never looked at). With none, no heading either.
     func show(recent paths: [String], home: String = NSHomeDirectory()) {
         let shown: [String] = Array(paths.prefix(Self.recentLimit))
         guard shown != listed else { return }
