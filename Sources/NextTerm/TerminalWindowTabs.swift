@@ -16,14 +16,15 @@ extension TerminalWindowController {
         let group: NSWindowTabGroup? = window.tabGroup
         guard group !== watchedTabGroup else { return }
         watchedTabGroup = group
+        // No .new: KVO would read each value as it changes, and selectedWindow is read only through safeSelectedWindow.
         tabGroupWatches = [
-            group?.observe(\.selectedWindow, options: [.new]) { [weak self] (_, _) in
+            group?.observe(\.selectedWindow, options: []) { [weak self] (_, _) in
                 DispatchQueue.main.async { self?.tabGroupChanged() }
             },
-            group?.observe(\.windows, options: [.new]) { [weak self] (_, _) in
+            group?.observe(\.windows, options: []) { [weak self] (_, _) in
                 DispatchQueue.main.async { self?.tabGroupChanged() }
             },
-            group?.observe(\.isTabBarVisible, options: [.new]) { [weak self] (_, _) in
+            group?.observe(\.isTabBarVisible, options: []) { [weak self] (_, _) in
                 DispatchQueue.main.async { self?.tabGroupChanged() }
             },
         ].compactMap { $0 }

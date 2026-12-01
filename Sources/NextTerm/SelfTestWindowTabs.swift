@@ -14,6 +14,7 @@ extension SelfTest {
         }
         await tabBarLayoutChecks(c)
         await mergedWindowChecks(c)
+        await tabGroupChurnChecks(c) // list_tabs while merged windows change (the 1.0.4 abort in _selectedWindow)
         await columnMergeChecks(c) // the window column's right-click has Merge All Windows too
     }
 
@@ -92,7 +93,7 @@ extension SelfTest {
         // Merged: one tab bar over both, the second in front.
         host.addTabbedWindow(second, ordered: .above)
         second.makeKeyAndOrderFront(nil)
-        let merged: Bool = await wait(3) { c.columnHost.topCover > 0 && other.columnHost.topCover > 0 && host.tabGroup?.selectedWindow === second }
+        let merged: Bool = await wait(3) { c.columnHost.topCover > 0 && other.columnHost.topCover > 0 && host.tabGroup?.safeSelectedWindow === second }
         check(merged && host.tabGroup?.windows.count == 2 && host.isBackgroundTab && !second.isBackgroundTab
               && c.columnHost.topCover == other.columnHost.topCover && WindowTabbing.measuredCover == other.columnHost.topCover,
               "window tabs: two project windows merged share one tab bar, each laid out below it, the one behind known as behind",
@@ -140,9 +141,9 @@ extension SelfTest {
 
         // ⌃⌘[ and ⌃⌘] go to the previous and next project tab.
         pressKey(second, code: 33, [.command, .control]) // [
-        let back: Bool = await wait(3) { host.tabGroup?.selectedWindow === host }
+        let back: Bool = await wait(3) { host.tabGroup?.safeSelectedWindow === host }
         pressKey(host, code: 30, [.command, .control]) // ]
-        let forth: Bool = await wait(3) { host.tabGroup?.selectedWindow === second }
+        let forth: Bool = await wait(3) { host.tabGroup?.safeSelectedWindow === second }
         check(back && forth, "window tabs: ⌃⌘[ and ⌃⌘] switch to the previous and next project tab", "back \(back), forth \(forth)")
         await keyboardFollowsTabChecks(c, host: host, second: second)
 
@@ -167,7 +168,7 @@ extension SelfTest {
 
         // An agent's tab in the project behind (the second, behind the first): it opens there, behind, and nothing moves.
         host.makeKeyAndOrderFront(nil)
-        let usersTab: Bool = await wait(3) { NSApp.keyWindow === host && host.tabGroup?.selectedWindow === host }
+        let usersTab: Bool = await wait(3) { NSApp.keyWindow === host && host.tabGroup?.safeSelectedWindow === host }
         let modeBefore = app.agentArrival
         app.agentArrival = .focus
         UserKeys.ignoredForTest = true
@@ -177,16 +178,16 @@ extension SelfTest {
         let answer = (try? JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any]) ?? [:]
         let agentTab: TerminalTab? = other.tabs.first { $0.id.uuidString.lowercased() == answer["id"] as? String }
         _ = await wait(1) { false } // a raise would come on a later turn
-        check(usersTab && agentTab != nil && host.tabGroup?.selectedWindow === host && NSApp.keyWindow === host
+        check(usersTab && agentTab != nil && host.tabGroup?.safeSelectedWindow === host && NSApp.keyWindow === host
               && agentTab?.view.awaitsChoice == true && answer["selected"] as? Bool == false,
               "window tabs: an agent's tab in the project behind opens there, and the tab in use stays in front with the keyboard",
-              "\(answer), selected \(host.tabGroup?.selectedWindow?.title ?? "none"), key \(NSApp.keyWindow?.title ?? "none"), set up \(usersTab), "
+              "\(answer), selected \(host.tabGroup?.safeSelectedWindow?.title ?? "none"), key \(NSApp.keyWindow?.title ?? "none"), set up \(usersTab), "
                   + "in the second \(agentTab != nil), waits \(agentTab?.view.awaitsChoice == true)")
         if let agentTab { other.remove(agentTab) }
         app.agentArrival = modeBefore
         UserKeys.ignoredForTest = false
         second.makeKeyAndOrderFront(nil)
-        _ = await wait(3) { host.tabGroup?.selectedWindow === second }
+        _ = await wait(3) { host.tabGroup?.safeSelectedWindow === second }
 
         // A notice for the project behind waits for its tab, and the one in front's stays.
         GitToast.dismiss()
@@ -215,7 +216,7 @@ extension SelfTest {
         let hostBelow: String? = topRowAboveTabBar(c)
         host.tabGroup?.selectedWindow = second
         second.makeKeyAndOrderFront(nil)
-        let secondCovered: Bool = await wait(3) { host.tabGroup?.selectedWindow === second && other.columnHost.topCover > 0 }
+        let secondCovered: Bool = await wait(3) { host.tabGroup?.safeSelectedWindow === second && other.columnHost.topCover > 0 }
         let secondBelow: String? = topRowAboveTabBar(other)
         await screenshot(other, suffix: "-merged-all")
         check(mergedAll && secondCovered && hostBelow == nil && secondBelow == nil,
@@ -246,8 +247,8 @@ extension SelfTest {
     /// at once, becomes main, and keeps the keyboard when the panel closes (it went back to the tab left). Starts and ends
     /// with `second` in front and key.
     private static func keyboardFollowsTabChecks(_ c: TerminalWindowController, host: NSWindow, second: NSWindow) async {
-        guard host.tabGroup?.selectedWindow === second, NSApp.keyWindow === second else {
-            return check(false, "window tabs: set up for the keyboard checks", "selected \(host.tabGroup?.selectedWindow?.title ?? "none"), key \(NSApp.keyWindow?.title ?? "none")")
+        guard host.tabGroup?.safeSelectedWindow === second, NSApp.keyWindow === second else {
+            return check(false, "window tabs: set up for the keyboard checks", "selected \(host.tabGroup?.safeSelectedWindow?.title ?? "none"), key \(NSApp.keyWindow?.title ?? "none")")
         }
         // The tab in front changed while hidden: shown again, the keyboard is in it, never in the tab left.
         NSApp.hide(nil)
@@ -262,9 +263,9 @@ extension SelfTest {
         }
         await pause(0.3) // nothing repairs the repair
         if keyBehind { note("window tabs: shown again, AppKit gave the keyboard to the tab behind before the repair") }
-        check(hidden && agreed && NSApp.keyWindow === host && host.tabGroup?.selectedWindow === host && lastKeyOf(second) < lastKeyOf(host),
+        check(hidden && agreed && NSApp.keyWindow === host && host.tabGroup?.safeSelectedWindow === host && lastKeyOf(second) < lastKeyOf(host),
               "window tabs: the tab brought to the front while Next Term is hidden has the keyboard once it is shown again",
-              "hidden \(hidden), agreed \(agreed), key \(NSApp.keyWindow?.title ?? "none"), selected \(host.tabGroup?.selectedWindow?.title ?? "none")")
+              "hidden \(hidden), agreed \(agreed), key \(NSApp.keyWindow?.title ?? "none"), selected \(host.tabGroup?.safeSelectedWindow?.title ?? "none")")
 
         // Go to Anything open over the tab in front, the other tab brought to the front meanwhile (as a tab switch from the
         // panel does): it is the user's at once, and closing the panel leaves it in front with the keyboard.
@@ -276,10 +277,10 @@ extension SelfTest {
         if GoToAnythingPanel.isOpen { GoToAnythingPanel.toggle(from: c) }
         let kept: Bool = await wait(3) { NSApp.keyWindow === second }
         await pause(0.5)
-        check(opened && usersAtOnce && mainFollows && kept && host.tabGroup?.selectedWindow === second && NSApp.keyWindow === second,
+        check(opened && usersAtOnce && mainFollows && kept && host.tabGroup?.safeSelectedWindow === second && NSApp.keyWindow === second,
               "window tabs: a tab brought to the front while Go to Anything is open is the user's, and keeps the front and the keyboard when it closes",
               "opened \(opened), the user's at once \(usersAtOnce), main follows \(mainFollows), kept \(kept), "
-                  + "selected \(host.tabGroup?.selectedWindow?.title ?? "none"), key \(NSApp.keyWindow?.title ?? "none")")
+                  + "selected \(host.tabGroup?.safeSelectedWindow?.title ?? "none"), key \(NSApp.keyWindow?.title ?? "none")")
 
         // A panel made as the approval is (utility, not activating, key only if needed), with the keyboard: the same.
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 160),
@@ -295,13 +296,13 @@ extension SelfTest {
         panel.close()
         let staysOnHost: Bool = await wait(3) { NSApp.keyWindow === host }
         await pause(0.5)
-        check(panelKey && switched && staysOnHost && host.tabGroup?.selectedWindow === host && NSApp.keyWindow === host,
+        check(panelKey && switched && staysOnHost && host.tabGroup?.safeSelectedWindow === host && NSApp.keyWindow === host,
               "window tabs: a tab brought to the front while an approval panel has the keyboard keeps the front and the keyboard when it closes",
-              "panel key \(panelKey), main follows \(switched), kept \(staysOnHost), selected \(host.tabGroup?.selectedWindow?.title ?? "none"), "
+              "panel key \(panelKey), main follows \(switched), kept \(staysOnHost), selected \(host.tabGroup?.safeSelectedWindow?.title ?? "none"), "
                   + "key \(NSApp.keyWindow?.title ?? "none")")
 
         second.makeKeyAndOrderFront(nil)
-        _ = await wait(3) { host.tabGroup?.selectedWindow === second && NSApp.keyWindow === second }
+        _ = await wait(3) { host.tabGroup?.safeSelectedWindow === second && NSApp.keyWindow === second }
     }
 
     private static func lastKeyOf(_ window: NSWindow) -> Date {

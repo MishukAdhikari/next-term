@@ -66,13 +66,18 @@ extension NSWindow {
 
     /// Merged with other windows and not the tab in front: out of sight behind it. macOS still reports such a window
     /// visible and not minimized (probed on macOS 26.5), so whatever asks whether a window is seen asks this too.
+    /// Asked of a window on its way out of its group (closing, torn off) or not in it at all, the answer is no: only a
+    /// window its group lists, with another beside it, can be behind. The tab in front comes from `safeSelectedWindow`.
     var isBackgroundTab: Bool {
-        guard let group = tabGroup, group.windows.count > 1 else { return false }
-        return group.selectedWindow !== self
+        guard let group = tabGroup else { return false }
+        let windows: [NSWindow] = group.windows
+        guard windows.count > 1, windows.contains(where: { $0 === self }) else { return false }
+        guard let front = group.safeSelectedWindow else { return false } // not known: counted as seen
+        return front !== self
     }
 
     /// The window on screen in its place: the tab in front of its group, or itself.
-    var shownWindow: NSWindow { isBackgroundTab ? tabGroup?.selectedWindow ?? self : self }
+    var shownWindow: NSWindow { isBackgroundTab ? tabGroup?.safeSelectedWindow ?? self : self }
 
     /// On screen in the window order: visible, not in the Dock, and in front of its group.
     var isShownFrame: Bool { isVisible && !isMiniaturized && !isBackgroundTab }
@@ -183,4 +188,58 @@ final class ProjectTabMenuTitles: NSObject, NSMenuDelegate {
             }
         }
     }
+}
+
+extension NSWindowTabGroup {
+    /// The tab in front of the group, read only while AppKit can answer: every read of `selectedWindow` in Next Term goes
+    /// through here (setting it is safe).
+    ///
+    /// `selectedWindow` is -[NSWindowStackController _selectedWindow] (macOS 26), which asks the group's tab bar for its
+    /// selected button's index and then its item at that index. With no tab bar, or none selected, the index is
+    /// NSNotFound, and with any window still in the group AppKit asserts ("expected no items" in NSWindowStackController.m)
+    /// and throws an Objective-C exception Swift cannot catch: the app aborts. That happened from list_tabs while a merged
+    /// group was changing (1.0.4). So the same two numbers are asked first, as AppKit has them, and outside what it would
+    /// answer (no window and nothing selected, or a selected index among its windows) the read is skipped: the tab last
+    /// read in front, while its group still lists it, or nil. Should a later macOS rename them, the group's own windows
+    /// stand in for its count and the read goes ahead as before.
+    var safeSelectedWindow: NSWindow? {
+        let windows: [NSWindow] = self.windows
+        guard !windows.isEmpty else { return nil }
+        let count: Int = TabGroupSelection.number(self, TabGroupSelection.windowCount) ?? windows.count
+        if let index = TabGroupSelection.number(self, TabGroupSelection.selectedIndex) {
+            guard TabGroupSelection.answers(index: index, count: count) else {
+                return TabGroupSelection.last(of: self).flatMap { last in windows.contains { $0 === last } ? last : nil }
+            }
+        }
+        let front: NSWindow? = selectedWindow
+        TabGroupSelection.remember(front, of: self)
+        return front
+    }
+}
+
+/// What `safeSelectedWindow` asks of AppKit before reading the tab in front, and the tab it last read for each group.
+enum TabGroupSelection {
+    static let selectedIndex: Selector = NSSelectorFromString("selectedTabButtonIndex")
+    static let windowCount: Selector = NSSelectorFromString("windowCount")
+
+    /// Whether AppKit's _selectedWindow answers with this selected index among `count` windows: nothing selected in an
+    /// empty group, or an index of one of its windows.
+    static func answers(index: Int, count: Int) -> Bool {
+        index == NSNotFound ? count == 0 : index >= 0 && index < count
+    }
+
+    /// An integer the group answers to `selector`, when it has one.
+    static func number(_ group: NSWindowTabGroup, _ selector: Selector) -> Int? {
+        guard group.responds(to: selector) else { return nil }
+        return (group.value(forKey: NSStringFromSelector(selector)) as? NSNumber)?.intValue
+    }
+
+    /// Weak both ways: a group or a window gone takes its entry.
+    nonisolated(unsafe) private static let fronts = NSMapTable<NSWindowTabGroup, NSWindow>.weakToWeakObjects()
+
+    static func remember(_ window: NSWindow?, of group: NSWindowTabGroup) {
+        if let window { fronts.setObject(window, forKey: group) } else { fronts.removeObject(forKey: group) }
+    }
+
+    static func last(of group: NSWindowTabGroup) -> NSWindow? { fronts.object(forKey: group) }
 }

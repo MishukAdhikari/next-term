@@ -34,7 +34,7 @@ enum SessionCapture {
                let place = group.windows.firstIndex(where: { $0 === shown }) {
                 let number: Int = tabGroups[ObjectIdentifier(group)] ?? tabGroups.count
                 tabGroups[ObjectIdentifier(group)] = number
-                saved.windowTab = SessionSnapshot.WindowTab(group: number, place: place, front: group.selectedWindow === shown)
+                saved.windowTab = SessionSnapshot.WindowTab(group: number, place: place, front: group.safeSelectedWindow === shown)
             }
             return saved
         }
@@ -59,7 +59,7 @@ enum SessionCapture {
                           String(shown.styleMask.contains(.fullScreen))]
                 if let group = shown.tabGroup, group.windows.count > 1 {
                     facts += [String(UInt(bitPattern: ObjectIdentifier(group).hashValue)),
-                              String(group.windows.firstIndex { $0 === shown } ?? -1), String(group.selectedWindow === shown)]
+                              String(group.windows.firstIndex { $0 === shown } ?? -1), String(group.safeSelectedWindow === shown)]
                 }
             }
             signature.add("window", facts)

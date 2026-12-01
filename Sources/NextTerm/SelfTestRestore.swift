@@ -283,7 +283,7 @@ enum SelfTestRestore {
             host.mergeAllWindows(nil)
             host.makeKeyAndOrderFront(nil)
             let all: Int = app.controllers.count
-            let merged = await SelfTest.wait(3) { host.tabGroup?.windows.count == all && host.tabGroup?.selectedWindow === host }
+            let merged = await SelfTest.wait(3) { host.tabGroup?.windows.count == all && host.tabGroup?.safeSelectedWindow === host }
             check(merged && all == 2 + Self.extraProjects, "every window merges into one before the update quit, the project's tab in front",
                   "group \(host.tabGroup?.windows.count ?? 0) of \(all)")
         }
@@ -630,7 +630,7 @@ enum SelfTestRestore {
             _ = await SelfTest.wait(3) { host.tabGroup?.windows.count == expected }
             let together: Bool = host.tabGroup?.windows.count == expected
                 && app.controllers.allSatisfy { controller in host.tabGroup?.windows.contains { $0 === controller.window } == true }
-            let front: Bool = host.tabGroup?.selectedWindow === host && others.allSatisfy { $0.window?.isBackgroundTab == true } && host.isVisible
+            let front: Bool = host.tabGroup?.safeSelectedWindow === host && others.allSatisfy { $0.window?.isBackgroundTab == true } && host.isVisible
             let filled: Bool = app.controllers.allSatisfy { controller in !controller.tabs.isEmpty && controller.tabs.allSatisfy { $0.view.window === controller.window } }
             let oneFrame: Bool = others.allSatisfy { $0.window?.frame == host.frame }
             check(together && front && filled && oneFrame,
@@ -639,11 +639,11 @@ enum SelfTestRestore {
                       + "tabs \(app.controllers.map(\.tabs.count)), group \(host.tabGroup?.windows.count ?? 0)")
             // The tab behind, chosen: it shows its own project's tabs, laid out under the tab bar.
             other.makeKeyAndOrderFront(nil)
-            _ = await SelfTest.wait(3) { host.tabGroup?.selectedWindow === other }
-            let shown: Bool = host.tabGroup?.selectedWindow === other && (others.first?.columnHost.topCover ?? 0) > 0
+            _ = await SelfTest.wait(3) { host.tabGroup?.safeSelectedWindow === other }
+            let shown: Bool = host.tabGroup?.safeSelectedWindow === other && (others.first?.columnHost.topCover ?? 0) > 0
                 && (others.first?.activeTab?.view.isHiddenOrHasHiddenAncestor == false)
             check(shown, "the tab behind, chosen, shows its own tabs under the tab bar",
-                  "selected \(host.tabGroup?.selectedWindow === other), cover \(others.first?.columnHost.topCover ?? 0)")
+                  "selected \(host.tabGroup?.safeSelectedWindow === other), cover \(others.first?.columnHost.topCover ?? 0)")
             host.makeKeyAndOrderFront(nil)
         } else {
             check(false, "windows merged before the update come back merged", "windows \(app.controllers.count)")
