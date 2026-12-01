@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import NextTermCore
 
@@ -189,3 +190,4 @@ extension SelfTest {
         if let first = c.tabs.first { window.makeFirstResponder(first.view) }
     }
 }
+#endif
