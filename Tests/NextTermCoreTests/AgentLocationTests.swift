@@ -522,6 +522,15 @@ import Testing
         #expect(AgentPlacesPace.busy == 1 && AgentPlacesPace.quiet == 5)
     }
 
+    @Test func anAgentGoneBringsTheNextLookForward() {
+        let (a, b, c): (String, String, String) = ("a", "b", "c")
+        #expect(AgentPlacesPace.agentEnded(before: [a], now: [] as Set<String>)) // the last one: its place is dropped at once
+        #expect(AgentPlacesPace.agentEnded(before: [a, b], now: [b])) // one of several, the others quiet
+        #expect(AgentPlacesPace.agentEnded(before: [a], now: [c])) // one ended as another started
+        #expect(!AgentPlacesPace.agentEnded(before: [a], now: [a, b])) // only started
+        #expect(!AgentPlacesPace.agentEnded(before: [] as Set<String>, now: [] as Set<String>))
+    }
+
     @Test func gitsWorktreeListIsReadAgainOnlyOnAChangeOrAfterTheRefresh() {
         #expect(!AgentPlacesPace.rereads(signature: "a", cached: "a", sinceRead: 30)) // no more every 30 s
         #expect(AgentPlacesPace.rereads(signature: "b", cached: "a", sinceRead: 1))

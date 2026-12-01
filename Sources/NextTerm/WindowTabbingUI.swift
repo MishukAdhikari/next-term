@@ -202,18 +202,26 @@ extension NSWindowTabGroup {
     /// answer (no window and nothing selected, or a selected index among its windows) the read is skipped: the tab last
     /// read in front, while its group still lists it, or nil. Should a later macOS rename them, the group's own windows
     /// stand in for its count and the read goes ahead as before.
-    var safeSelectedWindow: NSWindow? {
+    var safeSelectedWindow: NSWindow? { selectedWindowRead.window }
+
+    /// `safeSelectedWindow`, and whether AppKit answered it now (`known`): false when the read was skipped and the
+    /// window is the one last read in front, or nil. What acts once on the answer (a held question asked, the keyboard
+    /// moved) waits for a known one.
+    var selectedWindowRead: (window: NSWindow?, known: Bool) {
         let windows: [NSWindow] = self.windows
-        guard !windows.isEmpty else { return nil }
+        guard !windows.isEmpty else { return (nil, true) }
         let count: Int = TabGroupSelection.number(self, TabGroupSelection.windowCount) ?? windows.count
-        if let index = TabGroupSelection.number(self, TabGroupSelection.selectedIndex) {
+        if let index = TabGroupSelection.selectedIndex(of: self) {
             guard TabGroupSelection.answers(index: index, count: count) else {
-                return TabGroupSelection.last(of: self).flatMap { last in windows.contains { $0 === last } ? last : nil }
+                #if DEBUG
+                TabGroupSelection.skipped += 1
+                #endif
+                return (TabGroupSelection.last(of: self).flatMap { last in windows.contains { $0 === last } ? last : nil }, false)
             }
         }
         let front: NSWindow? = selectedWindow
         TabGroupSelection.remember(front, of: self)
-        return front
+        return (front, true)
     }
 }
 
@@ -227,6 +235,21 @@ enum TabGroupSelection {
     static func answers(index: Int, count: Int) -> Bool {
         index == NSNotFound ? count == 0 : index >= 0 && index < count
     }
+
+    /// The group's selected tab button index as AppKit has it, when it answers to it.
+    static func selectedIndex(of group: NSWindowTabGroup) -> Int? {
+        #if DEBUG
+        if unansweredForTest { return NSNotFound } // as AppKit has it mid-change, for the self-test only
+        #endif
+        return number(group, selectedIndex)
+    }
+
+    #if DEBUG
+    /// Reads skipped because AppKit could not have answered, since launch (the self-test shows them).
+    nonisolated(unsafe) static var skipped: Int = 0
+    /// The self-test's stand-in for a group mid-change: every group's selected index reads NSNotFound.
+    nonisolated(unsafe) static var unansweredForTest: Bool = false
+    #endif
 
     /// An integer the group answers to `selector`, when it has one.
     static func number(_ group: NSWindowTabGroup, _ selector: Selector) -> Int? {

@@ -281,6 +281,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
     /// A question about closing, asked while this project was merged behind another's tab: it waits for its tab to come
     /// to the front (TerminalWindowTabs), and the tab is marked meanwhile.
     var heldQuestion: (() -> Void)?
+    /// How many times in a row the tab in front could not be read when its tabs changed; the change is looked at again
+    /// a moment later, until AppKit answers (TerminalWindowTabs).
+    var frontUnknownRetries: Int = 0
+    var frontRetryPending = false
     /// File › Close Window asked once about what stops in every project of a merged window: this one closes without
     /// asking that again (MergedWindowClose).
     var stopConfirmed = false

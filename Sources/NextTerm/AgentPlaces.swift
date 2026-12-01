@@ -37,6 +37,8 @@ final class AgentPlaces {
     private var timerInterval: TimeInterval = 0
     /// When a look last saw an agent's place or folder change: the busy pace holds a while after.
     private var lastChange = Date.distantPast
+    /// The local agent tabs running at the last beat: one gone brings the next look forward, as one started does.
+    private var runningAgents: Set<UUID> = []
 
     // Read and written on `queue` only.
     private let queue = DispatchQueue(label: "nextterm.places", qos: .utility)
@@ -257,7 +259,13 @@ final class AgentPlaces {
     /// prompt started working or printing, brings the next look forward. Only reads the tabs' states.
     func wake() {
         guard let app = AppDelegate.shared else { return }
-        guard let wanted = AgentPlacesPace.interval(Self.paceAgents(app.controllers), sinceChange: Date().timeIntervalSince(lastChange)) else {
+        let agents: [UUID: AgentPlacesPace.Agent] = Self.paceAgents(app.controllers)
+        let running: Set<UUID> = Set(agents.keys)
+        let ended: Bool = AgentPlacesPace.agentEnded(before: runningAgents, now: running)
+        runningAgents = running
+        // An agent gone: the look that drops its place, and tells WorktreeLifecycle, comes now, not at the quiet pace.
+        if ended { schedule(0.05) }
+        guard let wanted = AgentPlacesPace.interval(Array(agents.values), sinceChange: Date().timeIntervalSince(lastChange)) else {
             commandsSeen = [:] // no agent to credit a switch to: what shells ran meanwhile is never counted later
             return
         }
@@ -267,13 +275,15 @@ final class AgentPlaces {
     }
 
     /// The agents that count for the pace: the local ones running.
-    private static func paceAgents(_ controllers: [TerminalWindowController]) -> [AgentPlacesPace.Agent] {
+    private static func paceAgents(_ controllers: [TerminalWindowController]) -> [UUID: AgentPlacesPace.Agent] {
         let now: TimeInterval = TerminalTab.now
-        return controllers.flatMap(\.tabs).compactMap { (tab: TerminalTab) -> AgentPlacesPace.Agent? in
+        var agents: [UUID: AgentPlacesPace.Agent] = [:]
+        for tab in controllers.flatMap(\.tabs) {
             let status = tab.status
-            guard tab.remote == nil, status.running, status.kind == .agent, let since = status.runningSince else { return nil }
-            return AgentPlacesPace.Agent(working: status.state == .working, sinceStart: now - since, sinceOutput: status.sinceOutput(at: now))
+            guard tab.remote == nil, status.running, status.kind == .agent, let since = status.runningSince else { continue }
+            agents[tab.id] = AgentPlacesPace.Agent(working: status.state == .working, sinceStart: now - since, sinceOutput: status.sinceOutput(at: now))
         }
+        return agents
     }
 
     // MARK: each look
@@ -312,7 +322,7 @@ final class AgentPlaces {
             }
         }
         // The next look, by how likely an agent is to be moving; none with no agent (the windows' beat wakes it).
-        if let next = AgentPlacesPace.interval(Self.paceAgents(app.controllers), sinceChange: now.timeIntervalSince(lastChange)) {
+        if let next = AgentPlacesPace.interval(Array(Self.paceAgents(app.controllers).values), sinceChange: now.timeIntervalSince(lastChange)) {
             schedule(next)
         }
         guard !probes.isEmpty else {

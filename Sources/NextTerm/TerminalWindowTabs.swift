@@ -50,12 +50,18 @@ extension TerminalWindowController {
     /// Its tab came to the front, went behind another, or the tabs beside it changed: what is seen follows at once (its
     /// terminals, the sidebar's refresh), the hover list closes behind, a question held for its tab is asked now, and the
     /// keyboard goes with the tab in front.
-    func tabSelectionChanged() {
+    ///
+    /// While AppKit cannot say which tab is in front (a group mid-change: safeSelectedWindow skipped the read), the answer
+    /// is a guess, so nothing is done on it that cannot be undone: the held question waits, the keyboard is left where
+    /// it is, and the change is looked at again a moment later, until AppKit answers.
+    func tabSelectionChanged(retry: Bool = false) {
         guard let window, !hasClosed else { return }
+        if !retry { frontUnknownRetries = 0 } // a change seen afresh: the look again starts over
+        let frontKnown: Bool = window.tabGroup.map { $0.windows.count < 2 || $0.selectedWindowRead.known } ?? true
         NotificationCenter.default.post(name: NSWindow.tabSelectionDidChange, object: window)
         if window.isBackgroundTab {
             columnHost.windowClosing() // the list, a pending open and its Escape monitor go; nothing reopens it behind
-        } else if let held = heldQuestion {
+        } else if frontKnown, let held = heldQuestion {
             heldQuestion = nil
             DispatchQueue.main.async { held() }
         }
@@ -63,7 +69,23 @@ extension TerminalWindowController {
         updateProjectTab()
         columnHost.column.setMerged(mergedIDs)
         columnHost.list?.setMerged(mergedIDs)
+        guard frontKnown else { return lookAgainWhenFrontKnown() }
+        frontUnknownRetries = 0
         UsersWindow.repairSoon() // the keyboard, or the main window, left in the tab that went behind follows the user
+    }
+
+    /// The tab in front was not known: the change is looked at again shortly, one look pending at a time, for up to
+    /// about 2 s after the last change seen (AppKit settles within a turn or two of the run loop; no KVO is sure to come
+    /// once it has).
+    private func lookAgainWhenFrontKnown() {
+        guard !frontRetryPending, frontUnknownRetries < TabSelectionRetry.limit else { return }
+        frontUnknownRetries += 1
+        frontRetryPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + TabSelectionRetry.delay) { [weak self] in
+            guard let self else { return }
+            frontRetryPending = false
+            tabSelectionChanged(retry: true) // known by now, this is the look that acts; else it looks again
+        }
     }
 
     /// The windows merged with this one, by their ids in the index, this one among them; empty for a window of its own.
@@ -265,3 +287,8 @@ enum WindowSheets {
     }
 }
 
+/// How often, and how far apart, a tab change is looked at again while the tab in front cannot be read.
+enum TabSelectionRetry {
+    static let limit: Int = 40
+    static let delay: TimeInterval = 0.05
+}

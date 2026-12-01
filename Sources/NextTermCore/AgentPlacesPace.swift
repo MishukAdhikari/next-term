@@ -37,6 +37,12 @@ public enum AgentPlacesPace {
         return moving ? busy : quiet
     }
 
+    /// Whether an agent running at the last beat is gone (ended, or its tab closed): the look that drops its place comes
+    /// at once, at either pace, even with no agent left.
+    public static func agentEnded<ID: Hashable>(before: Set<ID>, now: Set<ID>) -> Bool {
+        !before.isSubset(of: now)
+    }
+
     /// Whether git's worktree list is read again: the signature changed, or `refresh` passed since the last read.
     public static func rereads(signature: String, cached: String?, sinceRead: TimeInterval) -> Bool {
         signature != cached || sinceRead >= refresh
