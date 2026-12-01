@@ -407,6 +407,8 @@ extension SelfTest {
         check(json(keysListed.text)?["shortcut_set"] as? String == shortcuts.preset.name && newTabKey != nil && onlyAsked
               && rows.contains { $0["command"] as? String == "New Tab" && $0["key"] as? String == newTabKey },
               "MCP writes: list_shortcuts gives the live key of what a query names, and only that", keysListed.text.prefix(300).description)
+        check(json(keysListed.text)?["dialog_keys"] as? String == MCPShortcuts.dialogKeys,
+              "MCP writes: list_shortcuts says how Tab, Return and Escape work in a dialog", keysListed.text.suffix(300).description)
         let positions = await client.call("list_shortcuts", ["query": "terminal position"])
         let placed = (json(positions.text)?["commands"] as? [[String: Any]]) ?? []
         check(!placed.isEmpty && placed.allSatisfy { ($0["where"] as? String ?? "").hasPrefix("View › Terminal Position › ") }

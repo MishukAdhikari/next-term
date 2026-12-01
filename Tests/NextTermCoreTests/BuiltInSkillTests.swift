@@ -248,6 +248,9 @@ import Testing
         #expect(text.contains("| Key | What | Where | Done |") && text.contains("Never agent control"))
         for tab in MCPShortcuts.settingsTabs { #expect(text.contains(tab), "\(tab)") }
         #expect(text.contains("Settings › Tasks") && text.contains("skills, mcp, tasks or secrets"))
+        // Dialog keys and each project's kept size, so an agent tells the user how a panel answers and that no tool sets widths.
+        #expect(text.contains("Tab and Shift-Tab move through its buttons") && text.contains("Cancel wherever a choice closes")
+                && text.contains("the user clicks it first") && text.contains("`dialog_keys`") && text.contains("No tool sets them"))
     }
 
     /// next-term-setup's first run: read what is there, preview the import, one plan as a table, one approval with
