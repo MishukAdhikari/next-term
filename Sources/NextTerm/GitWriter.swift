@@ -403,8 +403,9 @@ final class GitToast {
     }
 
     /// A notice whose Undo is also the window's ⌘Z, named in Edit › Undo ("Undo Delete Branch"): whichever comes first
-    /// undoes it, once (R14). After the notice has gone, Edit › Undo still offers it while the window's keyboard is
-    /// outside a terminal and nothing newer was done.
+    /// undoes it, once (R14). When the notice goes unpressed (it fades, is closed or another takes its place), the step
+    /// leaves the undo manager too: a ⌘Z minutes later in a text field of the window never resets a commit or pushes a
+    /// deleted branch back.
     static func showUndo(_ text: String, in window: NSWindow?, named name: String, begun: Int? = nil, undo: @escaping () -> Void) {
         let once = ToastUndo(name: name, action: undo)
         once.register(in: window?.undoManager)
@@ -550,6 +551,7 @@ final class GitToast {
         current = nil
         shown = nil
         action = nil
+        offeredUndo?.withdraw()
         offeredUndo = nil
         otherAction = nil
         let wasGone = gone
@@ -566,6 +568,8 @@ final class GitToast {
 
     fileprivate static func pressed() {
         let run = action
+        // The notice's Undo runs its step itself (ToastUndo.run), so dismissing must not withdraw it first.
+        offeredUndo = nil
         dismiss()
         run?()
     }
@@ -620,6 +624,13 @@ final class ToastUndo: NSObject {
             manager.endUndoGrouping()
             manager.groupsByEvent = true
         }
+    }
+
+    /// Takes it back unrun, off the undo manager too: its notice went without being pressed.
+    func withdraw() {
+        guard action != nil else { return }
+        action = nil
+        undoManager?.removeAllActions(withTarget: self)
     }
 
     /// Undoes it, once. From the notice's button the undo manager forgets the step; from ⌘Z the notice goes.
