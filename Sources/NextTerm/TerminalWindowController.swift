@@ -1698,6 +1698,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
             return editorArea.activeTextView != nil
         }
         if item.action == #selector(closeTab(_:)) {
+            if NSApp.keyWindow != nil, NSApp.keyWindow !== window || CommandW.target(project: window) != nil {
+                item.title = "Close Tab" // a popover, sheet or panel in front: it is what closes (CommandW)
+                return CommandW.target(project: window) != nil // off over AppKit's own Save or Open panel, as in any Mac app
+            }
             let closesFile = isEditorFocused || isSidebarFocused
             item.title = !closesFile && activeGroup?.isSplit == true ? "Close Pane" : "Close Tab"
             if isSidebarFocused { return !editorArea.isHidden && !editorArea.isEmpty }
@@ -2875,8 +2879,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         addTab(directory: newTabDirectory())
     }
 
-    /// ⌘W closes what has the keyboard: the file being edited, or the terminal tab.
+    /// ⌘W closes what has the keyboard: the file being edited, or the terminal tab. From the menu, a popover, sheet or
+    /// panel in front of this window closes first (CommandW): AppKit hands ⌘W here, the main window, past them.
     @objc func closeTab(_ sender: Any?) {
+        if sender is NSMenuItem, CommandW.closeFront(sender, project: window) { return }
         if isEditorFocused { return editorArea.closeActive() }
         // From the project tree, the file in front in the editor, where its files open: never a terminal tab.
         if isSidebarFocused { return editorArea.isHidden || editorArea.isEmpty ? NSSound.beep() : editorArea.closeActive() }

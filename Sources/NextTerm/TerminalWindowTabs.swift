@@ -125,7 +125,7 @@ extension TerminalWindowController {
         guard let window else { return }
         // A panel in front (Find in Files, an approval) never becomes main, so the menu reaches this window behind it:
         // the panel is what closes, as it did with AppKit's Close Window.
-        if let key = NSApp.keyWindow, key !== window, key.sheetParent !== window { return key.performClose(sender) }
+        if let key = NSApp.keyWindow, key !== window, key.sheetParent !== window { return CommandW.close(key, sender) }
         let members: [TerminalWindowController] = window.mergedWindows.compactMap { $0.windowController as? TerminalWindowController }
         guard members.count > 1 else { return window.performClose(sender) }
         MergedWindowClose.start(members, over: window.shownWindow)
