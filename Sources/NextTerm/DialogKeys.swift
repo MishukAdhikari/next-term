@@ -189,8 +189,8 @@ enum DialogKeys {
     }
 
     /// Escape in a sheet, alert or titled panel where no button holds Escape's key (AppKit then gives Escape to nothing):
-    /// a Cancel that holds Return or no key, else the dialog's other safe answer (Not Now, Later, Keep…), else the only
-    /// button of one that just tells (DialogDefaults.escapeButton). Never a button that destroys something.
+    /// a Cancel that holds Return or no key, else the dialog's other safe answer (Not Now, Later, Keep…), else the OK or
+    /// Done of one that just tells (DialogDefaults.escapeButton). Never a button that destroys something, nor a go-ahead.
     private static func escape(in window: NSWindow) -> Bool {
         guard asks(window) || (window is NSPanel && window.styleMask.contains(.titled)), let content = window.contentView else { return false }
         let buttons: [NSButton] = allViews(in: content).compactMap { $0 as? NSButton }
