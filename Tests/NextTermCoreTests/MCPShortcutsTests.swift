@@ -22,6 +22,8 @@ import Testing
         #expect((answer["change_keys"] as? String)?.contains("show_settings with tab keys") == true)
         #expect((answer["dialog_keys"] as? String)?.contains("Shift-Tab") == true)
         #expect((answer["dialog_keys"] as? String)?.contains("only a button Tab reached") == true)
+        #expect((answer["dialog_keys"] as? String)?.contains("Escape gives the safe answer") == true)
+        #expect((answer["dialog_keys"] as? String)?.contains("Go to Next Agent Needing You brings it forward") == true)
         #expect(titles(MCPShortcuts.answer(set: "Next Term", commands: commands, query: "  ")).count == 4)
     }
 
