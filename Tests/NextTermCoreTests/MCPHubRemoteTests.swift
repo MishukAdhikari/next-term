@@ -742,6 +742,272 @@ import Testing
         }
     }
 
+    // MARK: both eras
+
+    func failure<T>(_ result: Result<T, MCPHubRemote.Failure>, _ what: String) -> MCPHubRemote.Failure? {
+        guard case .failure(let failure) = result else { Issue.record(Comment(rawValue: what)); return nil }
+        return failure
+    }
+
+    /// Whether a request the fake saw passes Next Term's own door's 2026-07-28 check.
+    func passesTheDoor(_ seen: MCPHubFakeRemote.Seen) -> Bool {
+        RemoteAccessModern.era(Data(seen.body.utf8), version: seen.headers["mcp-protocol-version"], method: seen.headers["mcp-method"],
+                               name: seen.headers["mcp-name"]) == .modern(method: seen.method)
+    }
+
+    /// A server of the earlier era sees exactly what it saw before: no `server/discover`, no `_meta`, no 2026-07-28
+    /// header, a session on every request after the start, and its ping in a stream answered.
+    @Test func legacyServerSeesNoChange() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.sessions = true
+        fake.stream = true
+        let remote = MCPHubRemote(name: "linear", clientVersion: "1.0")
+        _ = try remote.tools(endpoint(fake), until: soon()).get()
+        #expect(text(try remote.call("echo", arguments: [:], endpoint: endpoint(fake), until: soon()).get()) == "hello from remote")
+        let answered = (0..<300).contains { _ in
+            if fake.seen.contains(where: { $0.method == "(answer)" }) { return true }
+            Thread.sleep(forTimeInterval: 0.05)
+            return false
+        }
+        #expect(answered)
+        let seen = fake.seen.filter { $0.method != "(answer)" }
+        #expect(seen.map(\.method) == ["initialize", "notifications/initialized", "tools/list", "tools/call"])
+        for each in fake.seen {
+            #expect(!each.body.contains("_meta") && !each.body.contains("io.modelcontextprotocol"), "\(each.method)")
+            #expect(each.headers["mcp-method"] == nil && each.headers["mcp-name"] == nil, "\(each.method)")
+        }
+        #expect(seen.dropFirst().allSatisfy { $0.headers["mcp-session-id"] != nil && $0.headers["mcp-protocol-version"] == MCPServer.supportedVersions[0] })
+    }
+
+    /// A server that speaks both eras answers `initialize`, so it is spoken to as before and never asked `server/discover`.
+    @Test func dualEraServerStaysLegacy() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .dualEra
+        fake.sessions = true
+        let remote = MCPHubRemote(name: "both", clientVersion: "1.0")
+        #expect(text(try remote.call("echo", arguments: [:], endpoint: endpoint(fake), until: soon()).get()) == "hello from remote")
+        #expect(fake.seen.map(\.method) == ["initialize", "notifications/initialized", "tools/list", "tools/call"])
+        #expect(!fake.seen.contains { $0.body.contains("_meta") })
+    }
+
+    /// A server that speaks only 2026-07-28, however it refuses `initialize`: `server/discover`, then its tools, with no
+    /// session and no notice, every request passing the door's own check, and the tool's name as Mcp-Name.
+    @Test func modernOnlyServerWorks() throws {
+        let refusals: [MCPHubFakeRemote.Refusal?] = [nil, .badRequestHTML, .unsupportedVersion, .methodNotFound, .notAllowed, .errorAnswer]
+        for refusal in refusals {
+            let fake = try MCPHubFakeRemote()
+            fake.era = .modernOnly
+            fake.refuseInitialize = refusal
+            let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+            let tools = try remote.tools(endpoint(fake), until: soon()).get()
+            #expect(tools.count == 8, "\(String(describing: refusal))")
+            #expect(remote.status == .running(tools: 8))
+            let result = try remote.call("echo", arguments: ["say": "hi"], endpoint: endpoint(fake), until: soon()).get()
+            #expect(text(result) == "hello from remote" && (result["structuredContent"] as? [String: Any])?["said"] as? String == "hi")
+            let seen = fake.seen
+            #expect(seen.map(\.method) == ["initialize", "server/discover", "tools/list", "tools/call"], "\(String(describing: refusal))")
+            #expect(seen.allSatisfy { $0.headers["mcp-session-id"] == nil })
+            for each in seen.dropFirst() {
+                #expect(passesTheDoor(each), "\(each.method): \(each.headers)")
+                #expect(each.headers["mcp-protocol-version"] == "2026-07-28" && each.headers["mcp-method"] == each.method)
+            }
+            #expect(seen.last?.headers["mcp-name"] == "echo")
+            // The list is kept, as for any server.
+            _ = try remote.tools(endpoint(fake), until: soon()).get()
+            #expect(fake.seen.count == seen.count)
+        }
+    }
+
+    /// A refused key at the start is said as today and is no sign of 2026-07-28: no `server/discover` follows.
+    @Test func unauthorizedIsNotEraEvidence() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        fake.bearer = "right"
+        guard let refused = failure(MCPHubRemote(name: "locked", clientVersion: "1.0").tools(endpoint(fake), until: soon()), "no key was taken") else { return }
+        guard case .unauthorized(401, _) = refused.kind else { Issue.record("not unauthorized: \(refused.kind)"); return }
+        #expect(refused.text.contains("asks for a key or a sign-in (HTTP 401)"))
+        #expect(fake.seen.map(\.method) == ["initialize"])
+    }
+
+    /// A server failing at the start (HTTP 500) is out of reach as before, and no sign of 2026-07-28.
+    @Test func serverErrorIsNotEraEvidence() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.refuseInitialize = .serverError
+        guard let failed = failure(MCPHubRemote(name: "down", clientVersion: "1.0").tools(endpoint(fake), until: soon()), "a 500 started") else { return }
+        #expect(failed.text == "down answered Next Term's start with HTTP 500" && failed.kind == .unreachable)
+        #expect(fake.seen.map(\.method) == ["initialize"])
+    }
+
+    /// A server of the earlier era that refuses `initialize` and doesn't speak 2026-07-28 either fails with the start's
+    /// own sentence, as before, however it refuses `server/discover`.
+    @Test func legacyRefusalKeepsItsSentence() throws {
+        let ways: [MCPHubFakeRemote.LegacyDiscover] = [.methodNotFound, .badRequestText, .noSession, .notFound, .serverError, .hang]
+        for way in ways {
+            let fake = try MCPHubFakeRemote()
+            fake.refuseInitialize = .badRequestHTML
+            fake.discoverAsLegacy = way
+            fake.slowSeconds = 0.5
+            guard let failed = failure(MCPHubRemote(name: "old", clientVersion: "1.0").tools(endpoint(fake), until: soon(10)), "\(way) started") else { continue }
+            #expect(failed.text == "old answered Next Term's start with HTTP 400: <html><body>Bad Request</body></html>", "\(way): \(failed.text)")
+            #expect(failed.kind == .other, "\(way)")
+            #expect(fake.seen.first?.method == "initialize" && fake.seen.dropFirst().allSatisfy { $0.method == "server/discover" }, "\(way)")
+            #expect(fake.seen.contains { $0.method == "server/discover" } && !fake.seen.contains { $0.method == "tools/list" }, "\(way)")
+        }
+    }
+
+    /// In 2026-07-28 a 404 "no such method" is just that: no ended session, no new start.
+    @Test func modern404MethodNotFoundIsNotExpiry() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+        _ = try remote.tools(endpoint(fake), until: soon()).get()
+        guard let missing = failure(remote.exchange("prompts/list", [:], endpoint: endpoint(fake), until: soon()), "prompts/list was answered") else { return }
+        #expect(missing.text == "modern doesn't have prompts/list." && missing.kind == .other)
+        #expect(text(try remote.call("echo", arguments: [:], endpoint: endpoint(fake), until: soon()).get()) == "hello from remote")
+        #expect(fake.seen.filter { $0.method == "initialize" }.count == 1)
+    }
+
+    /// A server of the earlier era that ends its session still gets a new `initialize`, and never `server/discover`.
+    @Test func legacy404StillReinitializes() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.sessions = true
+        let remote = MCPHubRemote(name: "linear", clientVersion: "1.0")
+        _ = try remote.tools(endpoint(fake), until: soon()).get()
+        fake.endSessions()
+        #expect(text(try remote.call("echo", arguments: [:], endpoint: endpoint(fake), until: soon()).get()) == "hello from remote")
+        #expect(fake.seen.map(\.method) == ["initialize", "notifications/initialized", "tools/list", "tools/call",
+                                           "initialize", "notifications/initialized", "tools/list", "tools/call"])
+    }
+
+    /// A server spoken to in 2026-07-28 that answers as one of the earlier era now is started again from `initialize`,
+    /// once, and the call asked once more.
+    @Test func staleModernRestartsOnce() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        let remote = MCPHubRemote(name: "flip", clientVersion: "1.0")
+        _ = try remote.tools(endpoint(fake), until: soon()).get()
+        fake.era = .legacy
+        fake.sessions = true // a request with no session: 400 "no session", the earlier era's refusal
+        let result = try remote.call("echo", arguments: [:], endpoint: endpoint(fake), until: soon()).get()
+        #expect(text(result) == "hello from remote")
+        #expect(fake.seen.map(\.method) == ["initialize", "server/discover", "tools/list",
+                                           "tools/call", "initialize", "notifications/initialized", "tools/list", "tools/call"])
+        #expect(fake.seen.last?.headers["mcp-session-id"] != nil && fake.seen.last?.body.contains("_meta") == false)
+    }
+
+    /// A tool's name that isn't plain ASCII goes as Mcp-Name in its `=?base64?…?=` form.
+    @Test func nonASCIIToolNameGoesAsSentinel() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+        #expect(text(try remote.call("héllo", arguments: [:], endpoint: endpoint(fake), until: soon()).get()) == "bonjour")
+        let last = try #require(fake.seen.last)
+        #expect(last.headers["mcp-name"] == MCPWire.encodeHeaderValue("héllo") && last.headers["mcp-name"]?.hasPrefix("=?base64?") == true)
+        #expect(passesTheDoor(last))
+    }
+
+    /// In 2026-07-28 a server's own header by a name the transport sets never goes out, in any case.
+    @Test func userHeaderCannotOverrideMcpMethod() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        var given = endpoint(fake)
+        given.headers = ["mcp-method": "tools/call", "MCP-PROTOCOL-VERSION": "1999-01-01", "Mcp-Session-Id": "mine", "Mcp-Name": "evil",
+                         "Mcp-Param-Region": "mars", "X-Team": "core"]
+        let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+        #expect(text(try remote.call("echo", arguments: [:], endpoint: given, until: soon()).get()) == "hello from remote")
+        for each in fake.seen.dropFirst() {
+            #expect(each.headers["mcp-method"] == each.method && each.headers["mcp-protocol-version"] == "2026-07-28")
+            #expect(each.headers["mcp-session-id"] == nil && each.headers["mcp-param-region"] == nil && each.headers["x-team"] == "core")
+        }
+        #expect(fake.seen.last?.headers["mcp-name"] == "echo")
+        #expect(fake.seen.first(where: { $0.method == "tools/list" })?.headers["mcp-name"] == nil)
+    }
+
+    /// A server's own request in a 2026-07-28 stream gets no answer posted back.
+    @Test func modernStreamNeverGetsAResponsePosted() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        fake.stream = true
+        fake.strayPing = true
+        let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+        #expect(text(try remote.call("echo", arguments: [:], endpoint: endpoint(fake), until: soon()).get()) == "hello from remote")
+        Thread.sleep(forTimeInterval: 1)
+        #expect(fake.seen.map(\.method) == ["initialize", "server/discover", "tools/list", "tools/call"])
+    }
+
+    /// The bodies of the fake's tools/calls, read.
+    func calls(_ fake: MCPHubFakeRemote) -> [[String: Any]] {
+        fake.seen.filter { $0.method == "tools/call" }.map { object(Data($0.body.utf8)) }
+    }
+
+    /// A result that asks only to be asked again is: a new id each time, its `requestState` sent back as it came.
+    @Test func stateOnlyInputRequiredIsRetried() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        fake.againRounds = 2
+        let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+        #expect(text(try remote.call("again", arguments: ["x": 1], endpoint: endpoint(fake), until: soon()).get()) == "done after 2")
+        let sent = calls(fake)
+        #expect(sent.count == 3)
+        #expect(Set(sent.compactMap { ($0["id"] as? NSNumber)?.intValue }).count == 3)
+        let params = sent.map { $0["params"] as? [String: Any] ?? [:] }
+        #expect(params.map { $0["requestState"] as? String } == [nil, "round-1", "round-2"])
+        #expect(params.allSatisfy { ($0["arguments"] as? [String: Any])?["x"] as? Int == 1 && $0["name"] as? String == "again" })
+        #expect(fake.seen.filter { $0.method == "tools/call" }.allSatisfy(passesTheDoor))
+    }
+
+    /// At most three times: a fourth ask is a sentence.
+    @Test func retryCapIsThree() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        fake.againRounds = 3
+        let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+        #expect(text(try remote.call("again", arguments: [:], endpoint: endpoint(fake), until: soon()).get()) == "done after 3")
+        #expect(calls(fake).count == 4)
+        fake.againRounds = 4
+        guard let tired = failure(remote.call("again", arguments: [:], endpoint: endpoint(fake), until: soon()), "a fifth round was sent") else { return }
+        #expect(tired.text == MCPClientDialect.roundsSentence(name: "modern", tool: "again") && tired.kind == .other)
+        #expect(calls(fake).count == 8)
+    }
+
+    /// A result that asks for the user's input is a sentence for the agent, and nothing more is sent.
+    @Test func inputThatNeedsTheUserIsASentence() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+        guard let asked = failure(remote.call("ask", arguments: [:], endpoint: endpoint(fake), until: soon()), "ask finished") else { return }
+        #expect(asked.text == MCPClientDialect.inputSentence(name: "modern", tool: "ask", asks: ["elicitation/create"]))
+        #expect(asked.kind == .other)
+        Thread.sleep(forTimeInterval: 0.3)
+        #expect(fake.seen.map(\.method) == ["initialize", "server/discover", "tools/list", "tools/call"])
+    }
+
+    /// A -32021 (a capability Next Term doesn't declare) is a sentence, and the connection stays in 2026-07-28.
+    @Test func missingCapabilityIsASentenceAndStaysModern() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+        guard let needs = failure(remote.call("needs", arguments: [:], endpoint: endpoint(fake), until: soon()), "needs was answered") else { return }
+        #expect(needs.text == MCPClientDialect.capabilitySentence(name: "modern", tool: "needs", message: "Missing required client capability: sampling"))
+        #expect(text(try remote.call("echo", arguments: [:], endpoint: endpoint(fake), until: soon()).get()) == "hello from remote")
+        #expect(fake.seen.map(\.method) == ["initialize", "server/discover", "tools/list", "tools/call", "tools/call"])
+    }
+
+    /// A slow 2026-07-28 call ends at its deadline (its stream closed, which is its cancel), slow rather than out of reach.
+    @Test func slowModernCallEndsAtItsDeadline() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        fake.stream = true
+        fake.slowSeconds = 3
+        let remote = MCPHubRemote(name: "slowpoke", clientVersion: "1.0")
+        _ = try remote.tools(endpoint(fake), until: soon()).get()
+        let began = Date()
+        guard let late = failure(remote.call("slow", arguments: [:], endpoint: endpoint(fake), until: soon(0.6)), "a slow call answered in time") else { return }
+        #expect(late.text == "slowpoke didn't answer Next Term's call in time." && late.kind == .other)
+        #expect(Date().timeIntervalSince(began) < 2)
+        #expect(fake.seen.filter { $0.method == "tools/call" }.count == 1)
+    }
+
     final class Asked: @unchecked Sendable {
         private let lock = NSLock()
         private var list: [[String: Any]] = []

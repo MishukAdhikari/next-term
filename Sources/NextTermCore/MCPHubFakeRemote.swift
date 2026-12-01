@@ -70,6 +70,8 @@ public final class MCPHubFakeRemote: @unchecked Sendable {
         case notAllowed
         /// 200 with a JSON-RPC -32601.
         case errorAnswer
+        /// 500 with no body.
+        case serverError
     }
 
     /// How a server of the earlier era answers `server/discover`, a method it doesn't know.
@@ -308,7 +310,8 @@ public final class MCPHubFakeRemote: @unchecked Sendable {
     /// The tools a `.modernOnly` fake adds: `again` (asks to be asked again with its `requestState`, `againRounds`
     /// times), `ask` (asks for the user's input, `elicitation/create`), `region` (its `region` argument mirrored as a
     /// header, `regionHeader`), `badheader` (a mirrored header on a number, which a client must leave out) and `héllo`
-    /// (a name that isn't ASCII).
+    /// (a name that isn't ASCII). A call to `needs`, which isn't listed, is refused with a -32021 (a client capability
+    /// Next Term doesn't declare).
     public var modernTools: [[String: Any]] {
         [
             ["name": "again", "description": "Asks to be asked again", "inputSchema": ["type": "object"]],
@@ -403,6 +406,8 @@ public final class MCPHubFakeRemote: @unchecked Sendable {
                     return refused(MCPWire.headerMismatch, "Header mismatch: Mcp-Param-\(regionHeader) does not match the region argument")
                 }
                 result = ["content": [["type": "text", "text": "in \(wanted)"]]]
+            case "needs":
+                return refused(MCPWire.missingCapability, "Missing required client capability: sampling")
             case "badheader": result = ["content": [["type": "text", "text": "counted"]]]
             case "héllo": result = ["content": [["type": "text", "text": "bonjour"]]]
             default: result = call(name, arguments: arguments)
@@ -436,6 +441,7 @@ public final class MCPHubFakeRemote: @unchecked Sendable {
         case .notAllowed: send(fd, status: "405 Method Not Allowed", headers: [:], body: "")
         case .errorAnswer:
             sendJSON(fd, status: "200 OK", MCPWire.error(id: id, code: MCPWire.methodNotFound, message: "Method not found: initialize"))
+        case .serverError: send(fd, status: "500 Internal Server Error", headers: [:], body: "")
         }
     }
 
