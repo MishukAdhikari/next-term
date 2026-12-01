@@ -344,11 +344,15 @@ extension SelfTest {
         // real entry here; macKeys8 presses Secrets › Delete…'s confirm).
         for section in ["secrets", "skills", "mcp"] {
             settings.showTab(section)
-            await pause(0.2)
             func lists(_ view: NSView) -> [SettingsListTable] {
                 ((view as? SettingsListTable).map { [$0] } ?? []) + view.subviews.flatMap(lists)
             }
-            let shown: [SettingsListTable] = window.contentView.map(lists)?.filter { !$0.isHiddenOrHasHiddenAncestor } ?? []
+            // The section's own list (the tab view holds only the section shown). MCP Servers' stack detaches its list
+            // while it has no servers, so that one is asked for by name.
+            let item = (window.contentView as? NSTabView)?.tabViewItems.first { $0.identifier as? String == section }
+            let mcpTable: SettingsListTable? = (item?.pane as? MCPServersSettingsView)?.table
+            _ = await wait(2) { window.contentView.map(lists)?.isEmpty == false || mcpTable != nil }
+            let shown: [SettingsListTable] = (window.contentView.map(lists) ?? []) + (mcpTable.map { [$0] } ?? [])
             check(!shown.isEmpty && shown.allSatisfy { $0.onReturn != nil && $0.onDelete != nil },
                   "mac keys R10: Settings › \(section)'s list answers Return and ⌘⌫", "\(shown.count) lists")
         }
