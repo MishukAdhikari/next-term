@@ -438,10 +438,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
                 return true
             }
             if self.ghosts.handle(event, in: view) { return true }
+            // The text-editing keys first: Settings may give one of them a key the prompt jumps use.
+            if Self.sendTextEditing(event, in: view) { return true }
             if TerminalPromptKeys.handle(event, in: view) { return true }
             if Self.swallowsOptionCommandO(event) { return true }
-            if TerminalLookUp.handle(event, in: view) { return true }
-            return Self.sendTextEditing(event, in: view)
+            return TerminalLookUp.handle(event, in: view)
         }
         window.onFirstResponderChange = { [weak self] responder in
             self?.completions.responderChanged()
