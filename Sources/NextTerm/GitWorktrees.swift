@@ -360,12 +360,68 @@ extension GitActions {
     /// `then`: what follows once it is gone (a switch to the branch it held), in place of the notice. Its folder leaves
     /// Recent Projects too.
     func runRemoval(_ w: Worktree, folder: String, done: String, then: (() -> Void)? = nil) {
+        runRemoval(w, folder: folder) { result in
+            guard result.ok else { return failed("Could not remove “\(folder)”", result, retry: WorktreeRemoval.arguments(path: w.path)) }
+            if let then { then() } else { toast(done) }
+        }
+    }
+
+    /// The remove itself, never forced, its folder leaving Recent Projects once it is gone; `finished` gets git's result.
+    private func runRemoval(_ w: Worktree, folder: String, finished: @escaping (GitWriter.Result) -> Void) {
         let args = WorktreeRemoval.arguments(path: w.path)
         let places = [w.path, canonicalPath(w.path)] // as the kernel spells it, while the folder is still there to ask
         run("Remove worktree \(folder)", [args]) { result in
-            guard result.ok else { return failed("Could not remove “\(folder)”", result, retry: args) }
-            AppDelegate.shared.forgetRecentProjects(under: places)
-            if let then { then() } else { toast(done) }
+            if result.ok { AppDelegate.shared.forgetRecentProjects(under: places) }
+            finished(result)
+        }
+    }
+
+    // MARK: Remove N Worktrees That Can Go…
+
+    /// The worktrees at `paths` read again now (what decides a removal is never kept from earlier), those that still can
+    /// go named in one question, then removed one at a time as Remove Worktree… removes each, with one message at the end.
+    func removeWorktreesThatCanGo(_ paths: [String]) {
+        guard let model else { return NSSound.beep() }
+        let rows = model.worktrees.filter { w in paths.contains { canonicalPath($0) == canonicalPath(w.path) } }
+            .compactMap { BranchPopupController.worktreeRow(at: $0.path, in: model) }
+        var read: [String: WorktreeRemoval.Bulk.Candidate] = [:]
+        var left = rows.count
+        guard left > 0 else { return NSSound.beep() }
+        for row in rows {
+            Self.removalFacts(row, in: model, countUnpushed: true) { facts, _ in
+                let w = row.worktree
+                if WorktreeRemoval.Bulk.canGo(WorktreeRemoval.verdict(facts)) {
+                    read[w.path] = .init(path: w.path, branch: w.branch, head: w.head, isMissing: w.isPrunable, unpushedCommits: facts.unpushedCommits)
+                }
+                left -= 1
+                guard left == 0 else { return }
+                let going = rows.compactMap { row in read[row.worktree.path].map { (row.worktree, $0) } }
+                askToRemove(going)
+            }
+        }
+    }
+
+    private func askToRemove(_ going: [(Worktree, WorktreeRemoval.Bulk.Candidate)]) {
+        guard !going.isEmpty else { return toast("No worktree can go now") }
+        let q = WorktreeRemoval.Bulk.question(going.map(\.1))
+        GitPrompt.ask(q.title, info: q.info, buttons: q.buttons, destructive: q.destructive, over: window) { choice in
+            if choice == 0 { removeInTurn(going.map(\.0), outcomes: []) }
+        }
+    }
+
+    /// One after the other, so git's lock on the repository is never contended; each failure noted and passed over.
+    private func removeInTurn(_ left: [Worktree], outcomes: [WorktreeRemoval.Bulk.Outcome]) {
+        guard let w = left.first else {
+            let summary = WorktreeRemoval.Bulk.summary(outcomes)
+            guard let info = summary.info else { return toast(summary.title) }
+            return GitPrompt.ask(summary.title, info: info, buttons: ["OK", "Show Git Commands"], over: window) { choice in
+                if choice == 1 { GitCommandsWindowController.shared.present() }
+            }
+        }
+        let folder = (w.path as NSString).lastPathComponent
+        runRemoval(w, folder: folder) { result in
+            let failure = result.ok ? nil : Self.tail(result.output, lines: 1)
+            removeInTurn(Array(left.dropFirst()), outcomes: outcomes + [.init(folder: folder, failure: failure.map { $0.isEmpty ? "git refused" : $0 })])
         }
     }
 

@@ -89,6 +89,8 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
         case folder(id: String, title: String, count: Int, depth: Int)
         case branch(BranchRef, label: String, depth: Int, positions: [Int])
         case worktree(WorktreeRow)
+        /// Under the worktrees, when two or more can go: Remove N Worktrees That Can Go… (their paths).
+        case removeWorktrees([String])
         case tag(String, positions: [Int])
         case create(String)
         case revision(String)
@@ -135,6 +137,10 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
     /// branches is in (one started earlier may not have the worktrees yet).
     var focusWorktrees = false
     private var reads = 0
+    /// The linked worktrees Remove Worktree… would remove now, or forget with nothing lost, as checked after the latest
+    /// read of `repository` (WorktreeRemoval.Bulk); the click reads them again before asking.
+    private var canGo: (repository: String, paths: [String])?
+    private var canGoChecks = 0
     /// The last read came back with nothing: not a repository any more, or git failed.
     private var readFailed = false
     /// Tag names, newest first, read on the first search of an opening (nil until then).
@@ -221,6 +227,7 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
             case let .worktree(row):
                 let agents = row.agents.map { " · \($0.name): \(Self.words(for: $0.state))" }.joined()
                 return "worktree " + row.folder + (row.isStale ? " (stale lock)" : "") + agents
+            case let .removeWorktrees(paths): return WorktreeRemoval.Bulk.lineTitle(count: paths.count) ?? ""
             case let .tag(name, _): return "tag " + name
             case let .create(name): return "new " + name
             case let .revision(rev): return "revision " + rev
@@ -249,8 +256,33 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
                 self.model = fresh
                 self.readFailed = fresh == nil
                 if self.panel.isVisible { self.rebuild() }
+                if let fresh, self.panel.isVisible, read == self.reads { self.checkWhichCanGo(fresh) }
                 done?() // as the popup opens, this draws the rows read (`isReading` is still on above)
                 if read == self.reads { self.focusWorktrees = false } // the latest read: there are worktrees to go to, or none
+            }
+        }
+    }
+
+    /// Which linked worktrees can go, each read as Remove Worktree… reads it (changes, tabs, agents, windows, locks), off
+    /// the main thread; the popup's line follows. Only with two or more worktrees, and only the latest check counts.
+    private func checkWhichCanGo(_ model: BranchModel) {
+        canGoChecks += 1
+        let check = canGoChecks
+        let rows = model.worktrees.filter { !$0.isBare && !model.isMainCheckout($0) }.compactMap { Self.worktreeRow(at: $0.path, in: model) }
+        guard rows.count >= WorktreeRemoval.Bulk.minimum else {
+            if canGo != nil { canGo = nil; rebuild() }
+            return
+        }
+        var verdicts: [String: WorktreeRemoval.Verdict] = [:]
+        for row in rows {
+            GitActions.removalFacts(row, in: model) { [weak self] facts, _ in
+                verdicts[row.worktree.path] = WorktreeRemoval.verdict(facts)
+                guard let self, verdicts.count == rows.count, check == self.canGoChecks else { return }
+                let paths = WorktreeRemoval.Bulk.qualifying(rows.map { ($0.worktree.path, verdicts[$0.worktree.path]!) })
+                let before = self.canGo
+                self.canGo = (model.commonDir, paths)
+                guard before?.repository != model.commonDir || before?.paths != paths, self.panel.isVisible else { return }
+                self.rebuild()
             }
         }
     }
@@ -282,6 +314,7 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
         case let .folder(id, _, _, _): return "folder:" + id
         case let .branch(ref, _, _, _): return (ref.isRemote ? "remote:" : "local:") + ref.name
         case let .worktree(row): return "worktree:" + row.worktree.path
+        case .removeWorktrees: return "removeWorktrees"
         case let .tag(name, _): return "tag:" + name
         default: return nil
         }
@@ -358,6 +391,11 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
         if !worktrees.isEmpty {
             rows.append(.header("Worktrees"))
             rows += worktreeRows(worktrees, in: model)
+            if let canGo, canGo.repository == model.commonDir {
+                let listed = Set(worktrees.map { canonicalPath($0.path) })
+                let paths = canGo.paths.filter { listed.contains(canonicalPath($0)) }
+                if WorktreeRemoval.Bulk.lineTitle(count: paths.count) != nil { rows.append(.removeWorktrees(paths)) }
+            }
         }
         if !model.remotes.isEmpty {
             rows.append(.header("Remote"))
@@ -602,6 +640,9 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
             if worktreeRow.worktree.isPrunable { return showMenu(row: row) }
             close()
             GitActions(self).openWorktree(worktreeRow.worktree.path)
+        case let .removeWorktrees(paths):
+            close()
+            GitActions(self).removeWorktreesThatCanGo(paths)
         case let .tag(name, _):
             close()
             GitActions(self).checkoutTag(name)
@@ -1078,6 +1119,13 @@ final class BranchCell: NSTableCellView {
             tipText = tip + "."
         case let .worktree(row):
             show(row, chosen: chosen)
+        case let .removeWorktrees(paths):
+            // A quiet line: dim until chosen, as a note is.
+            symbol("trash")
+            setTitle(NSAttributedString(string: WorktreeRemoval.Bulk.lineTitle(count: paths.count) ?? "", attributes: [
+                .font: NSFont.systemFont(ofSize: 12), .foregroundColor: chosen ? Theme.text : Theme.textDim,
+            ]), .byTruncatingTail)
+            tipText = "Removes the worktrees with no changes and nothing open in them, after one question. Their branches stay."
         case let .tag(name, positions):
             symbol("tag")
             setTitle(matched(name, of: name, positions: positions, font: font, chosen: chosen))
