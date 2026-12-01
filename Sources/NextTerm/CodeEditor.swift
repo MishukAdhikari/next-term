@@ -134,6 +134,10 @@ final class CodeTextView: NSTextView {
 
     // MARK: typing
 
+    /// ⌃↩ is a plain Return here. NSTextView's insertLineBreak: puts U+2028 in the file: an invisible line break that
+    /// JSON and JS parsers reject and diffs hide.
+    override func insertLineBreak(_ sender: Any?) { insertNewline(sender) }
+
     /// Return keeps the indent; after an opening bracket it indents one more, and between a pair of
     /// brackets it puts the closing one on its own line. In a Markdown list or quote it makes the next item.
     override func insertNewline(_ sender: Any?) {
@@ -736,7 +740,8 @@ final class CodeEditorView: NSView, NSTextViewDelegate {
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
-        textView.isContinuousSpellCheckingEnabled = false
+        // On for Markdown and plain text only (ProseFiles); Edit › Spelling and Grammar turns it on or off for this file.
+        textView.isContinuousSpellCheckingEnabled = ProseFiles.checksSpelling(fileName: document.name)
         textView.isGrammarCheckingEnabled = false
         textView.isAutomaticLinkDetectionEnabled = false
         textView.isAutomaticDataDetectionEnabled = false
