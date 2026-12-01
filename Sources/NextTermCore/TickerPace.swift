@@ -21,6 +21,16 @@ public enum TickerPace: TimeInterval, Sendable {
         return windows.contains(where: \.runs) ? .background : .idle
     }
 
+    /// Whether a tab counts as running something for the pace. An agent waiting at its prompt (idle, done, or asking),
+    /// quiet for `afterOutput` and with nothing of its own still to settle (a turn whose end its output has yet to show,
+    /// a stop or its words waiting to go out), counts as nothing running: whatever it does next prints first, and
+    /// output brings the pace back at once (WindowTicker.noteOutput). Anything else running counts.
+    public static func counts(running: Bool, agent: Bool, state: TabState, settling: Bool, sinceOutput: TimeInterval) -> Bool {
+        guard running else { return false }
+        guard agent, state != .working, !settling else { return true }
+        return sinceOutput < afterOutput
+    }
+
     /// The beat's tolerance: a quarter of it, so macOS can fold the wakeup in with others.
     public var tolerance: TimeInterval { rawValue / 4 }
 }

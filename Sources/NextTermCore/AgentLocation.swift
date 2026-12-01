@@ -119,9 +119,10 @@ public enum AgentLocation {
         return dir.hasPrefix("/") ? dir : URL(fileURLWithPath: path).appendingPathComponent(dir).standardized.path
     }
 
-    /// What changes when a checkout of the repository switches, starts or ends a git operation, or when a
-    /// worktree comes or goes: when each checkout's git folder and HEAD last changed. No git process: while
-    /// it is the same, the last `checkouts` still hold.
+    /// What changes when a checkout of the repository switches, commits, starts or ends a git operation, or when a
+    /// worktree comes or goes: when each checkout's git folder, HEAD and HEAD's reflog last changed (a commit on a
+    /// branch moves no HEAD file, but adds to the reflog). No git process: while it is the same, the last
+    /// `checkouts` still hold.
     public static func signature(commonDir: String) -> String {
         // One lstat a path, every second for every checkout: FileManager's attributes also read every extended attribute.
         func stamp(_ path: String) -> String {
@@ -130,10 +131,10 @@ public enum AgentLocation {
             return "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
         }
         let admin = (commonDir as NSString).appendingPathComponent("worktrees")
-        var parts = [stamp(commonDir), stamp(commonDir + "/HEAD"), stamp(admin)]
+        var parts: [String] = [stamp(commonDir), stamp(commonDir + "/HEAD"), stamp(commonDir + "/logs/HEAD"), stamp(admin)]
         for name in ((try? FileManager.default.contentsOfDirectory(atPath: admin)) ?? []).sorted() {
             let folder = (admin as NSString).appendingPathComponent(name)
-            parts.append(name + " " + stamp(folder) + " " + stamp(folder + "/HEAD"))
+            parts.append(name + " " + stamp(folder) + " " + stamp(folder + "/HEAD") + " " + stamp(folder + "/logs/HEAD"))
         }
         return parts.joined(separator: "\n")
     }

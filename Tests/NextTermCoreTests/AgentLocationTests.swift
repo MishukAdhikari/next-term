@@ -498,7 +498,35 @@ import Testing
         let switched = AgentLocation.signature(commonDir: common)
         #expect(switched != first)
         try fm.createDirectory(atPath: common + "/worktrees/agent-a39109cc", withIntermediateDirectories: true)
-        #expect(AgentLocation.signature(commonDir: common) != switched) // a worktree came
+        let came = AgentLocation.signature(commonDir: common)
+        #expect(came != switched) // a worktree came
+        // A commit on the branch checked out moves no HEAD file, but adds to HEAD's reflog: in the worktree, then in the main one.
+        try fm.createDirectory(atPath: common + "/worktrees/pr-7050/logs", withIntermediateDirectories: true)
+        try "0 1 T <t@t> 0 +0000\tcommit: One\n".write(toFile: common + "/worktrees/pr-7050/logs/HEAD", atomically: true, encoding: .utf8)
+        let committed = AgentLocation.signature(commonDir: common)
+        #expect(committed != came)
+        try fm.createDirectory(atPath: common + "/logs", withIntermediateDirectories: true)
+        try "0 1 T <t@t> 0 +0000\tcommit: Two\n".write(toFile: common + "/logs/HEAD", atomically: true, encoding: .utf8)
+        #expect(AgentLocation.signature(commonDir: common) != committed)
+    }
+
+    @Test func agentPlacesLookOftenOnlyWhileAnAgentMayMove() {
+        typealias Agent = AgentPlacesPace.Agent
+        let waiting = Agent(working: false, sinceStart: 600, sinceOutput: 600)
+        #expect(AgentPlacesPace.interval([], sinceChange: 0) == nil) // no agent: no look
+        #expect(AgentPlacesPace.interval([waiting], sinceChange: 600) == AgentPlacesPace.quiet)
+        #expect(AgentPlacesPace.interval([waiting, Agent(working: true, sinceStart: 600, sinceOutput: 600)], sinceChange: 600) == AgentPlacesPace.busy)
+        #expect(AgentPlacesPace.interval([Agent(working: false, sinceStart: 2, sinceOutput: 600)], sinceChange: 600) == AgentPlacesPace.busy) // just started
+        #expect(AgentPlacesPace.interval([Agent(working: false, sinceStart: 600, sinceOutput: 3)], sinceChange: 600) == AgentPlacesPace.busy) // printing
+        #expect(AgentPlacesPace.interval([waiting], sinceChange: 4) == AgentPlacesPace.busy) // a place just changed
+        #expect(AgentPlacesPace.busy == 1 && AgentPlacesPace.quiet == 5)
+    }
+
+    @Test func gitsWorktreeListIsReadAgainOnlyOnAChangeOrAfterTheRefresh() {
+        #expect(!AgentPlacesPace.rereads(signature: "a", cached: "a", sinceRead: 30)) // no more every 30 s
+        #expect(AgentPlacesPace.rereads(signature: "b", cached: "a", sinceRead: 1))
+        #expect(AgentPlacesPace.rereads(signature: "a", cached: nil, sinceRead: 0))
+        #expect(AgentPlacesPace.rereads(signature: "a", cached: "a", sinceRead: AgentPlacesPace.refresh))
     }
 
     @Test func aChangeCountsAfterHoldingThreeSecondsAndNotDuringAGitOperation() {
