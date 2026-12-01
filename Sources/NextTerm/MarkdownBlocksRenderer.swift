@@ -1,6 +1,12 @@
 import AppKit
 import NextTermCore
 
+extension NSAttributedString.Key {
+    /// A heading's text, drawn by `MarkdownBlocksRenderer`: its level (an Int), for a Preview's `#anchor` and its way
+    /// back to the file's line.
+    static let markdownHeading = NSAttributedString.Key("NextTermMarkdownHeading")
+}
+
 /// Markdown blocks (`ReleaseNotes.blocks`) as attributed text: headings, nested lists, paragraphs, fenced code, and
 /// bold, italics, inline code and web links inside them. The update window's release notes and a chat tab's agent
 /// messages both draw through it; each passes its own sizes and spacing (`Style`).
@@ -46,7 +52,9 @@ enum MarkdownBlocksRenderer {
             let size = level + (style.nested ? 1 : 0) <= 2 ? style.largeHeading : style.smallHeading
             let paragraph = self.paragraph(style, before: out.length == 0 ? 0 : style.headingBefore, after: style.headingAfter)
             prose(paragraph, style)
+            let start = out.length
             append(out, text, font: .systemFont(ofSize: size, weight: .semibold), color: style.color, style: paragraph, markdown: true)
+            out.addAttribute(.markdownHeading, value: level, range: NSRange(location: start, length: out.length - start))
         case let .bullet(depth, text):
             append(out, (depth == 0 ? "\u{2022}" : "\u{25E6}") + "\t" + text, font: body, color: style.color,
                    style: prose(list(style, depth: depth), style), markdown: true)
@@ -121,7 +129,8 @@ enum MarkdownBlocksRenderer {
         out.append(piece)
     }
 
-    /// Bold, italics, code and links inside one block. Only web links are followed.
+    /// Bold, italics, strikethrough, code and web links inside one block. (The editor's Preview draws its own, with
+    /// every link it opens: MarkdownDocumentRenderer.)
     static func inline(_ text: String, font: NSFont, color: NSColor) -> NSAttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         guard let parsed = try? AttributedString(markdown: text, options: options) else {
@@ -143,6 +152,7 @@ enum MarkdownBlocksRenderer {
                     let descriptor = runFont.fontDescriptor.withSymbolicTraits(runFont.fontDescriptor.symbolicTraits.union(traits))
                     runFont = NSFont(descriptor: descriptor, size: runFont.pointSize) ?? runFont
                 }
+                if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             }
             if let link = run.link, ["https", "http"].contains(link.scheme?.lowercased() ?? "") {
                 attributes[.link] = link

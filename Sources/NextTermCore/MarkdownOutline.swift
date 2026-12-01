@@ -26,16 +26,23 @@ public enum MarkdownOutline {
         var used: [String: Int] = [:]
         for (number, line) in zip(0..<index.count, lines) where line.kind == .heading && line.headingLevel > 0 {
             let title = shown(line.content, of: line, in: text, at: index.starts[number]).trimmingCharacters(in: .whitespaces)
-            var anchor = slug(title)
-            if let seen = used[anchor] {
-                used[anchor] = seen + 1
-                anchor += "-\(seen + 1)"
-            } else {
-                used[anchor] = 0
-            }
+            let anchor = unique(slug(title), used: &used)
             headings.append(Heading(level: line.headingLevel, line: number, title: title, anchor: anchor))
         }
         return headings
+    }
+
+    /// `slug` made unique among the anchors in `used`, as GitHub's slugger does: a repeat takes the next number free,
+    /// so `Foo`, `Foo`, `Foo 1` are `foo`, `foo-1`, `foo-1-1`.
+    public static func unique(_ slug: String, used: inout [String: Int]) -> String {
+        var anchor = slug
+        while used[anchor] != nil {
+            let next = (used[slug] ?? 0) + 1
+            used[slug] = next
+            anchor = slug + "-\(next)"
+        }
+        used[anchor] = 0
+        return anchor
     }
 
     /// A heading's anchor, before a repeat's number.

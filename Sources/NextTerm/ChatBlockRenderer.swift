@@ -328,7 +328,8 @@ struct ChatBlockRenderer {
         }
     }
 
-    private func message(_ markdown: String, keepingBreak: Bool = false, into out: NSMutableAttributedString) {
+    /// An agent's message, as the chat draws it.
+    func message(_ markdown: String, keepingBreak: Bool = false, into out: NSMutableAttributedString) {
         var style = MarkdownBlocksRenderer.Style()
         style.body = body
         style.largeHeading = CGFloat(sizes.heading)

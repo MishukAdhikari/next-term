@@ -473,6 +473,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         set { UserDefaults.standard.set(newValue.encoded(), forKey: MarkdownViewChoices.defaultsKey) }
     }
 
+    /// The Markdown files last shown in Preview (the editor's Edit | Preview), the newest 500; any other opens in Edit.
+    var markdownReadingChoices: MarkdownReadingChoices {
+        get { MarkdownReadingChoices.decode(UserDefaults.standard.data(forKey: MarkdownReadingChoices.defaultsKey)) }
+        set { UserDefaults.standard.set(newValue.encoded(), forKey: MarkdownReadingChoices.defaultsKey) }
+    }
+
     /// Who last changed each line, in a column beside the line numbers (off unless turned on).
     var blameAnnotations: Bool {
         get { UserDefaults.standard.bool(forKey: "blameAnnotations") }
@@ -2709,6 +2715,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         item(editorView, "Soft Wrap", #selector(toggleSoftWrap(_:)), "w", [.command, .option], target: self)
         // ⇧⌘V, the Markdown preview's key in VS Code. Checked for the file in front; off for any other file.
         item(editorView, "Markdown Live Preview", #selector(TerminalWindowController.toggleMarkdownPreview(_:)), "v", [.command, .shift])
+        // The file read as the chat reads, in place of its text; ⇧⌘J (Show as Chat's key) switches it while the editor has the keyboard.
+        item(editorView, "Markdown Preview", #selector(TerminalWindowController.toggleMarkdownReading(_:)), "")
         item(editorView, "Hide .env Values", #selector(TerminalWindowController.toggleEnvValues(_:)), "") // checked: the file in front
         item(editorView, "Show File in Project Sidebar", #selector(TerminalWindowController.revealInSidebar(_:)), "")
         view.addItem(withTitle: "Editor", action: nil, keyEquivalent: "").submenu = editorView

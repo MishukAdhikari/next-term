@@ -6,8 +6,25 @@ import NextTermCore
 /// the system's translucent material, inset from the corner, the one showing marked. Over the chat it always shows;
 /// over the terminal it never sits on the agent's own text: it fades in while the pointer is in the pane's top-right
 /// corner (`hoverRegion`) and out when it leaves. VoiceOver reaches it either way, and ⇧⌘J and View › Show as Chat
-/// switch without it.
+/// switch without it. A Markdown file's editor uses the same control for its Edit and Preview (`Faces.markdown`): Edit in
+/// the terminal's place, Preview in the chat's.
 final class LiveChatStrip: NSView {
+    /// What the two buttons show and say: the first is the source (the terminal, or the file's text), the second the
+    /// reading view (the chat, or the Markdown's Preview).
+    struct Faces {
+        var first: (symbol: String, help: String, label: String)
+        var second: (symbol: String, help: String, label: String)
+        /// The control's own VoiceOver label.
+        var group: String
+
+        static let agent = Faces(first: ("terminal", "Show the agent\u{2019}s own terminal screen", "Terminal view"),
+                                 second: ("bubble.left.and.text.bubble.right", "Show this session as a chat", "Chat view"),
+                                 group: "Terminal or chat")
+        static let markdown = Faces(first: ("chevron.left.forwardslash.chevron.right", "Edit the Markdown", "Edit view"),
+                                    second: ("eye", "Preview the Markdown as it reads", "Preview"),
+                                    group: "Edit or preview")
+    }
+
     /// The control's size, and its inset from the pane's top-right corner.
     static let size = NSSize(width: 52, height: 22)
     static let inset: CGFloat = 6
@@ -16,8 +33,9 @@ final class LiveChatStrip: NSView {
     /// Over the terminal, the corner whose hover shows the control.
     static let hoverRegion = NSSize(width: 120, height: 44)
     private static let fade: TimeInterval = 0.15
-    let terminalButton = LiveChatStrip.button("terminal", help: "Show the agent\u{2019}s own terminal screen")
-    let chatButton = LiveChatStrip.button("bubble.left.and.text.bubble.right", help: "Show this session as a chat")
+    /// The first button (the terminal, or Edit) and the second (the chat, or Preview).
+    let terminalButton: NSButton
+    let chatButton: NSButton
     private let material = NSVisualEffectView()
     /// A click: true for the chat, false for the terminal.
     var onPick: ((Bool) -> Void)?
@@ -30,8 +48,15 @@ final class LiveChatStrip: NSView {
         if terminalButton.toolTip != tip { terminalButton.toolTip = tip }
     }
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
+    override convenience init(frame: NSRect) {
+        self.init(faces: .agent)
+        self.frame = frame
+    }
+
+    init(faces: Faces) {
+        terminalButton = LiveChatStrip.button(faces.first.symbol, help: faces.first.help)
+        chatButton = LiveChatStrip.button(faces.second.symbol, help: faces.second.help)
+        super.init(frame: .zero)
         material.material = .menu
         material.blendingMode = .withinWindow
         material.state = .active
@@ -41,8 +66,8 @@ final class LiveChatStrip: NSView {
         material.layer?.borderWidth = 0.5
         material.translatesAutoresizingMaskIntoConstraints = false
         addSubview(material)
-        terminalButton.setAccessibilityLabel("Terminal view")
-        chatButton.setAccessibilityLabel("Chat view")
+        terminalButton.setAccessibilityLabel(faces.first.label)
+        chatButton.setAccessibilityLabel(faces.second.label)
         terminalButton.target = self
         terminalButton.action = #selector(pickTerminal)
         chatButton.target = self
@@ -64,7 +89,7 @@ final class LiveChatStrip: NSView {
         ])
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("Terminal or chat")
+        setAccessibilityLabel(faces.group)
         showing(chat: false)
     }
 
@@ -188,7 +213,12 @@ extension TerminalWindowController {
     }
 
     /// View › Show as Chat (⇧⌘J, or the key the user gives it in Keyboard Shortcuts): the tab with the keyboard shows its agent's session as a chat, or its terminal again.
+    /// While the editor has the keyboard on a Markdown file, it switches the file's Edit and Preview instead.
     @objc func toggleLiveChat(_ sender: Any?) {
+        if let editor = markdownReadingEditor {
+            guard editor.canPreviewMarkdown || editor.showsReading else { return NSSound.beep() }
+            return editor.toggleReading()
+        }
         guard let pane = activeChatPane, LiveChatView.isOn, LiveChatView.offers(pane.tab) else { return NSSound.beep() }
         pane.setChat(shown: !pane.showsChat)
     }

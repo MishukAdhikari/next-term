@@ -727,10 +727,7 @@ final class ChatTextView: NSTextView {
         let visible = layout.characterRange(forGlyphRange: visibleGlyphs, actualGlyphRange: nil)
         // Panels may start above the visible part: widen to whole paragraphs.
         let paragraphs = (storage.string as NSString).paragraphRange(for: visible)
-        storage.enumerateAttribute(.chatPanel, in: paragraphs, options: []) { value, range, _ in
-            guard let panel = value as? ChatPanel else { return }
-            draw(panel, characters: range, layout: layout, container: container)
-        }
+        drawChatPanels(in: paragraphs)
         storage.enumerateAttribute(.chatAccent, in: paragraphs, options: []) { value, range, _ in
             guard let colour = value as? NSColor else { return }
             drawAccent(colour, characters: range, layout: layout, container: container)
@@ -738,7 +735,7 @@ final class ChatTextView: NSTextView {
         if hasKeyboard, let block = blockAt?(selectedRange().location), let whole = blockRange?(block.id),
            case let range = NSIntersectionRange(whole, paragraphs), range.length > 0 {
             // Only the part near the rect: a long block's outline costs no layout off screen.
-            var box = lineBox(range, layout: layout, container: container)
+            var box = chatLineBox(range, layout: layout, container: container)
             box = box.insetBy(dx: -6, dy: -3)
             Theme.system(.focusRing).withAlphaComponent(0.5).setStroke()
             let path = NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6)
@@ -747,9 +744,34 @@ final class ChatTextView: NSTextView {
         }
     }
 
+    /// The agent's rule beside one of its messages (plan 050 U31): 2 points wide, halfway into the margin before the
+    /// column, from its first line to its last, so it never crosses the text or a code block's panel.
+    private func drawAccent(_ colour: NSColor, characters: NSRange, layout: NSLayoutManager, container: NSTextContainer) {
+        var range = characters
+        if range.length > 1, (textStorage?.string as NSString?)?.character(at: NSMaxRange(range) - 1) == 10 { range.length -= 1 }
+        let box = chatLineBox(range, layout: layout, container: container)
+        guard box.height > 0 else { return }
+        let x = max(1, box.minX - textContainerInset.width / 2 - 1)
+        colour.setFill()
+        NSBezierPath(roundedRect: NSRect(x: x, y: box.minY + 2, width: 2, height: max(2, box.height - 4)), xRadius: 1, yRadius: 1).fill()
+    }
+}
+
+/// The chat's panels under a text view's text: prompt and code panels, quote bars and turn rules (`ChatPanel`), for the
+/// transcript and for a Markdown file's Preview, which draws its code and quotes as the chat does.
+extension NSTextView {
+    /// The panels of the paragraphs in `paragraphs` (whole paragraphs: a panel may start above the visible part).
+    func drawChatPanels(in paragraphs: NSRange) {
+        guard let storage = textStorage, let layout = layoutManager, let container = textContainer, storage.length > 0 else { return }
+        storage.enumerateAttribute(.chatPanel, in: paragraphs, options: []) { value, range, _ in
+            guard let panel = value as? ChatPanel else { return }
+            drawChatPanel(panel, characters: range, layout: layout, container: container)
+        }
+    }
+
     /// The box around the glyphs of `characters`: the column's width, from the top of their first line to the bottom of
     /// their last, without paragraph spacing.
-    private func lineBox(_ characters: NSRange, layout: NSLayoutManager, container: NSTextContainer) -> NSRect {
+    func chatLineBox(_ characters: NSRange, layout: NSLayoutManager, container: NSTextContainer) -> NSRect {
         let glyphs = layout.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
         var top = CGFloat.greatestFiniteMagnitude
         var bottom: CGFloat = 0
@@ -762,23 +784,11 @@ final class ChatTextView: NSTextView {
         return NSRect(x: origin.x, y: origin.y + top, width: container.size.width, height: bottom - top)
     }
 
-    /// The agent's rule beside one of its messages (plan 050 U31): 2 points wide, halfway into the margin before the
-    /// column, from its first line to its last, so it never crosses the text or a code block's panel.
-    private func drawAccent(_ colour: NSColor, characters: NSRange, layout: NSLayoutManager, container: NSTextContainer) {
-        var range = characters
-        if range.length > 1, (textStorage?.string as NSString?)?.character(at: NSMaxRange(range) - 1) == 10 { range.length -= 1 }
-        let box = lineBox(range, layout: layout, container: container)
-        guard box.height > 0 else { return }
-        let x = max(1, box.minX - textContainerInset.width / 2 - 1)
-        colour.setFill()
-        NSBezierPath(roundedRect: NSRect(x: x, y: box.minY + 2, width: 2, height: max(2, box.height - 4)), xRadius: 1, yRadius: 1).fill()
-    }
-
-    private func draw(_ panel: ChatPanel, characters: NSRange, layout: NSLayoutManager, container: NSTextContainer) {
+    fileprivate func drawChatPanel(_ panel: ChatPanel, characters: NSRange, layout: NSLayoutManager, container: NSTextContainer) {
         // The trailing line break belongs to the last line; one alone would add a line of its own.
         var range = characters
         if range.length > 1, (textStorage?.string as NSString?)?.character(at: NSMaxRange(range) - 1) == 10 { range.length -= 1 }
-        let box = lineBox(range, layout: layout, container: container)
+        let box = chatLineBox(range, layout: layout, container: container)
         guard box.height > 0 else { return }
         switch panel.kind {
         case .prompt:
@@ -815,11 +825,11 @@ final class ChatTextView: NSTextView {
         }
     }
 
-    private func headIndent(at location: Int) -> CGFloat {
+    fileprivate func headIndent(at location: Int) -> CGFloat {
         paragraphStyle(at: location)?.headIndent ?? 0
     }
 
-    private func paragraphStyle(at location: Int) -> NSParagraphStyle? {
+    fileprivate func paragraphStyle(at location: Int) -> NSParagraphStyle? {
         textStorage?.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle
     }
 }
