@@ -11,15 +11,15 @@ import Foundation
 /// The hand check that asked for it: ChatGPT opened with `server/discover` on 2026-07-28 and fell back to
 /// `initialize` only after a 400.
 public enum RemoteAccessModern {
-    /// The stateless versions the door speaks.
-    public static let versions = ["2026-07-28"]
+    /// The stateless versions the door speaks (MCPWire's).
+    public static var versions: [String] { MCPWire.modernVersions }
     /// Every version the door speaks, newest first: what `server/discover` and the version error list.
-    public static var allVersions: [String] { versions + MCPServer.supportedVersions }
+    public static var allVersions: [String] { MCPWire.allVersions }
 
-    static let versionKey = "io.modelcontextprotocol/protocolVersion"
-    static let serverInfoKey = "io.modelcontextprotocol/serverInfo"
-    public static let headerMismatch = -32020
-    public static let unsupportedVersion = -32022
+    static var versionKey: String { MCPWire.protocolVersionKey }
+    static var serverInfoKey: String { MCPWire.serverInfoKey }
+    public static var headerMismatch: Int { MCPWire.headerMismatch }
+    public static var unsupportedVersion: Int { MCPWire.unsupportedVersion }
 
     /// How the door serves one POST.
     public enum Era: Equatable {
@@ -108,19 +108,10 @@ public enum RemoteAccessModern {
     }
 
     /// `Mcp-Name` as sent: plain, or `=?base64?…?=` for a value that isn't plain ASCII.
-    static func decoded(_ header: String) -> String {
-        guard header.hasPrefix("=?base64?"), header.hasSuffix("?="), header.count > 11 else { return header }
-        let inner = String(header.dropFirst(9).dropLast(2))
-        guard let data = Data(base64Encoded: inner), let text = String(data: data, encoding: .utf8) else { return header }
-        return text
-    }
+    static func decoded(_ header: String) -> String { MCPWire.decodeHeaderValue(header) }
 
     static func error(id: Any?, code: Int, message text: String, data: [String: Any]? = nil) -> Data {
-        var error: [String: Any] = ["code": code, "message": text]
-        if let data { error["data"] = data }
-        var message: [String: Any] = ["jsonrpc": "2.0", "error": error]
-        message["id"] = id ?? NSNull()
-        return RemoteAccessCalls.encode(message)
+        MCPWire.error(id: id, code: code, message: text, data: data)
     }
 
     /// A value from the client, cut short for an error or an audit line.
