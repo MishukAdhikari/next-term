@@ -660,8 +660,8 @@ final class KeyHintOverlay: NSView {
 /// Settings (⌘,): every command with its shortcut. Click a shortcut and press the new one; ⌫ removes it,
 /// ⎋ cancels.
 final class SettingsWindowController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate,
-                                      NSToolbarDelegate, NSTabViewDelegate {
-    private let table = NSTableView()
+                                      NSToolbarDelegate, NSTabViewDelegate, NSMenuItemValidation {
+    private let table = SettingsListTable()
     private let search = NSSearchField()
     private var rows: [KeyboardShortcuts.Command] = []
 
@@ -696,7 +696,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         // General is first, so it is the tab Settings opens on.
         // The sections laid out top-down (General, Editor, Terminal, Notifications) each sit in a scroll view of their
         // own, which scrolls only when the window is shorter than they are (a small screen, or the user's resize).
-        let tabs = NSTabView()
+        let tabs = SettingsTabView()
         tabs.tabViewType = .noTabsNoBorder
         tabs.delegate = self // set first: each pane is readied as it is selected, General as it is added
         let generalTab = NSTabViewItem(identifier: "general")
@@ -755,6 +755,8 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         NotificationCenter.default.addObserver(self, selector: #selector(presetChanged), name: ImportCoordinator.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(closing), name: NSWindow.willCloseNotification, object: window)
         window.contentView = tabs
+        tabs.onSection = { [weak self] step in self?.showSection(by: step) }
+        tabs.onFind = { [weak self] in self?.focusSearch() ?? false }
         let toolbar = NSToolbar(identifier: "Settings")
         toolbar.delegate = self
         toolbar.displayMode = .iconAndLabel
@@ -802,6 +804,51 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
     }
 
     @objc private func pickSection(_ sender: NSToolbarItem) { showTab(sender.itemIdentifier.rawValue) }
+
+    // MARK: Keys
+
+    /// ⌘[ and ⌘]: the section before or after the one shown, in the toolbar's order, stopping at either end.
+    func showSection(by step: Int) {
+        guard let shown = shownTab, let index = Self.sections.firstIndex(where: { $0.id == shown }) else { return }
+        let next = index + step
+        guard Self.sections.indices.contains(next) else { return NSSound.beep() }
+        showTab(Self.sections[next].id)
+    }
+
+    /// The shown section's search field, if it has one (Keyboard Shortcuts does).
+    var sectionSearch: NSSearchField? { SettingsKeys.searchField(in: tabs?.selectedTabViewItem?.view) }
+
+    /// Find…: the shown section's search, its text selected; false where the section has none.
+    @discardableResult
+    func focusSearch() -> Bool { SettingsKeys.focus(sectionSearch) }
+
+    /// Find… chosen in the menu bar, as its key does.
+    @objc func performFindPanelAction(_ sender: Any?) {
+        if !focusSearch() { NSSound.beep() }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(performFindPanelAction(_:)) else { return true }
+        return item.tag == Int(NSFindPanelAction.showFindPanel.rawValue) && sectionSearch != nil
+    }
+
+    /// ↓ in the shortcuts search: into the list, on its first row unless one is selected. The search keeps the
+    /// keyboard for every other key.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard control === search, selector == #selector(NSResponder.moveDown(_:)), table.numberOfRows > 0 else { return false }
+        if table.selectedRow < 0 { table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false) }
+        window?.makeFirstResponder(table)
+        table.scrollRowToVisible(table.selectedRow)
+        return true
+    }
+
+    /// Return on a selected shortcut: recording starts, as a click on it does.
+    private func recordSelected() {
+        let row = table.selectedRow
+        guard row >= 0, let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "shortcut" }),
+              let recorder = table.view(atColumn: column, row: row, makeIfNecessary: true) as? ShortcutRecorder else { return }
+        recorder.performClick(nil)
+    }
 
     func tabView(_ tabView: NSTabView, willSelect tabViewItem: NSTabViewItem?) {
         if let tabViewItem { ready(tabViewItem) }
@@ -944,6 +991,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         }
         table.dataSource = self
         table.delegate = self
+        table.onReturn = { [weak self] in self?.recordSelected() }
         table.rowHeight = 30
         table.usesAlternatingRowBackgroundColors = true
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle

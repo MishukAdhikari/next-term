@@ -50,7 +50,7 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     private(set) var statusLabel = NSTextField(wrappingLabelWithString: "")
     private(set) var startOverButton = NSButton(title: "Start Over…", target: nil, action: nil)
     private(set) var agentControlLabel = NSTextField(wrappingLabelWithString: SecretsView.agentControlLine)
-    private(set) var table = NSTableView()
+    private(set) var table = SettingsListTable()
     private let tableScroll = NSScrollView()
     private(set) var emptyLabel = NSTextField(wrappingLabelWithString: SecretsView.emptyLine)
     private(set) var writeOnlyLabel = NSTextField(wrappingLabelWithString: SecretsView.writeOnlyLine)
@@ -295,6 +295,9 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         table.allowsMultipleSelection = false
         table.target = self
         table.doubleAction = #selector(doubleClicked)
+        // Return edits the selected key (its page link opens by click only); ⌘⌫ asks to delete it, as Delete… does.
+        table.onReturn = { [weak self] in self?.edit() }
+        table.onDelete = { [weak self] in self?.deleteKey() }
         table.setAccessibilityLabel("Stored keys")
         let menu = NSMenu()
         menu.delegate = self
