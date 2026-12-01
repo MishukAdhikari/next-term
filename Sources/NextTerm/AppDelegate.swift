@@ -621,7 +621,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if !SelfTest.isRequested { layoutPickerDue = LayoutPicker.isDue(in: .standard) }
         MainActor.assumeIsolated { ThemeWatch.start() } // the app's look, before any window opens (plan 049)
         MainActor.assumeIsolated { CommandW.start() } // every popover shown is known, for ⌘W to close it first
-        MainActor.assumeIsolated { SecureKeyboard.start() } // Secure Keyboard Entry: the toggle, and on at a password
         UsersWindow.watchCloses() // a key panel's close leaves the keyboard in the tab in front (plan 032)
         // Secrets' marks first, with no crypto, so the first MCP answer and IDE message are already masked; then the
         // load check, off the main thread.
@@ -638,6 +637,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // Tab and Return through every dialog's buttons, with Keyboard navigation off as it is by default (DialogKeys).
         MainActor.assumeIsolated { DialogKeys.install() }
         MainActor.assumeIsolated { PanelWindowKeys.install() } // File and Window keys in a panel never reach the project behind
+        MainActor.assumeIsolated { SecureKeyboard.start() } // Secure Keyboard Entry: the toggle, and on at a password
         RemotePoller.shared.start() // status of remote tabs, from their hosts
         followAgentSpinner()
         // Claude Code's IDE link, before the first tab so every tab can use it.
