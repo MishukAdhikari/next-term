@@ -620,6 +620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // tell a new install from one used before. Never in a self-test.
         if !SelfTest.isRequested { layoutPickerDue = LayoutPicker.isDue(in: .standard) }
         MainActor.assumeIsolated { ThemeWatch.start() } // the app's look, before any window opens (plan 049)
+        MainActor.assumeIsolated { CommandW.start() } // every popover shown is known, for ⌘W to close it first
         UsersWindow.watchCloses() // a key panel's close leaves the keyboard in the tab in front (plan 032)
         // Secrets' marks first, with no crypto, so the first MCP answer and IDE message are already masked; then the
         // load check, off the main thread.
@@ -1879,13 +1880,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// File › Close Window with a window of Next Term's own in front (Settings, Skills, Secrets, a panel): it closes, as
     /// AppKit's Close Window closes it. A project window answers it itself (TerminalWindowTabs).
     @objc func closeWindow(_ sender: Any?) {
-        NSApp.keyWindow?.performClose(sender)
+        guard let key = NSApp.keyWindow, key.sheetParent == nil else { return NSSound.beep() }
+        MainActor.assumeIsolated { CommandW.close(key, sender) }
     }
 
-    /// File › Close Tab (⌘W) with a window of Next Term's own in front (Settings, Skills, Secrets, a panel): it has no
-    /// tabs, so ⌘W closes it, as in any Mac app. A project window answers Close Tab itself (TerminalWindowTabs).
+    /// File › Close Tab (⌘W) with no project window behind: what is in front closes, innermost first (CommandW): a
+    /// popover, a sheet's Cancel, Settings or another window of Next Term's own. A project window answers Close Tab
+    /// itself (TerminalWindowController.closeTab), asking CommandW first.
     @objc func closeTab(_ sender: Any?) {
-        NSApp.keyWindow?.performClose(sender)
+        MainActor.assumeIsolated { _ = CommandW.closeFront(sender, project: nil) }
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -1894,8 +1897,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             item.isHidden = none
             return !none
         }
-        if item.action == #selector(closeWindow(_:)) { return NSApp.keyWindow?.styleMask.contains(.closable) == true }
-        if item.action == #selector(closeTab(_:)) { return NSApp.keyWindow?.styleMask.contains(.closable) == true }
+        if item.action == #selector(closeWindow(_:)) { return NSApp.keyWindow.map { $0.sheetParent == nil } ?? false }
+        if item.action == #selector(closeTab(_:)) { return MainActor.assumeIsolated { CommandW.target(project: nil) != nil } }
         if item.action == #selector(reopenClosedTab(_:)) { return !ClosedTabs.isEmpty }
         if item.action == #selector(toggleOptionAsMeta(_:)) { item.state = Preferences.optionAsMeta ? .on : .off }
         if item.action == #selector(setTerminalPosition(_:)) {

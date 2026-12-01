@@ -715,7 +715,7 @@ enum SelfTest {
               "a self-test's tabs read its own zsh config, never the user's", "test config \(ownConfig): " + zdotTab.screenTail(4).joined(separator: " | "))
         c.remove(zdotTab)
         #if DEBUG
-        // One part on the project set up so far (NEXTTERM_SELFTEST_ONLY=gitAndViewKeys, filePolish, safety, composerButtons, messageQueue, imagePaste, import, rollback, places, held, closeWorktree, moveTab, worktreeStrip, worktrees, markdown, markdownPreview, mcpWrite, parallel (with scrollback), skills, notifications, services, runGroup, localModels, secrets, agentSession, mcpHub, mcpHubSettings, mcpHubOAuth (only when asked), opencode, tasks, welcome, tabList, terminalPosition, completion, ghostText, textEditing, gitRefresh, clicks, mouse, remote, mcp, newTerminal, cellSnap, projectColor, windowNav, windowColumn, hints, settingsSections, agentsSettings, agentScratch, layoutPicker or database), for its own failures
+        // One part on the project set up so far (NEXTTERM_SELFTEST_ONLY=gitAndViewKeys, filePolish, safety, composerButtons, messageQueue, imagePaste, import, rollback, places, held, closeWorktree, moveTab, worktreeStrip, worktrees, markdown, markdownPreview, mcpWrite, parallel (with scrollback), skills, notifications, services, runGroup, localModels, secrets, agentSession, mcpHub, mcpHubSettings, mcpHubOAuth (only when asked), opencode, tasks, welcome, tabList, terminalPosition, completion, ghostText, textEditing, gitRefresh, clicks, mouse, remote, mcp, newTerminal, cellSnap, projectColor, windowNav, windowColumn, hints, settingsSections, commandW, menus, agentsSettings, agentScratch, layoutPicker or database), for its own failures
         // without the whole run's 25 minutes.
         switch ProcessInfo.processInfo.environment["NEXTTERM_SELFTEST_ONLY"] {
         case "gitAndViewKeys": return await gitAndViewKeyChecks(c, proj: proj)
@@ -764,6 +764,8 @@ enum SelfTest {
         case "handover": return await handoverChecks(c) // forward_prompt: prompts typed in the wrong tab go to the right session
         case "agentsMenu": return await agentsMenuChecks(c) // the Agents menu: Skills…, MCP Servers…, the moved commands and their keys
         case "settingsSections": return await settingsSectionsChecks(c) // each Settings section's screenshot, one size, over full screen
+        case "commandW": return await commandWChecks(c) // ⌘W closes what is in front: a popover, a sheet, a panel, then a file or tab
+        case "menus": return await menuChecks(c) // the right-click menus, the menu bar's commands, Close Tab
         case "agentsSettings": return await agentsSettingsChecks() // Settings › Agents with made-up agents: rows, a scheduled update, empty
         case "notifications":
             notificationsMenuChecks()
