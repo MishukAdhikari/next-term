@@ -636,10 +636,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         // Tab and Return through every dialog's buttons, with Keyboard navigation off as it is by default (DialogKeys).
         MainActor.assumeIsolated { DialogKeys.install() }
-        MainActor.assumeIsolated { PanelWindowKeys.install() } // File and Window keys in a panel never reach the project behind
-        MainActor.assumeIsolated { SecureKeyboard.start() } // Secure Keyboard Entry: the toggle, and on at a password
         RemotePoller.shared.start() // status of remote tabs, from their hosts
         followAgentSpinner()
+        MainActor.assumeIsolated { PanelWindowKeys.install() } // File and Window keys in a panel never reach the project behind
+        MainActor.assumeIsolated { SecureKeyboard.start() } // Secure Keyboard Entry: the toggle, and on at a password
         // Claude Code's IDE link, before the first tab so every tab can use it.
         if shareWithClaude { startClaudeLink() }
         if shareWithCopilot { startCopilotLink() } // Copilot CLI's, in CopilotIDE.swift
