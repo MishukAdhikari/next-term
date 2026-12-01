@@ -48,6 +48,7 @@ extension ImportVSCode {
             "workbench.action.terminal.clear": "clearBuffer:",
             "workbench.action.toggleSidebarVisibility": "toggleProjectSidebar:",
             "workbench.files.action.showActiveFileInExplorer": "revealInSidebar:",
+            "workbench.view.explorer": "focusProjectSidebar:",
             "workbench.action.toggleSidebarPosition": "toggleSidebarSide:",
             "workbench.action.terminal.toggleTerminal": "toggleEditorFocus:",
             "workbench.action.togglePanel": "toggleTerminalCollapsed:",

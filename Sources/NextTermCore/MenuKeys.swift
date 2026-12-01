@@ -28,7 +28,7 @@ public enum MenuKeys {
             "moveLineDown:": ctrlCmd(down), "clearBuffer:": cmd("k"), "goToHeading:": shiftCmd("o"),
             "forgetSuggestion:": shiftCmd("\u{8}"),
             // View
-            "toggleProjectSidebar:": cmd("b"), "toggleEditorFocus:": KeyChord(key: "`", control: true), "toggleTerminalCollapsed:": cmd("j"),
+            "toggleProjectSidebar:": cmd("b"), "focusProjectSidebar:": shiftCmd("e"), "toggleHiddenFiles:": shiftCmd("."), "toggleEditorFocus:": KeyChord(key: "`", control: true), "toggleTerminalCollapsed:": cmd("j"),
             "toggleWindowColumnExpanded:": ctrlCmd("s"), "toggleWindowColumn:": KeyChord(key: "s", command: true, shift: true, control: true),
             "showChanges:": optCmd("g"), "toggleSoftWrap:": optCmd("w"), "toggleUnifiedDiffs:": ctrlCmd("u"),
             "toggleBlameAnnotations:": KeyChord(key: "a", command: true, shift: true, control: true),

@@ -1988,6 +1988,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return terminalTabs.listSide != nil // a second line for the list's rows: the bar has none
         }
         if item.action == #selector(toggleSidebarSingleClick(_:)) { item.state = sidebarSingleClickOpens ? .on : .off }
+        if item.action == #selector(toggleHiddenFiles(_:)) { item.state = Preferences.showsHiddenFiles ? .on : .off }
         if item.action == #selector(toggleProjectColors(_:)) { item.state = ProjectColorStore.isShown ? .on : .off }
         if item.action == #selector(toggleWindowColumn(_:)) { item.title = showsWindowColumn ? "Hide Window Column" : "Show Window Column" }
         if item.action == #selector(toggleWindowColumnExpanded(_:)) {
@@ -2780,6 +2781,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // goes, then a submenu per kind of setting, so the menu reads at a glance. Keys work in submenus as anywhere.
         // Built as each place's right-click builds them (LayoutItems), so the two can't differ.
         view.addItem(LayoutItems.projectSidebar(target: nil)) // title follows the state
+        // Gives the file tree the keyboard (showing the sidebar if hidden); Escape there gives it back. VS Code's key.
+        item(view, "Focus Project Sidebar", #selector(TerminalWindowController.focusProjectSidebar(_:)), "e", [.command, .shift])
+        // Finder's key: what the tree leaves out (.git, .DS_Store, the patterns in Settings) is listed while it is on.
+        item(view, "Show Hidden Files", #selector(toggleHiddenFiles(_:)), ".", [.command, .shift], target: self)
         item(view, "Focus Editor", #selector(TerminalWindowController.toggleEditorFocus(_:)), "`", [.control]) // title follows the focus
         view.addItem(LayoutItems.terminalCollapse(target: nil)) // title follows the state
         // The window column at the window's outer edge, while two or more windows are open; also Settings › General.

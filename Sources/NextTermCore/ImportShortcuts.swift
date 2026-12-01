@@ -47,6 +47,7 @@ public enum ImportShortcuts {
             "moveLineDown:": "Move Line Down",
             "clearBuffer:": "Clear Buffer",
             "toggleProjectSidebar:": "Hide or Show Project Sidebar",
+            "focusProjectSidebar:": "Focus Project Sidebar",
             "toggleEditorFocus:": "Focus Editor or Terminal",
             "toggleTerminalCollapsed:": "Collapse Terminal",
             "revealInSidebar:": "Show File in Project Sidebar",

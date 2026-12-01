@@ -20,10 +20,20 @@ public struct FileHiding: Sendable {
 
     public let root: String
     let patterns: [Pattern]
+    /// Show Hidden Files (⇧⌘., as in Finder): nothing is left out, not even the names every tree hides (.git, .DS_Store).
+    public let revealsAll: Bool
 
     public init(patterns: [String], root: String) {
         self.root = root.count > 1 && root.hasSuffix("/") ? String(root.dropLast()) : root
         self.patterns = patterns.compactMap(Self.pattern)
+        revealsAll = false
+    }
+
+    /// Hides nothing below `root` (Show Hidden Files).
+    public init(revealingAllBelow root: String) {
+        self.root = root.count > 1 && root.hasSuffix("/") ? String(root.dropLast()) : root
+        patterns = []
+        revealsAll = true
     }
 
     public var isEmpty: Bool { patterns.isEmpty }
@@ -115,7 +125,7 @@ public struct FileHiding: Sendable {
 
     /// Whether the sidebar leaves out this file or folder (`path` absolute, below the root).
     public func hides(_ path: String, isDirectory: Bool) -> Bool {
-        guard !patterns.isEmpty else { return false }
+        guard !revealsAll, !patterns.isEmpty else { return false }
         let prefix = root == "/" ? "/" : root + "/"
         guard path.hasPrefix(prefix), path.count > prefix.count else { return false }
         let relative = Array(path.dropFirst(prefix.count))

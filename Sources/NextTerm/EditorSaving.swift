@@ -15,6 +15,12 @@ extension Preferences {
         set { UserDefaults.standard.set(newValue, forKey: "insertFinalNewline") }
     }
 
+    /// View › Show Hidden Files (⇧⌘., as in Finder): the project sidebar lists what it leaves out otherwise.
+    static var showsHiddenFiles: Bool {
+        get { UserDefaults.standard.bool(forKey: "sidebarShowsHiddenFiles") }
+        set { UserDefaults.standard.set(newValue, forKey: "sidebarShowsHiddenFiles") }
+    }
+
     /// Patterns the project sidebar hides, as FileHiding reads them.
     static var hiddenFilePatterns: [String] {
         get { UserDefaults.standard.stringArray(forKey: "hiddenFilePatterns") ?? [] }
@@ -26,6 +32,12 @@ extension Preferences {
 }
 
 extension AppDelegate {
+    /// View › Show Hidden Files: every project sidebar lists its folders again, with or without what it hides.
+    @objc func toggleHiddenFiles(_ sender: Any?) {
+        Preferences.showsHiddenFiles.toggle()
+        controllers.forEach { $0.sidebar.reloadAll() }
+    }
+
     /// Sets the hidden patterns and lists every project sidebar's folders again.
     func setHiddenFilePatterns(_ patterns: [String]) {
         Preferences.hiddenFilePatterns = patterns
@@ -36,6 +48,7 @@ extension AppDelegate {
 extension ProjectSidebarView {
     /// What the tree leaves out by pattern, against the folder it shows (nil: nothing).
     var fileHiding: FileHiding? {
+        if Preferences.showsHiddenFiles, let root { return FileHiding(revealingAllBelow: root.path) }
         let patterns = Preferences.hiddenFilePatterns
         guard let root, !patterns.isEmpty else { return nil }
         return FileHiding(patterns: patterns, root: root.path)
