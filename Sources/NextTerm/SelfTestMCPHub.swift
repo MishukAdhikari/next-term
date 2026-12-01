@@ -115,6 +115,7 @@ extension SelfTest {
               "MCP hub: an agent in a folder the server isn't for gets Next Term's own tools and no catalog", "\(toolNames(elsewhere[2]).count) tools")
 
         await mcpHubRemoteChecks(c, folder: inScope, userFile: userFile, initialize: initialize)
+        await mcpHubModernChecks(c, folder: inScope, userFile: userFile, initialize: initialize)
 
         check(agentConfigDigests() == configs, "MCP hub: no agent's config file changed")
     }
@@ -156,6 +157,9 @@ extension SelfTest {
         check(seen.map(\.method).prefix(4) == ["initialize", "notifications/initialized", "tools/list", "tools/call"]
                 && seen.dropFirst().allSatisfy { $0.headers["mcp-session-id"] != nil && $0.headers["user-agent"]?.hasPrefix("NextTerm/") == true },
               "MCP hub: the app speaks Streamable HTTP to it, with one session", seen.map(\.method).joined(separator: ", "))
+        // A server of the earlier era is never asked what it speaks: its initialize was answered.
+        check(!seen.contains { $0.method == "server/discover" }, "MCP hub: a server that answers initialize gets no server/discover",
+              seen.map(\.method).joined(separator: ", "))
         check(resultText(answers[3]).contains("Settings › MCP Servers"), "MCP hub: a 401 tells the agent where the user checks the key",
               resultText(answers[3]))
         check(resultText(answers[4]).contains("\"running\""), "MCP hub: mcp_servers lists the remote server running", resultText(answers[4]))
@@ -180,6 +184,67 @@ extension SelfTest {
               "MCP hub: Settings shows the remote servers ready and failed, with why", "\(String(describing: ran)) \(String(describing: refused))")
         await reconnectChecks(c, open: open, folder: folder, userFile: userFile, initialize: initialize)
         for name in ["remote", "locked", "asks"] { _ = MCPHubScope.save(.remove(name), to: userFile, place: .user) }
+    }
+
+    /// A server at a URL that speaks only MCP 2026-07-28 (MCPHubFakeRemote's `.modernOnly`): it refuses initialize, so the
+    /// app asks it server/discover and speaks 2026-07-28 to it, with no session. An agent's bridge reaches its tools through
+    /// the app, a marked argument goes as its header, Settings shows it running, and the Add-server sheet's probe reaches
+    /// it too and finds no sign-in to ask for.
+    private static func mcpHubModernChecks(_ c: TerminalWindowController, folder: URL, userFile: String, initialize: [String: Any]) async {
+        guard let modern = try? MCPHubFakeRemote() else { return check(false, "MCP hub: the 2026-07-28 fake listens on this Mac") }
+        defer { modern.stop() }
+        modern.era = .modernOnly
+        _ = MCPHubScope.save(.set(.remote("modern", url: modern.url.absoluteString, projects: .only([canonicalPath(folder.path)]))),
+                             to: userFile, place: .user)
+        defer { _ = MCPHubScope.save(.remove("modern"), to: userFile, place: .user) }
+        let answers = await bridgeInTab(c, folder: folder, requests: [
+            initialize,
+            ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "mcp_call", "arguments": ["server": "modern", "tool": "echo"]]],
+            ["jsonrpc": "2.0", "id": 3, "method": "tools/call",
+             "params": ["name": "mcp_call", "arguments": ["server": "modern", "tool": "region", "arguments": ["region": "eu"]]]],
+        ], name: "modern", userFile: userFile)
+        let seen = modern.seen
+        let methods = seen.map(\.method)
+        check(resultText(answers[2]) == "hello from remote" && resultText(answers[3]) == "in eu",
+              "MCP hub: an agent reaches a server that speaks only 2026-07-28 through the app",
+              resultText(answers[2]) + " | " + resultText(answers[3]))
+        check(methods.prefix(3) == ["initialize", "server/discover", "tools/list"] && methods.contains("tools/call")
+                && !methods.contains("notifications/initialized") && seen.allSatisfy { $0.headers["mcp-session-id"] == nil }
+                && seen.dropFirst().allSatisfy { $0.headers["mcp-protocol-version"] == "2026-07-28" && $0.headers["mcp-method"] == $0.method },
+              "MCP hub: after a refused initialize the app asks server/discover and speaks 2026-07-28, with no session",
+              methods.joined(separator: ", "))
+        // badheader's mark is on a number, which MCP doesn't allow: it is left out, so 7 of the fake's 8 tools.
+        let ran = MCPHubControl.lastRuns[MCPHubOverview.runKey(list: userFile, server: "modern")]
+        check(ran == MCPHubOverview.Run(failure: nil, tools: 7), "MCP hub: Settings shows the 2026-07-28 server running with its tools",
+              "\(String(describing: ran))")
+
+        // The Add-server sheet's probe, as the user types the URL: it reaches the server the same way, with no sign-in asked.
+        let savedProjects = MCPServersSettingsView.projectsForTest, savedAgents = MCPHubAgentServers.sourcesForTest
+        MCPServersSettingsView.projectsForTest = []
+        MCPHubAgentServers.sourcesForTest = []
+        let view = MCPServersSettingsView(frame: NSRect(x: 0, y: 0, width: 620, height: 560))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderFront(nil)
+        defer {
+            (view.sheet as? MCPServerSheet)?.cancel()
+            window.orderOut(nil)
+            MCPServersSettingsView.projectsForTest = savedProjects
+            MCPHubAgentServers.sourcesForTest = savedAgents
+        }
+        view.show(0)
+        view.add()
+        guard let add = view.sheet as? MCPServerSheet else { return check(false, "MCP hub: Add opens its sheet") }
+        func probed() -> [String] { modern.seen.filter { $0.headers["user-agent"] == "NextTerm/probe" }.map(\.method) }
+        add.nameField.stringValue = "modern"
+        add.kind.selectedSegment = 1
+        add.runsField.stringValue = modern.url.absoluteString
+        add.refresh()
+        let reached = await wait(15) { probed().contains("tools/list") }
+        check(reached && probed() == ["initialize", "server/discover", "tools/list"] && !add.offersSignIn,
+              "MCP hub: the Add-server sheet's probe reaches a server that speaks only 2026-07-28, and asks for no sign-in",
+              probed().joined(separator: ", "))
     }
 
     /// A server out of reach is tried again on its own (MCPHubReconnectControl): it goes away, an agent's call can't reach

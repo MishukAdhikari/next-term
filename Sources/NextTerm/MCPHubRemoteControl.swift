@@ -13,7 +13,8 @@ import NextTermCore
 ///   server: the panel names the server and its URL, offers "Allow for this session" for the agent's session, and a
 ///   grant answers the session's later needs with no panel. A need that outlasts its call while the user decides is
 ///   told so; an approval that comes later is kept two minutes for that agent's next need of the server.
-/// - **One connection per server**, shared by every agent: one Mcp-Session-Id, and one sign-in (MCPHubSignIns).
+/// - **One connection per server**, shared by every agent: one Mcp-Session-Id (none for a server that speaks only MCP
+///   2026-07-28, which keeps no sessions; its era is learned per connection, MCPHubRemote), and one sign-in (MCPHubSignIns).
 /// - **State.** Each need's end is Settings › MCP Servers' state for the server (MCPHubControl.lastRuns), and its tool
 ///   list, when it changed, the cached one the next sessions' direct tools are made from (MCPHubManifest).
 ///

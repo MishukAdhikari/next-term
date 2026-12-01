@@ -19,6 +19,19 @@ import Darwin
 ///   token's audience); any other request gets a 401 naming the server's resource metadata. With `insufficientScopeFor`,
 ///   a call to that tool without the `files:write` scope gets a 403 `insufficient_scope`.
 ///
+/// - `era`: which MCP it speaks. `.legacy` (the default) is all of the above. `.modernOnly` speaks only 2026-07-28: it
+///   refuses `initialize` (`refuseInitialize`), answers `server/discover` as Next Term's own door does, checks every
+///   POST as the door does (RemoteAccessModern.era) and more strictly (the `_meta` version and capabilities, the
+///   `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers), keeps no session, answers GET and DELETE 405, a body
+///   with no method or no id 400, and a method it doesn't have 404 -32601. Its streams carry progress and no ping,
+///   unless `strayPing`. It also has `again`, `ask`, `region`, `badheader` and `héllo` (see `modernTools`).
+///   `.dualEra` is `.legacy`, and serves a 2026-07-28 request (`server/discover`, or one with the version in `_meta`)
+///   as `.modernOnly` does.
+/// - `refuseInitialize`: how `initialize` is refused, in any era (`.modernOnly` refuses with an empty 400 when it's nil).
+/// - `discoverAsLegacy`: how a `.legacy` fake answers `server/discover`, each the way a server of the earlier era might.
+/// - `legacyCallResult`, `legacyCallRefusal`: a `.legacy` fake's `tools/call` answered with this result, or refused with
+///   a 400 and this body, whatever the tool.
+///
 /// `seen` keeps each request's method and headers (names lowercased), for the tests to look at.
 public final class MCPHubFakeRemote: @unchecked Sendable {
     public struct Seen: Sendable {
@@ -42,6 +55,57 @@ public final class MCPHubFakeRemote: @unchecked Sendable {
     /// Answers whatever comes first with a plain-text HTTP error and closes: an https request's handshake fails at
     /// once, as against a port that doesn't speak TLS.
     public var plainTextOnly = false
+
+    public enum Era: Sendable { case legacy, modernOnly, dualEra }
+
+    /// How `initialize` is refused.
+    public enum Refusal: Sendable {
+        /// 400 with no body.
+        case badRequest
+        /// 400 with an HTML page.
+        case badRequestHTML
+        /// 400 with an `UnsupportedProtocolVersionError` naming the 2026-07-28 versions.
+        case unsupportedVersion
+        /// 404 with a JSON-RPC -32601.
+        case methodNotFound
+        /// 405 with no body.
+        case notAllowed
+        /// 200 with a JSON-RPC -32601.
+        case errorAnswer
+        /// 500 with no body.
+        case serverError
+    }
+
+    /// How a server of the earlier era answers `server/discover`, a method it doesn't know.
+    public enum LegacyDiscover: Sendable {
+        /// 200 with a JSON-RPC -32601.
+        case methodNotFound
+        /// 400 with a line of text.
+        case badRequestText
+        /// 400 with the JSON-RPC -32000 a session server sends a request with no session.
+        case noSession
+        /// 404 with no body.
+        case notFound
+        /// 500 with no body.
+        case serverError
+        /// No answer for `slowSeconds`, then the connection closed.
+        case hang
+    }
+
+    public var era: Era = .legacy
+    public var refuseInitialize: Refusal?
+    public var discoverAsLegacy: LegacyDiscover?
+    public var legacyCallResult: [String: Any]?
+    public var legacyCallRefusal: Data?
+    /// A modern stream carries a ping of the server's own, which a 2026-07-28 client must not answer.
+    public var strayPing = false
+    /// The header `region`'s `region` argument is mirrored as (`Mcp-Param-<this>`); changed mid-run, the list says so
+    /// and a call still sending the old one gets a -32020.
+    public var regionHeader = "Region"
+    /// The `ttlMs` a modern list carries.
+    public var listTTL = 0
+    /// How many times `again` asks to be asked again before it finishes.
+    public var againRounds = 1
 
     private let lock = NSLock()
     private var listener: Int32 = -1
@@ -175,7 +239,12 @@ public final class MCPHubFakeRemote: @unchecked Sendable {
         if let bearer, headers["authorization"] != "Bearer \(bearer)" {
             return send(fd, status: "401 Unauthorized", headers: keyChallenge.map { ["WWW-Authenticate": $0] } ?? [:], body: "")
         }
+        if isModern(message, method: method) { return serveModern(fd, verb: verb, headers: headers, body: body, message: message) }
         guard verb == "POST" else { return send(fd, status: verb == "DELETE" ? "200 OK" : "405 Method Not Allowed", headers: [:], body: "") }
+        if method == "initialize", let refusal = refuseInitialize { return refuse(fd, refusal, id: message["id"]) }
+        if method == "server/discover", era == .legacy, let discoverAsLegacy {
+            return answerDiscover(fd, discoverAsLegacy, id: message["id"])
+        }
         var extra: [String: String] = [:]
         if sessions {
             if method == "initialize" {
@@ -210,16 +279,8 @@ public final class MCPHubFakeRemote: @unchecked Sendable {
                 ["name": "slow", "description": "Answers late", "inputSchema": ["type": "object"]],
             ]]
         case "tools/call":
-            let arguments = params["arguments"] as? [String: Any] ?? [:]
-            switch params["name"] as? String {
-            case "echo":
-                result = ["content": [["type": "text", "text": "hello from remote"]], "structuredContent": ["said": arguments["say"] ?? ""]]
-            case "big": result = ["content": [["type": "text", "text": String(repeating: "a", count: 300_000)]]]
-            case "slow":
-                Thread.sleep(forTimeInterval: slowSeconds)
-                result = ["content": [["type": "text", "text": "late"]]]
-            default: result = ["content": [["type": "text", "text": "no such tool"]], "isError": true]
-            }
+            if let legacyCallRefusal { return sendJSON(fd, status: "400 Bad Request", legacyCallRefusal) }
+            result = legacyCallResult ?? call(params["name"] as? String, arguments: params["arguments"] as? [String: Any] ?? [:])
         default:
             return answer(fd, ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "no \(method)"]], extra: extra)
         }
@@ -234,6 +295,177 @@ public final class MCPHubFakeRemote: @unchecked Sendable {
             return send(fd, status: "200 OK", headers: all, body: text)
         }
         answer(fd, reply, extra: extra)
+    }
+
+    /// The answer to one of the tools every era has.
+    private func call(_ name: String?, arguments: [String: Any]) -> [String: Any] {
+        switch name {
+        case "echo":
+            return ["content": [["type": "text", "text": "hello from remote"]], "structuredContent": ["said": arguments["say"] ?? ""]]
+        case "big": return ["content": [["type": "text", "text": String(repeating: "a", count: 300_000)]]]
+        case "slow":
+            Thread.sleep(forTimeInterval: slowSeconds)
+            return ["content": [["type": "text", "text": "late"]]]
+        default: return ["content": [["type": "text", "text": "no such tool"]], "isError": true]
+        }
+    }
+
+    // MARK: 2026-07-28
+
+    /// The tools a `.modernOnly` fake adds: `again` (asks to be asked again with its `requestState`, `againRounds`
+    /// times), `ask` (asks for the user's input, `elicitation/create`), `region` (its `region` argument mirrored as a
+    /// header, `regionHeader`), `badheader` (a mirrored header on a number, which a client must leave out) and `héllo`
+    /// (a name that isn't ASCII). A call to `needs`, which isn't listed, is refused with a -32021 (a client capability
+    /// Next Term doesn't declare), and one to `invalid` with a -32602 (bad params).
+    public var modernTools: [[String: Any]] {
+        [
+            ["name": "again", "description": "Asks to be asked again", "inputSchema": ["type": "object"]],
+            ["name": "ask", "description": "Asks the user", "inputSchema": ["type": "object"]],
+            ["name": "region", "description": "Runs in a region",
+             "inputSchema": ["type": "object", "properties": ["region": ["type": "string", "x-mcp-header": regionHeader]]]],
+            ["name": "badheader", "description": "A header on a number",
+             "inputSchema": ["type": "object", "properties": ["count": ["type": "number", "x-mcp-header": "Count"]]]],
+            ["name": "héllo", "description": "Says bonjour", "inputSchema": ["type": "object"]],
+        ]
+    }
+
+    /// Whether a request goes to the 2026-07-28 server: always for `.modernOnly`; for `.dualEra`, `server/discover`
+    /// and a request with the version in `_meta`.
+    private func isModern(_ message: [String: Any], method: String) -> Bool {
+        switch era {
+        case .legacy: return false
+        case .modernOnly: return true
+        case .dualEra:
+            let meta = (message["params"] as? [String: Any])?["_meta"] as? [String: Any]
+            return method == "server/discover" || meta?[MCPWire.protocolVersionKey] != nil
+        }
+    }
+
+    private func serveModern(_ fd: Int32, verb: String, headers: [String: String], body: Data, message: [String: Any]) {
+        guard verb == "POST" else { return send(fd, status: "405 Method Not Allowed", headers: [:], body: "") }
+        let id = message["id"]
+        func refused(_ code: Int, _ text: String, status: String = "400 Bad Request") {
+            sendJSON(fd, status: status, MCPWire.error(id: id, code: code, message: text))
+        }
+        if headers["mcp-session-id"] != nil { return refused(-32600, "Bad Request: this server keeps no sessions") }
+        guard let method = message["method"] as? String else { return refused(-32600, "Bad Request: not a request") }
+        if method == "initialize" { return refuse(fd, refuseInitialize ?? .badRequest, id: id) }
+        guard id != nil else { return refused(-32600, "Bad Request: no notifications over HTTP") }
+        let params = message["params"] as? [String: Any] ?? [:]
+        let meta = params["_meta"] as? [String: Any] ?? [:]
+        guard meta[MCPWire.protocolVersionKey] is String else { return refused(-32602, "Invalid params: no protocol version in _meta") }
+        guard meta[MCPWire.clientCapabilitiesKey] is [String: Any] else {
+            return refused(-32602, "Invalid params: no client capabilities in _meta")
+        }
+        switch RemoteAccessModern.era(body, version: headers["mcp-protocol-version"], method: headers["mcp-method"], name: headers["mcp-name"]) {
+        case .refused(let answer, _): return sendJSON(fd, status: "400 Bad Request", answer)
+        case .legacy:
+            return sendJSON(fd, status: "400 Bad Request",
+                            MCPWire.error(id: id, code: MCPWire.unsupportedVersion, message: "Unsupported protocol version",
+                                          data: ["supported": MCPWire.modernVersions, "requested": meta[MCPWire.protocolVersionKey] ?? ""]))
+        case .modern: break
+        }
+        guard headers["mcp-protocol-version"] != nil, headers["mcp-method"] != nil else {
+            return refused(MCPWire.headerMismatch, "Header mismatch: MCP-Protocol-Version and Mcp-Method are required")
+        }
+        let serverVersion = "1"
+        switch method {
+        case "server/discover":
+            sendJSON(fd, status: "200 OK", RemoteAccessModern.discover(id: id!, instructions: "", serverVersion: serverVersion))
+        case "tools/list":
+            let tools = [
+                ["name": "echo", "description": "Says hello back", "inputSchema": ["type": "object"]],
+                ["name": "big", "description": "A long answer", "inputSchema": ["type": "object"]],
+                ["name": "slow", "description": "Answers late", "inputSchema": ["type": "object"]],
+            ] + modernTools
+            var shaped = RemoteAccessModern.shape(MCPWire.encode(["jsonrpc": "2.0", "id": id!, "result": ["tools": tools]]),
+                                                  method: method, serverVersion: serverVersion)
+            if listTTL != 0, var reply = (try? JSONSerialization.jsonObject(with: shaped)) as? [String: Any],
+               var result = reply["result"] as? [String: Any] {
+                result["ttlMs"] = listTTL
+                reply["result"] = result
+                shaped = MCPWire.encode(reply)
+            }
+            sendJSON(fd, status: "200 OK", shaped)
+        case "tools/call":
+            guard let name = params["name"] as? String, headers["mcp-name"] != nil else {
+                return refused(MCPWire.headerMismatch, "Header mismatch: Mcp-Name is required")
+            }
+            let arguments = params["arguments"] as? [String: Any] ?? [:]
+            let result: [String: Any]
+            switch name {
+            case "again":
+                let round = (params["requestState"] as? String).flatMap { Int($0.dropFirst("round-".count)) } ?? 0
+                if round >= againRounds {
+                    result = ["content": [["type": "text", "text": "done after \(round)"]], "resultType": "complete"]
+                } else {
+                    result = ["resultType": "input_required", "requestState": "round-\(round + 1)"]
+                }
+            case "ask":
+                result = ["resultType": "input_required", "requestState": "asked",
+                          "inputRequests": ["confirm": ["method": "elicitation/create",
+                                                        "params": ["message": "Go on?", "requestedSchema": ["type": "object"]]]]]
+            case "region":
+                let sent = headers["mcp-param-" + regionHeader.lowercased()].map(MCPWire.decodeHeaderValue)
+                guard let wanted = arguments["region"] as? String, sent == wanted else {
+                    return refused(MCPWire.headerMismatch, "Header mismatch: Mcp-Param-\(regionHeader) does not match the region argument")
+                }
+                result = ["content": [["type": "text", "text": "in \(wanted)"]]]
+            case "needs":
+                return refused(MCPWire.missingCapability, "Missing required client capability: sampling")
+            case "invalid":
+                return refused(-32602, "Invalid params: invalid takes no arguments")
+            case "badheader": result = ["content": [["type": "text", "text": "counted"]]]
+            case "héllo": result = ["content": [["type": "text", "text": "bonjour"]]]
+            default: result = call(name, arguments: arguments)
+            }
+            let reply = RemoteAccessModern.shape(MCPWire.encode(["jsonrpc": "2.0", "id": id!, "result": result]),
+                                                 method: method, serverVersion: serverVersion)
+            // shape marks every result complete: one that asks for more keeps its own resultType.
+            let answer = result["resultType"] as? String == "input_required"
+                ? MCPWire.encode(["jsonrpc": "2.0", "id": id!, "result": result]) : reply
+            guard stream else { return sendJSON(fd, status: "200 OK", answer) }
+            var events: [Data] = [MCPWire.encode(["jsonrpc": "2.0", "method": "notifications/progress", "params": ["progress": 1]])]
+            if strayPing { events.append(MCPWire.encode(["jsonrpc": "2.0", "id": "server-1", "method": "ping"])) }
+            events.append(answer)
+            let text = events.map { "event: message\ndata: " + String(decoding: $0, as: UTF8.self) + "\n\n" }.joined()
+            send(fd, status: "200 OK", headers: ["Content-Type": "text/event-stream"], body: text)
+        default:
+            refused(MCPWire.methodNotFound, "Method not found: \(method)", status: "404 Not Found")
+        }
+    }
+
+    private func refuse(_ fd: Int32, _ refusal: Refusal, id: Any?) {
+        switch refusal {
+        case .badRequest: send(fd, status: "400 Bad Request", headers: [:], body: "")
+        case .badRequestHTML:
+            send(fd, status: "400 Bad Request", headers: ["Content-Type": "text/html"], body: "<html><body>Bad Request</body></html>")
+        case .unsupportedVersion:
+            sendJSON(fd, status: "400 Bad Request", MCPWire.error(id: id, code: MCPWire.unsupportedVersion, message: "Unsupported protocol version",
+                                                                 data: ["supported": MCPWire.modernVersions]))
+        case .methodNotFound:
+            sendJSON(fd, status: "404 Not Found", MCPWire.error(id: id, code: MCPWire.methodNotFound, message: "Method not found: initialize"))
+        case .notAllowed: send(fd, status: "405 Method Not Allowed", headers: [:], body: "")
+        case .errorAnswer:
+            sendJSON(fd, status: "200 OK", MCPWire.error(id: id, code: MCPWire.methodNotFound, message: "Method not found: initialize"))
+        case .serverError: send(fd, status: "500 Internal Server Error", headers: [:], body: "")
+        }
+    }
+
+    private func answerDiscover(_ fd: Int32, _ way: LegacyDiscover, id: Any?) {
+        switch way {
+        case .methodNotFound: sendJSON(fd, status: "200 OK", MCPWire.error(id: id, code: MCPWire.methodNotFound, message: "no server/discover"))
+        case .badRequestText: send(fd, status: "400 Bad Request", headers: ["Content-Type": "text/plain"], body: "Bad Request")
+        case .noSession:
+            sendJSON(fd, status: "400 Bad Request", MCPWire.error(id: nil, code: -32000, message: "Bad Request: No valid session ID provided"))
+        case .notFound: send(fd, status: "404 Not Found", headers: [:], body: "")
+        case .serverError: send(fd, status: "500 Internal Server Error", headers: [:], body: "")
+        case .hang: Thread.sleep(forTimeInterval: slowSeconds)
+        }
+    }
+
+    private func sendJSON(_ fd: Int32, status: String, _ data: Data) {
+        send(fd, status: status, headers: ["Content-Type": "application/json"], body: String(decoding: data, as: UTF8.self))
     }
 
     private func answer(_ fd: Int32, _ message: [String: Any], extra: [String: String]) {

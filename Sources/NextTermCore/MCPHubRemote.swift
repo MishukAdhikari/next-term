@@ -5,8 +5,26 @@ import Foundation
 /// server, so one connection (one Mcp-Session-Id) serves every agent, and its keys never leave the app: each need is
 /// given the URL and headers with `${secret:NAME}` already filled in (`Endpoint`), used for that need and kept nowhere.
 ///
-/// - **Sessions.** The Mcp-Session-Id the server gives at initialize goes with every later request; a 404 to one
-///   means the server ended it, so Next Term starts a new one and asks once more.
+/// - **Two eras.** A server is started as before, with `initialize`; only when it refuses that (an HTTP 400, 404 or
+///   405, a JSON-RPC error, or a 2026-07-28 version in its answer) is it asked `server/discover`, and spoken to in
+///   2026-07-28 when that names a version both sides speak. Every server that works today so sees the same requests
+///   as before, and one that speaks both eras stays on the earlier one, which isn't deprecated. MCP lets a client try
+///   2026-07-28 first; that order isn't taken, on purpose: it would add a request to every server users have now.
+///   Every era rule is MCPClientDialect's; this class only asks it.
+/// - **Sessions** (the earlier era). The Mcp-Session-Id the server gives at initialize goes with every later request;
+///   a 404 to one means the server ended it, so Next Term starts a new one and asks once more.
+/// - **2026-07-28.** No session, no `initialized` notice, and nothing posted but requests: each carries its version,
+///   Next Term's identity and capabilities (none) in `_meta`, and the MCP-Protocol-Version, Mcp-Method and Mcp-Name
+///   headers, which a header of the server's own by those names never replaces. A server's own requests in a stream
+///   aren't answered. A refusal shaped like the earlier era's (a 400 with no 2026-07-28 error, a 404 that isn't "no
+///   such method") starts the connection again from `initialize`, once. A result that asks only to be asked again (its
+///   `requestState`) is, up to three times; one that asks for the user's input is a sentence for the agent, since
+///   Next Term doesn't pass that on. A tool parameter marked `x-mcp-header` goes as an `Mcp-Param-*` header too, and a
+///   tool whose marks break MCP's rules is left out of the list. The earlier era and local servers ignore the marks,
+///   as MCP allows.
+///   Its tool list is kept as long as its `ttlMs` says, up to the five minutes any list is, but never under ten
+///   seconds: MCP asks a client to keep to `ttlMs`, and the floor softens that on purpose, so a server that says 0
+///   doesn't cost a tools/list on every call.
 /// - **Versions.** Next Term offers its newest MCP version and speaks the one the server answers, if it knows it,
 ///   sending it as MCP-Protocol-Version from then on; one it doesn't know ends the start (MCP's lifecycle).
 /// - **Limits.** As a local server's (MCPHubUpstream.Limits): 30 seconds to start, 50 for a call, 32 MB an answer.
@@ -50,11 +68,29 @@ public final class MCPHubRemote: @unchecked Sendable {
 
         public let text: String
         public let kind: Kind
+        /// The HTTP answer that refused the request, its status and body, for the era rules (MCPClientDialect). Not
+        /// part of `==`.
+        let refusal: (status: Int, body: Data)?
+        /// A 2026-07-28 request refused the way a server of the earlier era refuses: the connection is started again
+        /// from `initialize`, once, as for an ended session. Not part of `==`.
+        let stale: Bool
 
         public init(_ text: String, kind: Kind = .other) {
+            self.init(text, kind: kind, refusal: nil)
+        }
+
+        init(_ text: String, kind: Kind = .other, refusal: (status: Int, body: Data)?, stale: Bool = false) {
             self.text = text
             self.kind = kind
+            self.refusal = refusal
+            self.stale = stale
         }
+
+        public static func == (lhs: Failure, rhs: Failure) -> Bool { lhs.text == rhs.text && lhs.kind == rhs.kind }
+
+        /// Whether the connection is started again and the need asked once more: an ended session, or a 2026-07-28
+        /// server that answered as one of the earlier era.
+        var isRestart: Bool { self == MCPHubRemote.expired || stale }
     }
 
     /// How long a tool list is used before it is asked for again.
@@ -71,9 +107,14 @@ public final class MCPHubRemote: @unchecked Sendable {
     private let starting = NSLock()
     private var started = false
     private var sessionID: String?
-    private var version: String?
+    /// The era and version it is spoken to in, once started: kept here only, for this connection.
+    private var era: MCPClientDialect.Era?
     private var listed: [[String: Any]]?
     private var listedAt = Date.distantPast
+    /// The parameters each listed tool wants mirrored as headers (2026-07-28 only), by tool name.
+    private var mirrors: [String: [MCPClientDialect.HeaderParam]] = [:]
+    /// How long the list may be kept, as a 2026-07-28 server's `ttlMs` said; nil for `listLife`.
+    private var listTTL: TimeInterval?
     private var lastFailure: String?
     private var nextID = 1
 
@@ -171,15 +212,17 @@ public final class MCPHubRemote: @unchecked Sendable {
         if let fresh = freshList() { return .success(fresh) }
         let until = min(deadline, Date().addingTimeInterval(limits.start))
         var result = list(endpoint, until: until)
-        if case .failure(let failure) = result, failure == Self.expired {
+        if case .failure(let failure) = result, failure.isRestart {
             reset()
             result = list(endpoint, until: until)
         }
         lock.lock()
         switch result {
-        case .success(let tools):
-            listed = tools
+        case .success(let listing):
+            listed = listing.tools
             listedAt = Date()
+            mirrors = listing.mirrors
+            listTTL = listing.ttl
             lastFailure = nil
         case .failure(let failure):
             lastFailure = failure == Self.expired ? "\(name) ended Next Term's session twice in a row." : failure.text
@@ -187,52 +230,106 @@ public final class MCPHubRemote: @unchecked Sendable {
             listed = nil
         }
         lock.unlock()
-        if case .failure(let failure) = result, failure == Self.expired {
+        switch result {
+        case .success(let listing): return .success(listing.tools)
+        case .failure(let failure) where failure == Self.expired:
             return .failure(Failure("\(name) ended Next Term's session twice in a row; try again in a moment."))
+        case .failure(let failure): return .failure(failure)
         }
-        return result
     }
 
-    /// Calls one of its tools: the result object it answered (content, isError, structuredContent), as it is.
+    /// Calls one of its tools: the result object it answered (content, isError, structuredContent), as it is, and only
+    /// ever a complete one. A 2026-07-28 server that asks only to be asked again (its `requestState`) is, with a new
+    /// id, up to MCPClientDialect.mrtrRounds times, all within `deadline`; one that asks for more is a sentence.
+    /// The parameters its list marks `x-mcp-header` go as `Mcp-Param-*` headers too, and a -32020 to them (the list
+    /// changed since) lists its tools again and sends the call once more, once: a server refuses that before the tool
+    /// runs, so it never runs twice.
     public func call(_ tool: String, arguments: [String: Any], endpoint: Endpoint, until deadline: Date) -> Result<[String: Any], Failure> {
-        for attempt in 0..<2 {
+        var params: [String: Any] = ["name": tool, "arguments": arguments]
+        var restarted = false
+        var relisted = false
+        var round = 0
+        while true {
             if case .failure(let failure) = tools(endpoint, until: deadline) { return .failure(failure) }
+            lock.lock()
+            let spoken = era
+            let mirrored = spoken?.isModern == true ? MCPClientDialect.mirror(arguments: arguments, params: mirrors[tool] ?? []) : [:]
+            lock.unlock()
             let answer: [String: Any]
-            switch exchange("tools/call", ["name": tool, "arguments": arguments], endpoint: endpoint, until: deadline) {
+            switch exchange("tools/call", params, endpoint: endpoint, until: deadline, mirrored: mirrored) {
             case .failure(let failure):
-                if failure == Self.expired, attempt == 0 { reset(); continue } // the server ended the session: a new one
+                // The server ended the session, or no longer speaks 2026-07-28: a new start, and the call once more.
+                if failure.isRestart, !restarted { restarted = true; reset(); continue }
+                if !relisted, let refusal = failure.refusal,
+                   MCPClientDialect.wantsRelist(status: refusal.status, body: refusal.body, era: spoken) {
+                    relisted = true
+                    expireList()
+                    continue
+                }
                 if failure == Self.expired { return .failure(Failure("\(name) ended Next Term's session twice in a row.")) }
                 if case .unauthorized = failure.kind { remember(failure) }
+                if let refusal = failure.refusal, let sentence = MCPClientDialect.callRefusal(status: refusal.status, body: refusal.body,
+                                                                                              era: spoken, name: name, tool: tool) {
+                    return .failure(Failure(sentence))
+                }
                 return .failure(failure)
             case .success(let found): answer = found
             }
-            if let error = answer["error"] as? [String: Any] {
-                let message = error["message"] as? String ?? "no message"
-                return .failure(Failure("\(name) answered \(tool) with an error: \(message)"))
+            switch MCPClientDialect.outcome(of: answer, era: spoken, name: name, tool: tool, params: params, round: round) {
+            case .done(let result): return .success(result)
+            case .failed(let sentence): return .failure(Failure(sentence))
+            case .again(let again):
+                params = again
+                round += 1
             }
-            guard let result = answer["result"] as? [String: Any] else {
-                return .failure(Failure("\(name) answered \(tool) with something that isn't a tool's result."))
-            }
-            return .success(result)
         }
-        return .failure(Failure("\(name) didn't answer \(tool)."))
+    }
+
+    /// Whether it is spoken to in 2026-07-28 now.
+    private var isModern: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return era?.isModern == true
+    }
+
+    static func object(_ data: Data) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
 
     // MARK: starting
 
+    /// The tool list while it is fresh: for `listLife`, or as long as a 2026-07-28 server's `ttlMs` says but never
+    /// under MCPClientDialect.ttlFloor.
     private func freshList() -> [[String: Any]]? {
         lock.lock()
         defer { lock.unlock() }
-        guard started, let listed, Date().timeIntervalSince(listedAt) < Self.listLife else { return nil }
+        let life = MCPClientDialect.listLife(ttl: era?.isModern == true ? listTTL : nil, standard: Self.listLife)
+        guard started, let listed, Date().timeIntervalSince(listedAt) < life else { return nil }
         return listed
+    }
+
+    /// Makes the tool list `seconds` older, as if that time had passed: for the tests.
+    func ageList(by seconds: TimeInterval) {
+        lock.lock()
+        listedAt = listedAt.addingTimeInterval(-seconds)
+        lock.unlock()
     }
 
     private func reset() {
         lock.lock()
         started = false
         sessionID = nil
-        version = nil
+        era = nil
         listed = nil
+        mirrors = [:]
+        listTTL = nil
+        lock.unlock()
+    }
+
+    /// The tool list is asked for again by the next need, in the same session.
+    private func expireList() {
+        lock.lock()
+        listedAt = .distantPast
         lock.unlock()
     }
 
@@ -245,13 +342,24 @@ public final class MCPHubRemote: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// A session (initialize, then initialized) when there is none, then every page of its tool list.
-    private func list(_ endpoint: Endpoint, until deadline: Date) -> Result<[[String: Any]], Failure> {
+    /// A tool list as it is kept: the tools, the parameters each wants mirrored as headers, and how long it may be
+    /// kept (the shortest `ttlMs` of its pages, 2026-07-28 only).
+    private struct Listing {
+        var tools: [[String: Any]]
+        var mirrors: [String: [MCPClientDialect.HeaderParam]] = [:]
+        var ttl: TimeInterval?
+    }
+
+    /// A start (`start`) when there is none, then every page of its tool list. From a 2026-07-28 server, a tool whose
+    /// `x-mcp-header` marks break MCP's rules (MCPClientDialect.headerParams) is left out, as MCP says, with a line in
+    /// the log: its calls would be refused.
+    private func list(_ endpoint: Endpoint, until deadline: Date) -> Result<Listing, Failure> {
         lock.lock()
         let isStarted = started
         lock.unlock()
-        if !isStarted, case .failure(let failure) = initialize(endpoint, until: deadline) { return .failure(failure) }
+        if !isStarted, case .failure(let failure) = start(endpoint, until: deadline) { return .failure(failure) }
         var tools: [[String: Any]] = []
+        var ttl: TimeInterval?
         var cursor: String?
         for _ in 0..<50 {
             var params: [String: Any] = [:]
@@ -265,33 +373,50 @@ public final class MCPHubRemote: @unchecked Sendable {
                 return .failure(Failure("\(name) was reached, and its tool list isn't one MCP has."))
             }
             tools += found.filter { $0["name"] is String }
+            if let said = MCPClientDialect.ttl(result) { ttl = min(ttl ?? said, said) }
             cursor = result["nextCursor"] as? String
             if cursor == nil || tools.count >= 2_000 { break }
         }
-        return .success(tools)
+        guard isModern else { return .success(Listing(tools: tools)) }
+        var listing = Listing(tools: [], ttl: ttl)
+        for tool in tools {
+            let named = tool["name"] as? String ?? ""
+            switch MCPClientDialect.headerParams(schema: tool["inputSchema"]) {
+            case .invalid(let reason):
+                NSLog("Next Term: left out %@'s tool %@: %@", name, named, reason)
+            case .valid(let params):
+                listing.tools.append(tool)
+                if !params.isEmpty { listing.mirrors[named] = params }
+            }
+        }
+        return .success(listing)
     }
 
-    private func initialize(_ endpoint: Endpoint, until deadline: Date) -> Result<Void, Failure> {
+    /// The start: `initialize` as it always was (then `initialized`, and a session when the server gives one). When the
+    /// server refuses it (MCPClientDialect.afterInitialize), `server/discover` (`discover`).
+    private func start(_ endpoint: Endpoint, until deadline: Date) -> Result<Void, Failure> {
+        lock.lock()
+        // A connection that was spoken to in 2026-07-28 starts from nothing: no version or session of that era is sent.
+        if era?.isModern == true { era = nil; sessionID = nil }
+        lock.unlock()
         let hello: [String: Any] = [
             "protocolVersion": MCPServer.supportedVersions[0], "capabilities": [String: Any](),
-            "clientInfo": ["name": MCPServer.name, "title": "Next Term", "version": clientVersion],
+            "clientInfo": MCPClientDialect.clientInfo(clientVersion),
         ]
         let reply: Reply
         switch post(request: "initialize", hello, endpoint: endpoint, until: deadline) {
-        case .failure(let failure): return .failure(failure)
+        case .failure(let failure):
+            guard let refusal = failure.refusal,
+                  MCPClientDialect.afterInitialize(.status(refusal.status, body: refusal.body)) == .tryModern else { return .failure(failure) }
+            return discover(endpoint, until: deadline, otherwise: failure)
         case .success(let got): reply = got
         }
         let answer = reply.message ?? [:]
-        if let error = answer["error"] as? [String: Any] {
-            return .failure(Failure("\(name) refused Next Term's start: \(error["message"] as? String ?? "no reason given")."))
-        }
-        guard let result = answer["result"] as? [String: Any] else {
-            return .failure(Failure("\(name) answered Next Term's start with something that isn't MCP's."))
-        }
-        guard let spoken = result["protocolVersion"] as? String, MCPServer.supportedVersions.contains(spoken) else {
-            let named = (result["protocolVersion"] as? String).map { "MCP version \($0)" } ?? "no MCP version"
-            return .failure(Failure("\(name) answered with \(named), and Next Term speaks "
-                + MCPServer.supportedVersions.joined(separator: ", ") + "."))
+        let spoken: String
+        switch MCPClientDialect.afterInitialize(.message(answer)) {
+        case .legacy(let version): spoken = version
+        case .tryModern: return discover(endpoint, until: deadline, otherwise: startFailure(answer))
+        case .fail: return .failure(startFailure(answer))
         }
         // Visible ASCII only, as MCP says; anything else is no session id.
         let id = reply.headers["mcp-session-id"].flatMap { value in
@@ -299,7 +424,7 @@ public final class MCPHubRemote: @unchecked Sendable {
         }
         lock.lock()
         sessionID = id
-        version = spoken
+        era = .legacy(version: spoken)
         lock.unlock()
         let note = post(request: nil, ["jsonrpc": "2.0", "method": "notifications/initialized"], endpoint: endpoint, until: deadline)
         if case .failure(let failure) = note, failure.kind != .other || failure == Self.expired { return .failure(failure) }
@@ -309,14 +434,53 @@ public final class MCPHubRemote: @unchecked Sendable {
         return .success(())
     }
 
+    /// Why a 2xx answer to `initialize` didn't start a session, as it has always been said.
+    private func startFailure(_ answer: [String: Any]) -> Failure {
+        if let error = answer["error"] as? [String: Any] {
+            return Failure("\(name) refused Next Term's start: \(error["message"] as? String ?? "no reason given").")
+        }
+        guard let result = answer["result"] as? [String: Any] else {
+            return Failure("\(name) answered Next Term's start with something that isn't MCP's.")
+        }
+        let named = (result["protocolVersion"] as? String).map { "MCP version \($0)" } ?? "no MCP version"
+        return Failure("\(name) answered with \(named), and Next Term speaks " + MCPServer.supportedVersions.joined(separator: ", ") + ".")
+    }
+
+    /// 2026-07-28's start, after `initialize` was refused: `server/discover`, and the version both sides speak
+    /// (MCPClientDialect.afterDiscover). No session and no notice. Anything that isn't proof of 2026-07-28 keeps the
+    /// start's own failure, `otherwise`, as it was said before this; a refused key is said as one.
+    private func discover(_ endpoint: Endpoint, until deadline: Date, otherwise refused: Failure) -> Result<Void, Failure> {
+        let probe = MCPClientDialect.Era.modern(version: MCPWire.modernVersions[0])
+        let reply: MCPClientDialect.Reply
+        switch post(request: "server/discover", [:], endpoint: endpoint, until: deadline, era: probe) {
+        case .success(let got): reply = .message(got.message ?? [:])
+        case .failure(let failure):
+            if case .unauthorized = failure.kind { return .failure(failure) }
+            reply = failure.refusal.map { .status($0.status, body: $0.body) } ?? .none
+        }
+        switch MCPClientDialect.afterDiscover(reply, name: name) {
+        case .modern(let version):
+            lock.lock()
+            era = .modern(version: version)
+            sessionID = nil
+            started = true
+            lock.unlock()
+            return .success(())
+        case .fail(let sentence):
+            return .failure(sentence.map { Failure($0) } ?? refused)
+        }
+    }
+
     // MARK: messages
 
     /// The failure that means the server ended the session (a 404 to a request that carried its id).
     static let expired = Failure("session ended")
 
     /// One request and the message that answers it, in a session already started.
-    private func exchange(_ method: String, _ params: [String: Any], endpoint: Endpoint, until deadline: Date) -> Result<[String: Any], Failure> {
-        switch post(request: method, params, endpoint: endpoint, until: deadline) {
+    /// `mirrored`: tool parameters to send as `Mcp-Param-*` headers (2026-07-28 only), plain.
+    func exchange(_ method: String, _ params: [String: Any], endpoint: Endpoint, until deadline: Date,
+                  mirrored: [String: String] = [:]) -> Result<[String: Any], Failure> {
+        switch post(request: method, params, endpoint: endpoint, until: deadline, mirrored: mirrored) {
         case .failure(let failure): return .failure(failure)
         case .success(let reply): return .success(reply.message ?? [:])
         }
@@ -331,20 +495,27 @@ public final class MCPHubRemote: @unchecked Sendable {
     }
 
     /// POSTs one message: a request (`method`, then `params` are its params) or, with no method, `params` as the whole
-    /// message (a notification). A request's answer is found by its id in the JSON or event stream that comes back.
-    /// `retried`: this is the second try after a connection that dropped before any answer (see below).
+    /// message (a notification, or an answer). A request's answer is found by its id in the JSON or event stream that
+    /// comes back. `era`: the one to speak in, when not the connection's own (`server/discover` before it has one).
+    /// `retried`: this is the second try after a connection that dropped before any answer (see below). `mirrored`:
+    /// tool parameters sent as `Mcp-Param-*` headers, in 2026-07-28 only.
+    /// In 2026-07-28 only requests are posted: a message with no method is never sent, and is no failure.
     private func post(request method: String?, _ params: [String: Any], endpoint: Endpoint, until deadline: Date,
-                      retried: Bool = false) -> Result<Reply, Failure> {
+                      era given: MCPClientDialect.Era? = nil, mirrored: [String: String] = [:], retried: Bool = false) -> Result<Reply, Failure> {
         var id: Int?
         var message = params
         lock.lock()
-        let session = sessionID, spoken = version
+        let era = given ?? self.era
+        let modern = era?.isModern == true
+        let session = modern ? nil : sessionID
         if let method {
-            id = nextID
+            let next = nextID
             nextID += 1
-            message = ["jsonrpc": "2.0", "id": id ?? 0, "method": method, "params": params]
+            id = next
+            message = MCPClientDialect.request(method: method, params: params, id: next, era: era, clientVersion: clientVersion)
         }
         lock.unlock()
+        if modern, id == nil { return .success(Reply(status: 0, headers: [:], message: nil)) }
         guard JSONSerialization.isValidJSONObject(message),
               let body = try? JSONSerialization.data(withJSONObject: message, options: [.withoutEscapingSlashes]) else {
             return .failure(Failure("Next Term couldn't write that call to \(name) as JSON."))
@@ -361,13 +532,22 @@ public final class MCPHubRemote: @unchecked Sendable {
         var request = URLRequest(url: endpoint.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: left + 1)
         request.httpMethod = "POST"
         request.httpBody = body
-        // The server's own headers first, so none of them can stand in for the transport's.
-        for (key, value) in endpoint.headers { request.setValue(value, forHTTPHeaderField: key) }
+        // The server's own headers first, so none of them can stand in for the transport's; in 2026-07-28 none by a
+        // name the transport sets either (MCPClientDialect.stripReserved).
+        for (key, value) in modern ? MCPClientDialect.stripReserved(endpoint.headers) : endpoint.headers {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("NextTerm/\(clientVersion)", forHTTPHeaderField: "User-Agent")
-        request.setValue(session, forHTTPHeaderField: "Mcp-Session-Id")
-        request.setValue(spoken, forHTTPHeaderField: "MCP-Protocol-Version")
+        if modern {
+            for (key, value) in MCPClientDialect.httpHeaders(message: message, era: era, mirrored: mirrored) {
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+        } else {
+            request.setValue(session, forHTTPHeaderField: "Mcp-Session-Id")
+            request.setValue(era?.version, forHTTPHeaderField: "MCP-Protocol-Version")
+        }
 
         let task = urlSession.dataTask(with: request)
         let exchange = router.begin(task, origin: endpoint.url, expecting: id, name: name)
@@ -381,7 +561,7 @@ public final class MCPHubRemote: @unchecked Sendable {
             return .failure(Failure("\(name) didn't answer Next Term's \(what) in time.", kind: late))
         }
         router.end(task)
-        answerRequests(exchange.serverRequests, endpoint: endpoint)
+        answerRequests(exchange.serverRequests, endpoint: endpoint, era: era)
         if let refused = exchange.refusedRedirect { return .failure(Failure(refused)) }
         if exchange.tooLarge {
             let most = ByteCountFormatter.string(fromByteCount: Int64(limits.message), countStyle: .binary)
@@ -398,7 +578,7 @@ public final class MCPHubRemote: @unchecked Sendable {
             // A connection that dropped before any answer (a kept-alive one the server or a proxy had closed, or a busy
             // Mac's): tried once more, while time is left, for everything but a tool's call, which might have run.
             if !retried, method != "tools/call", failure == .dropped, deadline.timeIntervalSinceNow > 0.5 {
-                return post(request: method, params, endpoint: endpoint, until: deadline, retried: true)
+                return post(request: method, params, endpoint: endpoint, until: deadline, era: given, mirrored: mirrored, retried: true)
             }
             return .failure(noAnswer(exchange.error, url: endpoint.url))
         }
@@ -414,11 +594,13 @@ public final class MCPHubRemote: @unchecked Sendable {
             }
             return .failure(unauthorized(status, challenge: headers["www-authenticate"], keyed: endpoint.keyed, signedIn: endpoint.signedIn))
         }
-        if status == 404, session != nil { return .failure(Self.expired) }
+        if status == 404, !modern, session != nil { return .failure(Self.expired) }
         guard (200..<300).contains(status) else {
             let said = String(decoding: exchange.body.prefix(300), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             let quoted = said.isEmpty ? "" : ": " + MCPRedaction.redact(String(said.prefix(200))).text
-            return .failure(Failure("\(name) answered Next Term's \(what) with HTTP \(status)\(quoted)", kind: status >= 500 ? .unreachable : .other))
+            let failure = Failure("\(name) answered Next Term's \(what) with HTTP \(status)\(quoted)", kind: status >= 500 ? .unreachable : .other,
+                                  refusal: (status, exchange.body))
+            return .failure(modern ? modernRefusal(failure, method: method) : failure)
         }
         guard let id else { return .success(Reply(status: status, headers: headers, message: nil)) }
         if exchange.answer == nil { exchange.finish() }
@@ -429,6 +611,22 @@ public final class MCPHubRemote: @unchecked Sendable {
             return .failure(Failure("\(name) answered Next Term's \(what), and no MCP message in it is the answer (id \(id))."))
         }
         return .success(Reply(status: status, headers: headers, message: answer))
+    }
+
+    /// A 2026-07-28 request refused with an HTTP error (not 401 or 403): one shaped like the earlier era's is `stale`
+    /// (MCPClientDialect.staleModern), a 404 "no such method" says the server doesn't have it (no ended session: there
+    /// is none), and another refusal with a JSON-RPC error is said in the server's words. A 5xx stays as it was said.
+    private func modernRefusal(_ failure: Failure, method: String?) -> Failure {
+        guard let refusal = failure.refusal, refusal.status < 500 else { return failure }
+        if MCPClientDialect.staleModern(status: refusal.status, body: refusal.body) {
+            return Failure(failure.text, kind: failure.kind, refusal: refusal, stale: true)
+        }
+        guard case .error(let code, let message, _) = MCPClientDialect.read(answer: Self.object(refusal.body)) else { return failure }
+        if refusal.status == 404, code == MCPWire.methodNotFound {
+            return Failure("\(name) doesn't have \(method ?? "that").", refusal: refusal)
+        }
+        let what = method == "tools/call" ? "call" : "request"
+        return Failure("\(name) refused Next Term's \(what): \(message)", refusal: refusal)
     }
 
     /// What the agent is told of a 401 or 403: the user checks the key in Settings › MCP Servers, or reconnects a
@@ -476,8 +674,10 @@ public final class MCPHubRemote: @unchecked Sendable {
     private static let answering = DispatchQueue(label: "nextterm.mcp-hub.answers", qos: .userInitiated)
 
     /// The server's own requests that came in an event stream: a ping is answered, anything else refused, since Next
-    /// Term offers servers nothing to ask of it. Not waited for.
-    private func answerRequests(_ requests: [[String: Any]], endpoint: Endpoint) {
+    /// Term offers servers nothing to ask of it. Not waited for. In 2026-07-28 none is answered: a client posts no
+    /// answers there.
+    private func answerRequests(_ requests: [[String: Any]], endpoint: Endpoint, era: MCPClientDialect.Era?) {
+        if era?.isModern == true { return }
         for request in requests {
             guard let id = request["id"], !(id is NSNull) else { continue }
             let method = request["method"] as? String ?? ""

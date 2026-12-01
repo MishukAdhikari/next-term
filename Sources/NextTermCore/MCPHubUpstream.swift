@@ -18,6 +18,14 @@ import Darwin
 /// quoted), an MCP version Next Term doesn't speak, a message over `Limits.message`, and one Next Term couldn't finish
 /// writing because the server stopped reading, which both stop it. What it wrote is quoted with anything that looks like
 /// a key masked (MCPRedaction): it goes on to the agent's vendor.
+///
+/// Two eras, decided by MCPClientDialect. It is started with `initialize`, as always; only a server that refuses that
+/// (a JSON-RPC error, or a 2026-07-28 version in its answer) is asked `server/discover`, on the same process, for at
+/// most `discoverWait`. MCP's stdio transport suggests asking `server/discover` first; that isn't done, on purpose: a
+/// local server that ignores a method it doesn't know would hold every start until it timed out, and every server that
+/// works today would see new bytes. A server of 2026-07-28 gets no `initialized`, its version in each request's
+/// `_meta`, and no answer to a request of its own. The probe is part of its start, so it never counts as a failure of
+/// its own: a start that fails after it still counts once, with the start's own sentence.
 public final class MCPHubUpstream: @unchecked Sendable {
     public struct Limits: Sendable {
         /// From starting the program to its tool list. `nxtrm secret run` may wait up to 25 seconds for the user's approval.
@@ -74,6 +82,10 @@ public final class MCPHubUpstream: @unchecked Sendable {
         public init(_ text: String) { self.text = text }
     }
 
+    /// The longest `server/discover` waits after `initialize` was refused: a server that refuses and then hangs
+    /// costs no more of a start than this.
+    static let discoverWait: TimeInterval = 5
+
     public let name: String
     public let launch: Launch
     let limits: Limits
@@ -89,6 +101,8 @@ public final class MCPHubUpstream: @unchecked Sendable {
     private var pending: [Int: Waiter] = [:]
     /// Its tool list, once it started.
     private var listed: [[String: Any]]?
+    /// The era it is spoken to in, from its start until it stops.
+    private var era: MCPClientDialect.Era?
     /// Why it stopped, once it has: every need until the next start is told this.
     private var ended: String?
     private var lastFailure: String?
@@ -175,23 +189,33 @@ public final class MCPHubUpstream: @unchecked Sendable {
         retryAt = nil
     }
 
-    /// Calls one of its tools: the result object it answered (content, isError, structuredContent), as it is.
+    /// Calls one of its tools: the result object it answered (content, isError, structuredContent), as it is, and only
+    /// ever a complete one. A 2026-07-28 server that asks only to be asked again (its `requestState`) is, with a new
+    /// id, up to MCPClientDialect.mrtrRounds times, all within `deadline`; one that asks for more is a sentence.
     public func call(_ tool: String, arguments: [String: Any], until deadline: Date) -> Result<[String: Any], Failure> {
         if case .failure(let failure) = tools(until: deadline) { return .failure(failure) }
-        switch request("tools/call", ["name": tool, "arguments": arguments], until: deadline) {
-        case .failure(let failure): return .failure(failure)
-        case .success(let answer):
-            if let error = answer["error"] as? [String: Any] {
-                let message = error["message"] as? String ?? "no message"
-                return .failure(Failure("\(name) answered \(tool) with an error: \(message)"))
-            }
-            guard let result = answer["result"] as? [String: Any] else {
-                return .failure(Failure("\(name) answered \(tool) with something that isn't a tool's result."))
-            }
+        var params: [String: Any] = ["name": tool, "arguments": arguments]
+        var round = 0
+        while true {
             lock.lock()
-            cleared()
+            let spoken = era
             lock.unlock()
-            return .success(result)
+            let answer: [String: Any]
+            switch request("tools/call", params, until: deadline) {
+            case .failure(let failure): return .failure(failure)
+            case .success(let found): answer = found
+            }
+            switch MCPClientDialect.outcome(of: answer, era: spoken, name: name, tool: tool, params: params, round: round) {
+            case .done(let result):
+                lock.lock()
+                cleared()
+                lock.unlock()
+                return .success(result)
+            case .failed(let sentence): return .failure(Failure(sentence))
+            case .again(let again):
+                params = again
+                round += 1
+            }
         }
     }
 
@@ -204,6 +228,7 @@ public final class MCPHubUpstream: @unchecked Sendable {
         let fd = input
         input = -1
         listed = nil
+        era = nil
         if running != nil { ended = why ?? "\(name) was stopped." }
         if running != nil, let why { lastFailure = why } // stopped for a fault of its own: mcp_servers says so
         lock.unlock()
@@ -294,23 +319,22 @@ public final class MCPHubUpstream: @unchecked Sendable {
             return .failure(failure)
         case .success(let answer): started = answer
         }
-        if let error = started["error"] as? [String: Any] {
-            stop()
-            return .failure(Failure("\(name) refused to start: \(error["message"] as? String ?? "no reason given")."))
-        }
         // The version it answered is the one both sides then speak; one Next Term doesn't know, it can't (MCP's
-        // lifecycle: the client disconnects).
-        guard let answered = started["result"] as? [String: Any] else {
+        // lifecycle: the client disconnects). A refusal may be a server of 2026-07-28: it is asked.
+        switch MCPClientDialect.afterInitialize(.message(started)) {
+        case .legacy(let version):
+            lock.lock()
+            era = .legacy(version: version)
+            lock.unlock()
+            notify("notifications/initialized")
+        case .tryModern:
+            guard let failure = discover(until: deadline, otherwise: startFailure(started)) else { break }
             stop()
-            return .failure(Failure("\(name) answered Next Term's start with something that isn't MCP's."))
-        }
-        guard let version = answered["protocolVersion"] as? String, MCPServer.supportedVersions.contains(version) else {
+            return .failure(failure)
+        case .fail:
             stop()
-            let named = (answered["protocolVersion"] as? String).map { "MCP version \($0)" } ?? "no MCP version"
-            return .failure(Failure("\(name) answered with \(named), and Next Term speaks "
-                + MCPServer.supportedVersions.joined(separator: ", ") + "."))
+            return .failure(startFailure(started))
         }
-        notify("notifications/initialized")
         var tools: [[String: Any]] = []
         var cursor: String?
         for _ in 0..<50 {
@@ -334,6 +358,41 @@ public final class MCPHubUpstream: @unchecked Sendable {
         return .success(tools)
     }
 
+    /// Why an answer to `initialize` didn't start it, as it has always been said.
+    private func startFailure(_ answer: [String: Any]) -> Failure {
+        if let error = answer["error"] as? [String: Any] {
+            return Failure("\(name) refused to start: \(error["message"] as? String ?? "no reason given").")
+        }
+        guard let answered = answer["result"] as? [String: Any] else {
+            return Failure("\(name) answered Next Term's start with something that isn't MCP's.")
+        }
+        let named = (answered["protocolVersion"] as? String).map { "MCP version \($0)" } ?? "no MCP version"
+        return Failure("\(name) answered with \(named), and Next Term speaks " + MCPServer.supportedVersions.joined(separator: ", ") + ".")
+    }
+
+    /// 2026-07-28's start, after `initialize` was refused: `server/discover` on the same process, for at most
+    /// `discoverWait`, and the version both sides speak (MCPClientDialect.afterDiscover). Nil once it is spoken to in
+    /// that era; else why the start failed: the start's own failure, `otherwise`, unless it named versions Next Term
+    /// doesn't speak.
+    private func discover(until deadline: Date, otherwise refused: Failure) -> Failure? {
+        let probe = MCPClientDialect.Era.modern(version: MCPWire.modernVersions[0])
+        let wait = min(deadline, Date().addingTimeInterval(Self.discoverWait))
+        let reply: MCPClientDialect.Reply
+        switch request("server/discover", [:], until: wait, starting: true, era: probe) {
+        case .success(let answer): reply = .message(answer)
+        case .failure: reply = .none
+        }
+        switch MCPClientDialect.afterDiscover(reply, name: name) {
+        case .modern(let version):
+            lock.lock()
+            era = .modern(version: version)
+            lock.unlock()
+            return nil
+        case .fail(let sentence):
+            return sentence.map { Failure($0) } ?? refused
+        }
+    }
+
     // MARK: messages
 
     private final class Waiter: @unchecked Sendable {
@@ -342,9 +401,10 @@ public final class MCPHubUpstream: @unchecked Sendable {
         var failure: String?
     }
 
-    /// One request and its answer (the whole message, its `result` or `error` in it).
-    private func request(_ method: String, _ params: [String: Any], until deadline: Date, starting: Bool = false)
-        -> Result<[String: Any], Failure> {
+    /// One request and its answer (the whole message, its `result` or `error` in it), built for its era
+    /// (MCPClientDialect.request): `era` given, or the one it is spoken to in.
+    private func request(_ method: String, _ params: [String: Any], until deadline: Date, starting: Bool = false,
+                         era given: MCPClientDialect.Era? = nil) -> Result<[String: Any], Failure> {
         let waiter = Waiter()
         lock.lock()
         if let ended {
@@ -354,8 +414,10 @@ public final class MCPHubUpstream: @unchecked Sendable {
         let id = nextID
         nextID += 1
         pending[id] = waiter
+        let era = given ?? self.era
         lock.unlock()
-        guard send(["jsonrpc": "2.0", "id": id, "method": method, "params": params], until: deadline) else {
+        let message = MCPClientDialect.request(method: method, params: params, id: id, era: era, clientVersion: clientVersion)
+        guard send(message, until: deadline) else {
             lock.lock()
             pending[id] = nil
             let why = ended ?? "\(name) stopped reading what Next Term sends it."
@@ -506,7 +568,12 @@ public final class MCPHubUpstream: @unchecked Sendable {
         }
         if let method = message["method"] as? String {
             // A request of its own: Next Term offers no capability a server may ask of it, so only a ping is answered.
+            // A server of 2026-07-28 has no requests of its own to make outside a call (MRTR): none is answered.
             guard let id = message["id"], !(id is NSNull) else { return }
+            lock.lock()
+            let modern = era?.isModern == true
+            lock.unlock()
+            if modern { return }
             let soon = Date().addingTimeInterval(1)
             if method == "ping" { _ = send(["jsonrpc": "2.0", "id": id, "result": [String: Any]()], until: soon) }
             else { _ = send(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Next Term doesn't offer \(method)"]], until: soon) }
@@ -535,6 +602,7 @@ public final class MCPHubUpstream: @unchecked Sendable {
             ended = why
             lastFailure = why
             listed = nil
+            era = nil
             process = nil
         }
         let waiting = pending
