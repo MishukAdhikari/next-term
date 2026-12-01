@@ -359,6 +359,11 @@ final class UnifiedColumn: NSScrollView {
 /// The unified column's text: each row's tint painted under it, a click on a fold opens it, a click on a
 /// row picks its change, a right-click offers what can be done with it.
 final class UnifiedTextView: NSTextView {
+    override func cancelOperation(_ sender: Any?) {
+        if DiffPane.escape(from: self) { return }
+        super.cancelOperation(sender)
+    }
+
     weak var column: UnifiedColumn?
     /// It took the keyboard: on the All files page, its file's selection is the one that counts now.
     var onFocus: (() -> Void)?

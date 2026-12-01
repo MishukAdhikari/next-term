@@ -185,6 +185,24 @@ final class DiffPane: NSView, DiffSelectionHost {
         return true
     }
 
+    /// Escape with one of the diff's sides having the keyboard (a find bar's field keeps its own Escape): one layer a
+    /// press. The find bar open over that side closes first; then a proposal waiting on a decision is rejected, as the
+    /// Reject button does (it asks nothing first). False leaves Escape to the text view.
+    static func escape(from text: NSTextView) -> Bool {
+        if let scroll = text.enclosingScrollView, scroll.isFindBarVisible {
+            let hide = NSMenuItem()
+            hide.tag = NSTextFinder.Action.hideFindInterface.rawValue
+            text.performTextFinderAction(hide)
+            text.window?.makeFirstResponder(text)
+            return true
+        }
+        var view: NSView? = text.superview
+        while let current = view, !(current is DiffPane) { view = current.superview }
+        guard let pane = view as? DiffPane, pane.proposal != nil, !pane.decided, pane.reject.isEnabled else { return false }
+        pane.reject.performClick(nil)
+        return true
+    }
+
     /// For the self-test: Accept's tooltip.
     var acceptToolTip: String? { accept.toolTip }
 
@@ -982,6 +1000,11 @@ final class DiffColumn: NSScrollView {
 /// has the line, a band for each hunk's start.
 final class DiffTextView: NSTextView {
     weak var column: DiffColumn?
+
+    override func cancelOperation(_ sender: Any?) {
+        if DiffPane.escape(from: self) { return }
+        super.cancelOperation(sender)
+    }
     /// It took the keyboard: its side's selection is the one that counts now.
     var onFocus: (() -> Void)?
 
