@@ -70,7 +70,7 @@ final class CellDetailView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     private let titleLabel = NSTextField(labelWithString: "")
     private let kindLabel = NSTextField(labelWithString: "")
     let textView = DetailTextView()
-    private let textScroll = NSScrollView()
+    private let textScroll: NSScrollView = FindBarScrollView() // Escape or Done in its find bar: the keyboard back to the text
     let rowList = NSTableView()
     private let listScroll = NSScrollView()
     private let split = NSSplitView()

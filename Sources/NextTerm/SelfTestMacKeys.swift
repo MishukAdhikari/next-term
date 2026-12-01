@@ -166,6 +166,34 @@ extension SelfTest {
         check(await wait(3) { scroll?.isFindBarVisible == false } && window.firstResponder === view,
               "mac keys R2: Escape in the find bar closes it, the keyboard back in the editor",
               "bar \(scroll?.isFindBarVisible == true), responder \(String(describing: window.firstResponder))")
+
+        // The same in a Markdown preview: its find bar closes to the preview's text, not the terminal.
+        let notes = proj.appendingPathComponent("mac-keys.md")
+        try? "# Mac keys\n\nA needle in the preview.\n".write(to: notes, atomically: true, encoding: .utf8)
+        let choices = AppDelegate.shared?.markdownReadingChoices
+        AppDelegate.shared?.markdownReadingChoices.set(true, for: canonicalPath(notes.path))
+        c.openFile(notes)
+        if await wait(3, { c.editorArea.activeEditor?.document.path == canonicalPath(notes.path) && c.editorArea.activeEditor?.reading != nil }),
+           let reading = c.editorArea.activeEditor?.reading {
+            let text = reading.textView
+            window.makeFirstResponder(text)
+            pressKey(window, code: 3, .command) // ⌘F
+            let previewScroll = text.enclosingScrollView
+            if await wait(3, { previewScroll?.isFindBarVisible == true }) {
+                if let key = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: 53, keyDown: true),
+                   let event = NSEvent(cgEvent: key) {
+                    NSApp.postEvent(event, atStart: false)
+                }
+                check(await wait(3) { previewScroll?.isFindBarVisible == false } && window.firstResponder === text,
+                      "mac keys R2: Escape in a Markdown preview's find bar closes it, the keyboard back in the preview",
+                      "bar \(previewScroll?.isFindBarVisible == true), responder \(String(describing: window.firstResponder))")
+            } else {
+                check(false, "mac keys R2: ⌘F opens the Markdown preview's find bar")
+            }
+        } else {
+            check(false, "mac keys R2: the Markdown file opens in Preview")
+        }
+        if let choices { AppDelegate.shared?.markdownReadingChoices = choices }
         c.editorArea.closeAll()
     }
 

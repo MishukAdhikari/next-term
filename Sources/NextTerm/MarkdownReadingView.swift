@@ -20,7 +20,7 @@ final class MarkdownReadingView: NSView, NSTextViewDelegate {
     private static let queue = DispatchQueue(label: "Next Term Markdown Preview", qos: .userInitiated)
 
     let document: EditorDocument
-    let scrollView = NSScrollView()
+    let scrollView: NSScrollView = FindBarScrollView() // Escape or Done in its find bar: the keyboard back to the text
     let textView: MarkdownReadingTextView
     /// Escape or a double-click: back to Edit, at the file's line (0-based) for that place.
     var onEdit: ((Int) -> Void)?

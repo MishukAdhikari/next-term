@@ -15,7 +15,7 @@ final class NotebookPane: NSView, NSMenuDelegate {
     var onOpenAsJSON: ((URL) -> Void)?
     var onTitleChange: (() -> Void)?
 
-    let scrollView = NSScrollView()
+    let scrollView: NSScrollView = FindBarScrollView() // Escape or Done in its find bar: the keyboard back to the text
     let textView: NotebookTextView
     private let header = NSStackView()
     private let titleLabel = NSTextField(labelWithString: "")
