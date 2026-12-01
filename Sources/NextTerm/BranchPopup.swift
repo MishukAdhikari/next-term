@@ -141,6 +141,10 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
     /// read of `repository` (WorktreeRemoval.Bulk); the click reads them again before asking.
     private var canGo: (repository: String, paths: [String])?
     private var canGoChecks = 0
+    /// A check is running: a read meanwhile asks for one more after it (`canGoNext`), never one beside it, so quick
+    /// reloads never stack a git status per worktree each.
+    private var canGoRunning = false
+    private var canGoNext: BranchModel?
     /// The last read came back with nothing: not a repository any more, or git failed.
     private var readFailed = false
     /// Tag names, newest first, read on the first search of an opening (nil until then).
@@ -263,27 +267,35 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
         }
     }
 
-    /// Which linked worktrees can go, each read as Remove Worktree… reads it (changes, tabs, agents, windows, locks), off
-    /// the main thread; the popup's line follows. Only with two or more worktrees, and only the latest check counts.
+    /// Which linked worktrees can go, each read as Remove Worktree… reads it (changes, tabs, agents, windows, locks, the
+    /// worktrees nested in it: GitActions.weighForBulk), off the main thread; the popup's line follows. Only with two or
+    /// more worktrees; one check at a time, the latest read checked after it, and only the latest check counts.
     private func checkWhichCanGo(_ model: BranchModel) {
         canGoChecks += 1
         let check = canGoChecks
-        let rows = Self.linkedWorktreeRows(in: model)
-        guard rows.count >= WorktreeRemoval.Bulk.minimum else {
+        guard BranchPopupController.linkedWorktreeRows(in: model).count >= WorktreeRemoval.Bulk.minimum else {
+            canGoNext = nil
             if canGo != nil { canGo = nil; rebuild() }
             return
         }
-        var verdicts: [String: WorktreeRemoval.Verdict] = [:]
-        for row in rows {
-            GitActions.removalFacts(row, in: model) { [weak self] facts, _ in
-                verdicts[row.worktree.path] = WorktreeRemoval.verdict(facts)
-                guard let self, verdicts.count == rows.count, check == self.canGoChecks else { return }
-                let paths = WorktreeRemoval.Bulk.qualifying(rows.map { ($0.worktree.path, verdicts[$0.worktree.path]!) })
-                let before = self.canGo
-                self.canGo = (model.commonDir, paths)
-                guard before?.repository != model.commonDir || before?.paths != paths, self.panel.isVisible else { return }
-                self.rebuild()
+        guard !canGoRunning else {
+            canGoNext = model
+            return
+        }
+        canGoRunning = true
+        GitActions.weighForBulk(model, countUnpushed: false) { [weak self] going in
+            guard let self else { return }
+            self.canGoRunning = false
+            if let next = self.canGoNext {
+                self.canGoNext = nil
+                return self.checkWhichCanGo(next)
             }
+            guard check == self.canGoChecks else { return }
+            let paths = going.map(\.row.worktree.path)
+            let before = self.canGo
+            self.canGo = (model.commonDir, paths)
+            guard before?.repository != model.commonDir || before?.paths != paths, self.panel.isVisible else { return }
+            self.rebuild()
         }
     }
 
@@ -391,7 +403,7 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
         if !worktrees.isEmpty {
             rows.append(.header("Worktrees"))
             rows += worktreeRows(worktrees, in: model)
-            if let canGo, canGo.repository == model.commonDir {
+            if let canGo, canGo.repository == model.commonDir, !GitActions.bulkRemoving.contains(model.commonDir) {
                 let listed = Set(worktrees.map { canonicalPath($0.path) })
                 let paths = canGo.paths.filter { listed.contains(canonicalPath($0)) }
                 if WorktreeRemoval.Bulk.lineTitle(count: paths.count) != nil { rows.append(.removeWorktrees(paths)) }

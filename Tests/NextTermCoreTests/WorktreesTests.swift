@@ -414,6 +414,32 @@ import Testing
         #expect(WorktreeRemoval.statusPaths(status, limit: 3) == ["a.txt", "b.txt", ".brief/"])
         #expect(WorktreeRemoval.statusPaths(status, limit: 10) == ["a.txt", "b.txt", ".brief/", "x y.xml"])
         #expect(WorktreeRemoval.statusPaths(Data(), limit: 3).isEmpty)
+        // A rename only in the work tree (Y: `git add -N` of a moved file) has its old path after it too.
+        let workTreeRename = Data(" R moved.txt\0src_a.txt\0".utf8)
+        #expect(WorktreeRemoval.statusPaths(workTreeRename, limit: 3) == ["moved.txt"])
+        #expect(WorktreeRemoval.countStatus(workTreeRename) == 1)
+        #expect(WorktreeRemoval.countStatus(Data(" C copy.txt\0orig.txt\0?? n\0".utf8)) == 2)
+        // A name that would break or turn the sentence is shown escaped.
+        #expect(WorktreeRemoval.verdict(F(changedFiles: 2, changedPaths: ["a\nb.txt", "x\u{202E}gpj.exe"]))
+            == .refuse("It has 2 uncommitted changes: a\\nb.txt and x\\u{202E}gpj.exe.", goTo: false))
+        #expect(WorktreeRemoval.visible("plain é 👩‍💻.txt") == "plain é 👩‍💻.txt")
+        // git status that can't be read keeps the worktree.
+        #expect(WorktreeRemoval.verdict(F(changesUnread: true)) == .refuse("Git couldn’t read its changes, so it stays.", goTo: false))
+        #expect(WorktreeRemoval.verdict(F(isMissing: true, changesUnread: true)) == .forget(losing: nil))
+    }
+
+    @Test func aWorkTreeRenameIsReadAsGitGivesIt() throws {
+        guard let git = GitRunner.locateGit() else { return }
+        let repo = try TemporaryRepository(git: git)
+        defer { repo.remove() }
+        try repo.write("src_a.txt", "a\n")
+        repo.run(["add", "src_a.txt"])
+        repo.run(["commit", "-qm", "a"])
+        try FileManager.default.moveItem(atPath: repo.path + "/src_a.txt", toPath: repo.path + "/moved.txt")
+        repo.run(["add", "-N", "moved.txt"])
+        let changes = try #require(WorktreeRemoval.changes(at: repo.path, git: git))
+        #expect(!changes.paths.contains("_a.txt"))
+        #expect(changes.paths.contains("moved.txt"))
     }
 
     @Test func aWorktreesChangesAreReadByName() throws {

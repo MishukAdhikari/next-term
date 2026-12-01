@@ -281,6 +281,35 @@ extension GitActions {
                              countUnpushed: Bool = false, done: @escaping (WorktreeRemoval.Facts, _ goTo: @escaping () -> Void) -> Void) {
         guard let git = GitWriter.git else { return NSSound.beep() }
         let w = row.worktree
+        let (known, goTo) = ownFacts(row, in: model, leaving: leaving)
+        let facts = known, root = model.root
+        DispatchQueue.global(qos: .userInitiated).async {
+            var counted = facts
+            if !w.isPrunable {
+                let changes = WorktreeRemoval.changes(at: w.path, git: git)
+                counted.changedFiles = changes?.count ?? 0
+                counted.changedPaths = changes?.paths ?? []
+                counted.changesUnread = changes == nil
+                counted.inProgress = AgentLocation.gitDir(ofCheckout: w.path).flatMap(BranchModel.inProgress(gitDir:))
+            }
+            // Detached: git's gc deletes a commit no branch or tag has once the worktree's reflog goes with it.
+            if w.isDetached, let head = w.head { counted.headOnNoBranch = WorktreeRemoval.isOnNoBranch(head, in: root, git: git) }
+            var alone = counted
+            alone.nested = [] // the bulk removal weighs a nested worktree with the one around it
+            if countUnpushed, !w.isDetached, let branch = w.branch, WorktreeRemoval.verdict(alone) == .remove {
+                counted.unpushedCommits = WorktreeRemoval.unpushedCommits(branch: branch, in: root, git: git) ?? 0
+            }
+            let read = counted
+            DispatchQueue.main.async { done(read, goTo) }
+        }
+    }
+
+    /// The facts Next Term holds itself, read now on the main thread: the agents (its tabs' and the herdr agents a tab
+    /// here follows), windows and tabs in the worktree, its lock, and the live worktrees nested in its folder, which
+    /// `git worktree remove` would delete with it.
+    static func ownFacts(_ row: BranchPopupController.WorktreeRow, in model: BranchModel, leaving: TerminalWindowController? = nil)
+        -> (facts: WorktreeRemoval.Facts, goTo: () -> Void) {
+        let w = row.worktree
         var known = WorktreeRemoval.Facts(isMain: model.isMainCheckout(w), isMissing: w.isPrunable,
                                           lockReason: w.lockReason, holder: row.holder, holderAlive: row.holderAlive)
         let inside = Self.inside(w, of: model)
@@ -291,11 +320,20 @@ extension GitActions {
             tab.status.running && tab.status.kind == .agent
                 && (inside(AgentPlaces.shared.agentFolder(of: tab)) || places[tab.id.uuidString].map { inside($0.checkout.path) } == true)
         }
+        // herdr's agents in a tab on this Mac, each by the folder herdr says it works in.
+        let herdr = local.filter { $0.1.followsHerdr }.flatMap { _, tab in
+            tab.herdrAgents.filter { $0.directory.map(inside) == true }.map { AgentGuard.Agent(program: $0.kind ?? $0.name, tab: tab.title) }
+        }
         let windows = open.filter { $0.project.map(inside) ?? false }
         let tabs = local.filter { inside($0.1.liveDirectory) }
-        known.agents = agents.map { AgentGuard.Agent(program: $0.1.status.program, tab: $0.1.title) }
+        known.agents = agents.map { AgentGuard.Agent(program: $0.1.status.program, tab: $0.1.title) } + herdr
         known.windows = windows.map(\.projectTitle)
         known.tabs = tabs.map { $0.1.title }
+        if !w.isPrunable {
+            known.nested = nestedWorktrees(of: w, in: model).filter { FileManager.default.fileExists(atPath: $0) }
+                .map { ($0 as NSString).lastPathComponent }
+        }
+        known.head = w.head
         let goTo: () -> Void = {
             if let place = agents.first ?? (windows.isEmpty ? tabs.first : nil) {
                 place.0.show(place.1)
@@ -304,24 +342,12 @@ extension GitActions {
                 windows.first?.window?.makeKeyAndOrderFront(nil)
             }
         }
-        known.head = w.head
-        let facts = known, root = model.root
-        DispatchQueue.global(qos: .userInitiated).async {
-            var counted = facts
-            if !w.isPrunable {
-                let changes = WorktreeRemoval.changes(at: w.path, git: git)
-                counted.changedFiles = changes?.count ?? 0
-                counted.changedPaths = changes?.paths ?? []
-                counted.inProgress = AgentLocation.gitDir(ofCheckout: w.path).flatMap(BranchModel.inProgress(gitDir:))
-            }
-            // Detached: git's gc deletes a commit no branch or tag has once the worktree's reflog goes with it.
-            if w.isDetached, let head = w.head { counted.headOnNoBranch = WorktreeRemoval.isOnNoBranch(head, in: root, git: git) }
-            if countUnpushed, !w.isDetached, let branch = w.branch, WorktreeRemoval.verdict(counted) == .remove {
-                counted.unpushedCommits = WorktreeRemoval.unpushedCommits(branch: branch, in: root, git: git) ?? 0
-            }
-            let read = counted
-            DispatchQueue.main.async { done(read, goTo) }
-        }
+        return (known, goTo)
+    }
+
+    /// The live linked worktrees of `model`'s repository inside `w`'s folder, by path as the kernel spells it.
+    static func nestedWorktrees(of w: Worktree, in model: BranchModel) -> [String] {
+        WorktreeRemoval.nested(in: canonicalPath(w.path), among: model.worktrees.filter { !$0.isBare }.map { (canonicalPath($0.path), $0.isPrunable) })
     }
 
     /// Whether a folder is in `worktree` itself, not in a worktree nested inside it.
@@ -367,10 +393,11 @@ extension GitActions {
     }
 
     /// The remove itself, never forced, its folder leaving Recent Projects once it is gone; `finished` gets git's result.
-    private func runRemoval(_ w: Worktree, folder: String, finished: @escaping (GitWriter.Result) -> Void) {
+    private func runRemoval(_ w: Worktree, folder: String, in place: (root: String, repository: String)? = nil,
+                            finished: @escaping (GitWriter.Result) -> Void) {
         let args = WorktreeRemoval.arguments(path: w.path)
         let places = [w.path, canonicalPath(w.path)] // as the kernel spells it, while the folder is still there to ask
-        run("Remove worktree \(folder)", [args]) { result in
+        run("Remove worktree \(folder)", [args], in: place) { result in
             if result.ok { AppDelegate.shared.forgetRecentProjects(under: places) }
             finished(result)
         }
@@ -378,56 +405,103 @@ extension GitActions {
 
     // MARK: Remove N Worktrees That Can Go…
 
+    /// The repositories (by common git folder) whose worktrees are being weighed or removed in bulk now: the popup's line
+    /// hides, and a second click does nothing, until that ends.
+    static var bulkRemoving: Set<String> = []
+
     /// The repository read again now, and every linked worktree weighed again (what decides a removal is never kept
     /// from earlier: one added, changed or taken by an agent since the line was drawn is judged as it is now), those that
     /// can go named in one question, then removed one at a time as Remove Worktree… removes each, with one message at the end.
     func removeWorktreesThatCanGo() {
-        popup.reload { [self] in weighAndAsk() }
+        guard let model, !Self.bulkRemoving.contains(model.commonDir) else { return NSSound.beep() }
+        let repository = model.commonDir
+        popup.reload { [self] in
+            // Pointed at another repository while it read: this click was about the one before.
+            guard self.model?.commonDir == repository else { return NSSound.beep() }
+            weighAndAsk()
+        }
     }
 
-    private func weighAndAsk() {
-        guard let model else { return NSSound.beep() }
+    /// Weighs every linked worktree of `model`'s repository as Remove Worktree… does, a worktree nested in another's
+    /// folder with the one around it (WorktreeRemoval.Bulk.going): those that can go, in the order to remove them.
+    static func weighForBulk(_ model: BranchModel, countUnpushed: Bool,
+                             done: @escaping ([(row: BranchPopupController.WorktreeRow, candidate: WorktreeRemoval.Bulk.Candidate)]) -> Void) {
         let rows = BranchPopupController.linkedWorktreeRows(in: model)
-        var read: [String: WorktreeRemoval.Bulk.Candidate] = [:]
+        guard !rows.isEmpty else { return done([]) }
+        var weighed: [String: (verdict: WorktreeRemoval.Verdict, candidate: WorktreeRemoval.Bulk.Candidate)] = [:]
         var left = rows.count
-        guard left > 0 else { return toast("No worktree can go now") }
         for row in rows {
-            Self.removalFacts(row, in: model, countUnpushed: true) { facts, _ in
+            removalFacts(row, in: model, countUnpushed: countUnpushed) { facts, _ in
                 let w = row.worktree
-                if WorktreeRemoval.Bulk.canGo(WorktreeRemoval.verdict(facts)) {
-                    read[w.path] = .init(path: w.path, branch: w.branch, head: w.head, isMissing: w.isPrunable, unpushedCommits: facts.unpushedCommits)
-                }
+                var alone = facts
+                alone.nested = []
+                weighed[canonicalPath(w.path)] = (WorktreeRemoval.verdict(alone),
+                                                  .init(path: w.path, branch: w.branch, head: w.head, isMissing: w.isPrunable, unpushedCommits: facts.unpushedCommits))
                 left -= 1
                 guard left == 0 else { return }
-                let going = rows.compactMap { row in read[row.worktree.path].map { (row.worktree, $0) } }
-                askToRemove(going)
+                let byPath = Dictionary(rows.map { (canonicalPath($0.worktree.path), $0) }, uniquingKeysWith: { a, _ in a })
+                let order = WorktreeRemoval.Bulk.going(rows.compactMap { row in
+                    let path = canonicalPath(row.worktree.path)
+                    return weighed[path].map { (path, $0.verdict, nestedWorktrees(of: row.worktree, in: model)) }
+                })
+                done(order.compactMap { path in
+                    guard let row = byPath[path], let candidate = weighed[path]?.candidate else { return nil }
+                    return (row, candidate)
+                })
             }
         }
     }
 
-    private func askToRemove(_ going: [(Worktree, WorktreeRemoval.Bulk.Candidate)]) {
-        guard !going.isEmpty else { return toast("No worktree can go now") }
-        let q = WorktreeRemoval.Bulk.question(going.map(\.1))
-        GitPrompt.ask(q.title, info: q.info, buttons: q.buttons, destructive: q.destructive, over: window) { choice in
-            if choice == 0 { removeInTurn(going.map(\.0), outcomes: []) }
+    private func weighAndAsk() {
+        guard let model else { return NSSound.beep() }
+        // The repository is taken once: the window's one branch popup may be pointed at another before the question is
+        // answered or while the removals run, and none of this follows it there.
+        let place = (root: model.root, repository: model.commonDir)
+        guard !Self.bulkRemoving.contains(place.repository) else { return NSSound.beep() }
+        Self.bulkRemoving.insert(place.repository)
+        Self.weighForBulk(model, countUnpushed: true) { [self] going in
+            guard !going.isEmpty else {
+                Self.bulkRemoving.remove(place.repository)
+                return toast("No worktree can go now")
+            }
+            let q = WorktreeRemoval.Bulk.question(going.map(\.candidate))
+            GitPrompt.ask(q.title, info: q.info, buttons: q.buttons, destructive: q.destructive, over: window) { [self] choice in
+                guard choice == 0 else {
+                    Self.bulkRemoving.remove(place.repository)
+                    return
+                }
+                removeInTurn(going.map(\.row), model: model, place: place, outcomes: [])
+            }
         }
     }
 
-    /// One after the other, so git's lock on the repository is never contended; each failure noted and passed over.
-    private func removeInTurn(_ left: [Worktree], outcomes: [WorktreeRemoval.Bulk.Outcome]) {
-        guard let w = left.first else {
+    /// One after the other, so git's lock on the repository is never contended; each failure noted and passed over. Just
+    /// before each, what Next Term sees itself is read again (an agent, a tab or a window that came since the question, a
+    /// nested worktree still there): one with anything in it now stays, with why.
+    private func removeInTurn(_ left: [BranchPopupController.WorktreeRow], model: BranchModel, place: (root: String, repository: String),
+                              outcomes: [WorktreeRemoval.Bulk.Outcome]) {
+        guard let row = left.first else {
+            Self.bulkRemoving.remove(place.repository)
             let summary = WorktreeRemoval.Bulk.summary(outcomes)
             guard let info = summary.info else { return toast(summary.title) }
             return GitPrompt.ask(summary.title, info: info, buttons: ["OK", "Show Git Commands"], over: window) { choice in
                 if choice == 1 { GitCommandsWindowController.shared.present() }
             }
         }
+        let w = row.worktree
         let folder = (w.path as NSString).lastPathComponent
-        runRemoval(w, folder: folder) { result in
-            let failure = result.ok ? nil : Self.tail(result.output, lines: 1)
-            removeInTurn(Array(left.dropFirst()), outcomes: outcomes + [.init(folder: folder, failure: failure.map { $0.isEmpty ? "git refused" : $0 })])
+        let next = { (outcome: WorktreeRemoval.Bulk.Outcome) in
+            removeInTurn(Array(left.dropFirst()), model: model, place: place, outcomes: outcomes + [outcome])
+        }
+        if let reason = WorktreeRemoval.refusals(Self.ownFacts(row, in: model).facts).first {
+            return next(.init(folder: folder, failure: reason, branch: w.branch))
+        }
+        runRemoval(w, folder: folder, in: place) { result in
+            next(.init(folder: folder, failure: result.ok ? nil : WorktreeRemoval.Bulk.reason(gitOutput: result.output),
+                       forgot: w.isPrunable, branch: w.branch))
         }
     }
+
 
     /// Close and Remove Worktree, once its window has closed and the programs in it have ended: the same remove, run
     /// from the main checkout (never forced, so git still refuses a worktree that changed meanwhile), told in the
@@ -459,7 +533,8 @@ extension GitActions {
 /// worked in that no window has open is offered for removal, once ever: a notice in the window in front naming the
 /// worktree and its branch, with Remove and Keep, that stays until answered. One that would lose something (changes, a
 /// tab still in it, a lock) gets no notice and may be offered when another agent ends. The worktrees answered are kept
-/// across launches; tabs restored at launch whose agents never ran here end nothing.
+/// across launches. A notice waits for a terminal window to show in; until it is answered, or found not to be given, the
+/// record kept across a quit (WorktreeLifecycle.Saved) keeps the worktree, so a quit or a crash offers it again.
 @MainActor
 enum WorktreeEndOffer {
     private static let key = "worktreeRemovalOffered"
@@ -482,9 +557,22 @@ enum WorktreeEndOffer {
         let open = app.controllers.filter { !$0.hasClosed }.compactMap(AgentPlaces.shownFolder(of:)).map(canonicalPath)
         let offered = Set(answered).union(pending).union(asked.map { [$0] } ?? [])
         let offers = WorktreeLifecycle.removalOffers(ended: ended, history: history, open: open, offered: offered)
-        pending += offers.filter { FileManager.default.fileExists(atPath: $0) }
+        let queued = offers.filter { FileManager.default.fileExists(atPath: $0) }
+        pending += queued
+        // The ended tabs' other worktrees get no notice now (a window shows one, it was offered already, it is gone):
+        // settled, unless it waits for its notice already.
+        let waiting = Set(pending).union(asked.map { [$0] } ?? [])
+        for path in Set(ended.flatMap { history[$0] ?? [] }) where !waiting.contains(path) { settled(path) }
         pump()
     }
+
+    /// The record kept across a quit lets the worktree go (AgentPlaces.offerSettled).
+    private static func settled(_ path: String) {
+        AgentPlaces.shared.offerSettled(path)
+    }
+
+    /// Waiting for a terminal window to show a notice in (the launch's Welcome window is none).
+    private static var waitingWindow: NSObjectProtocol?
 
     /// The worktree was asked about another way (closing its window asks Close Window or Close and Remove Worktree):
     /// its agents ending must not ask again.
@@ -496,6 +584,7 @@ enum WorktreeEndOffer {
 
     private static func spend(_ path: String) {
         UserDefaults.standard.set(Array((answered.filter { $0 != path } + [path]).suffix(200)), forKey: key)
+        settled(path)
     }
 
     /// The next worktree's notice, once no notice is up: what removing it would lose is read now, as things stand, on
@@ -507,23 +596,36 @@ enum WorktreeEndOffer {
             waitingFree = true
             return GitToast.whenFree { waitingFree = false; pump() }
         }
+        // No terminal window to show it in yet (the launch's Welcome window, every window closed), or no git: it waits,
+        // never dropped unasked.
+        guard GitWriter.git != nil, AppDelegate.shared.frontOpenController?.window != nil else { return waitForWindow() }
         let path = pending.removeFirst()
         let open = AppDelegate.shared.controllers.filter { !$0.hasClosed }
-        guard !answered.contains(path), GitWriter.git != nil, AppDelegate.shared.frontOpenController?.window != nil,
+        guard !answered.contains(path),
               !open.contains(where: { AgentPlaces.shownFolder(of: $0).map { canonicalPath($0) == path || canonicalPath($0).hasPrefix(path + "/") } == true })
-        else { return pump() }
+        else {
+            settled(path)
+            return pump()
+        }
         asking = true
         asked = path
         GitActions.readWorktree(at: path) { read in
             guard let (model, row) = read else {
                 asking = false
                 asked = nil
+                settled(path)
                 return pump()
             }
             GitActions.removalVerdict(row, in: model) { verdict, _ in
                 asking = false
-                guard verdict == .remove, let front = AppDelegate.shared.frontOpenController, let window = front.window else {
+                guard let front = AppDelegate.shared.frontOpenController, let window = front.window else {
                     asked = nil
+                    pending.insert(path, at: 0)
+                    return waitForWindow()
+                }
+                guard verdict == .remove else {
+                    asked = nil
+                    settled(path)
                     return pump()
                 }
                 let branch = row.worktree.branch.map { " \($0) stays." } ?? ""
@@ -534,6 +636,19 @@ enum WorktreeEndOffer {
                     asked = nil
                     DispatchQueue.main.async { pump() }
                 })
+            }
+        }
+    }
+
+    /// Pumps again once a window becomes main, once.
+    private static func waitForWindow() {
+        guard waitingWindow == nil else { return }
+        waitingWindow = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                guard AppDelegate.shared.frontOpenController?.window != nil, let observer = waitingWindow else { return }
+                NotificationCenter.default.removeObserver(observer)
+                waitingWindow = nil
+                pump()
             }
         }
     }

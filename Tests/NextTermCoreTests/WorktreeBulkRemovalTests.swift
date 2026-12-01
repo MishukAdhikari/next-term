@@ -56,8 +56,9 @@ import Testing
             app-wt-gone · fix/gone, folder gone
             app-wt-one · feat/one, 1 commit not pushed yet
 
-            Their folders are deleted, with the ignored files in them. Their branches stay, with their commits. \
-            Folders already gone are forgotten: only git’s record of them goes.
+            Their folders are deleted, with the ignored files in them. The branches stay, with their commits. \
+            The detached one’s commit stays: a branch or tag has it. Folders already gone are forgotten: only git’s record \
+            of them goes. Only Next Term’s tabs are checked for agents: quit any agent working in one elsewhere first.
             """)
     }
 
@@ -69,21 +70,68 @@ import Testing
         #expect(lines.prefix(10) == ArraySlice((1...10).map { "wt-\($0) · b\($0)" }))
         #expect(lines[10] == "and 3 more")
         #expect(!q.info.contains("forgotten"))
-        #expect(q.info.hasSuffix("Their folders are deleted, with the ignored files in them. Their branches stay, with their commits."))
+        #expect(q.info.hasSuffix("Their folders are deleted, with the ignored files in them. Their branches stay, with their commits. "
+            + "Only Next Term’s tabs are checked for agents: quit any agent working in one elsewhere first."))
         let gone = Bulk.question([.init(path: "/c/a", branch: "a", head: nil, isMissing: true), .init(path: "/c/b", branch: "b", head: nil, isMissing: true)])
         #expect(gone.info.hasSuffix("\n\nTheir branches stay, with their commits. Folders already gone are forgotten: only git’s record of them goes."))
     }
 
+    @Test func detachedOnesClaimNoBranch() {
+        let detached = Bulk.question([.init(path: "/c/a", branch: nil, head: "abc1234ff", isMissing: false)])
+        #expect(detached.info.contains("Its commit stays: a branch or tag has it.") && !detached.info.contains("branch stays"))
+        let two = Bulk.question([.init(path: "/c/a", branch: nil, head: "abc1234ff", isMissing: false),
+                                 .init(path: "/c/b", branch: nil, head: "def5678ff", isMissing: false)])
+        #expect(two.info.contains("The detached ones’ commits stay: a branch or tag has each.") && !two.info.contains("branches stay"))
+        #expect(Bulk.summary([.init(folder: "a", failure: nil), .init(folder: "b", failure: nil)]).title == "Removed 2 worktrees.")
+    }
+
+    @Test func aWorktreeNestedInAnotherGoesFirstOrKeepsItsParent() {
+        let w1 = "/c/w1", w2 = "/c/w1/.claude/worktrees/w2", w3 = "/c/w3"
+        // Both can go: the nested one first.
+        #expect(Bulk.going([(w1, .remove, [w2]), (w2, .remove, []), (w3, .remove, [])]) == [w2, w1, w3])
+        // The nested one stays (changes): so does the one around it, which would delete it.
+        #expect(Bulk.going([(w1, .remove, [w2]), (w2, .refuse("It has 1 changed file.", goTo: false), []), (w3, .remove, [])]) == [w3])
+        // Two levels: the deepest first.
+        let w4 = w2 + "/x/w4"
+        #expect(Bulk.going([(w1, .remove, [w2, w4]), (w2, .remove, [w4]), (w4, .remove, [])]) == [w4, w2, w1])
+        #expect(Bulk.going([(w1, .remove, [w2, w4]), (w2, .remove, [w4]), (w4, .unlockFirst("x"), [])]).isEmpty)
+        // The single path names it.
+        #expect(WorktreeRemoval.verdict(.init(nested: ["w2"]))
+            == .refuse("The worktree “w2” is inside its folder and would be deleted with it: remove that one first.", goTo: false))
+        #expect(WorktreeRemoval.nested(in: "/c/w1", among: [("/c/w1", false), (w2, false), ("/c/w10", false), ("/c/w1/gone", true)]) == [w2])
+    }
+
     @Test func theSummary() {
-        let all = Bulk.summary((1...12).map { .init(folder: "wt-\($0)", failure: nil) })
+        func went(_ folder: String) -> Bulk.Outcome { .init(folder: folder, failure: nil, branch: "b-" + folder) }
+        let all = Bulk.summary((1...12).map { went("wt-\($0)") })
         #expect(all.title == "Removed 12 worktrees; their branches stay." && all.info == nil)
-        #expect(Bulk.summary([.init(folder: "a", failure: nil)]).title == "Removed 1 worktree; its branch stays.")
-        let some = Bulk.summary([.init(folder: "a", failure: nil), .init(folder: "b", failure: "fatal: 'b' contains modified or untracked files"),
-                                 .init(folder: "c", failure: nil)])
+        #expect(Bulk.summary([went("a")]).title == "Removed 1 worktree; its branch stays.")
+        let some = Bulk.summary([went("a"), .init(folder: "b", failure: "It has changes now: commit or discard them first."), went("c")])
         #expect(some.title == "Removed 2 worktrees; their branches stay. 1 could not be removed.")
-        #expect(some.info == "b: fatal: 'b' contains modified or untracked files")
+        #expect(some.info == "b: It has changes now: commit or discard them first.")
         let none = Bulk.summary([.init(folder: "a", failure: "x"), .init(folder: "b", failure: "y")])
         #expect(none.title == "Could not remove the 2 worktrees" && none.info == "a: x\nb: y")
         #expect(Bulk.summary([.init(folder: "a", failure: "x")]).title == "Could not remove the worktree")
+        // Forgotten ones are said so.
+        let forgot = Bulk.summary([went("a"), .init(folder: "g", failure: nil, forgot: true, branch: "fix/g")])
+        #expect(forgot.title == "Removed 1 worktree and forgot 1 whose folder was gone; their branches stay.")
+        #expect(Bulk.summary([.init(folder: "g", failure: nil, forgot: true), .init(folder: "h", failure: nil, forgot: true)]).title
+            == "Forgot 2 whose folders were gone.")
+    }
+
+    @Test func aLongListOfFailuresIsCappedAsTheQuestionIs() {
+        let failed = (1...30).map { Bulk.Outcome(folder: "wt-\($0)", failure: "It is locked.") }
+        let lines = Bulk.summary(failed).info?.components(separatedBy: "\n") ?? []
+        #expect(lines.count == Bulk.shownInQuestion + 1 && lines.last == "and 20 more")
+    }
+
+    @Test func gitsRefusalsInNextTermsWords() {
+        #expect(Bulk.reason(gitOutput: "fatal: '/c/wt' contains modified or untracked files, use --force to delete it\n")
+            == "It has changes now: commit or discard them first.")
+        #expect(!Bulk.reason(gitOutput: "fatal: '/c/wt' contains modified or untracked files, use --force to delete it").contains("--force"))
+        #expect(Bulk.reason(gitOutput: "fatal: cannot remove a locked working tree, lock reason: x\nuse 'remove -f -f' to override") == "It is locked.")
+        #expect(Bulk.reason(gitOutput: "fatal: '/c/wt' is not a working tree") == "It isn’t a worktree any more.")
+        #expect(Bulk.reason(gitOutput: "") == "Git refused.")
+        #expect(Bulk.reason(gitOutput: "fatal: something odd") == "Something odd")
     }
 }
