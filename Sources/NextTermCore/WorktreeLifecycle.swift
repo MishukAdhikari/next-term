@@ -129,6 +129,15 @@ public struct WorktreeLifecycle {
         self.placements = placements
     }
 
+    /// The worktrees tabs' agents worked in before the last quit (Saved's `history`), for the tabs that came back:
+    /// each goes before what this run has seen there, so the agent ending later offers them too.
+    public mutating func restore(_ saved: [String: [String]]) {
+        for (key, paths) in saved {
+            let now = history[key] ?? []
+            history[key] = paths.filter { !now.contains($0) } + now
+        }
+    }
+
     /// Keep Going: the branch now checked out becomes the chat's working branch.
     public mutating func keepGoing(_ key: String) {
         tracker.keepGoing(key)
@@ -290,5 +299,88 @@ extension WorktreeLifecycle {
             }
         }
         return found
+    }
+}
+
+// MARK: - Kept across a quit
+// The history above lives in memory: Saved keeps the part a quit would lose, so the next launch offers it.
+
+extension WorktreeLifecycle {
+    /// The linked worktrees each agent tab worked in whose agent hasn't ended yet, as UserDefaults keeps them, the newest
+    /// `limit` (tab, worktree) pairs. A quit ends no agent here: the next launch takes the tabs that didn't come back as
+    /// ended (`afterQuit`), once, and the app offers their worktrees as any agent ending does. An agent that ended while
+    /// the app ran had its offer then, so its tab is dropped. Pure; the app reads and writes `stored`.
+    public struct Saved: Equatable, Sendable {
+        /// The UserDefaults key the app keeps it under.
+        public static let defaultsKey = "agentWorktreeHistory"
+        public static let limit = 200
+
+        public struct Entry: Hashable, Sendable {
+            public let key: String
+            public let worktree: String
+        }
+
+        /// Oldest first.
+        public private(set) var entries: [Entry] = []
+        /// Tabs whose agents ended in this run and haven't run again: never kept.
+        private var ended: Set<String> = []
+        /// Pairs let go for newer ones: not taken back from the record.
+        private var trimmed: Set<Entry> = []
+
+        public init() {}
+
+        /// From what UserDefaults kept (`stored`); anything else is nothing.
+        public init(stored: Any?) {
+            guard let pairs = stored as? [[String]] else { return }
+            entries = pairs.compactMap { $0.count == 2 ? Entry(key: $0[0], worktree: $0[1]) : nil }.suffix(Self.limit).map { $0 }
+        }
+
+        /// As UserDefaults keeps it.
+        public var stored: [[String]] { entries.map { [$0.key, $0.worktree] } }
+
+        /// By tab key, first one first.
+        public var history: [String: [String]] {
+            entries.reduce(into: [:]) { $0[$1.key, default: []].append($1.worktree) }
+        }
+
+        /// Takes one look's record: `history` (WorktreeLifecycle's), the tabs whose agents `ended` at it, and the tabs
+        /// whose agents run (`live`). True when what is kept changed.
+        @discardableResult
+        public mutating func record(_ history: [String: [String]], ended justEnded: Set<String>, live: Set<String>) -> Bool {
+            ended.formUnion(justEnded)
+            ended.subtract(live)
+            var kept = entries.filter { !ended.contains($0.key) }
+            var known = Set(kept).union(trimmed)
+            for key in history.keys.sorted() where !ended.contains(key) {
+                for worktree in history[key] ?? [] {
+                    let entry = Entry(key: key, worktree: worktree)
+                    if known.insert(entry).inserted { kept.append(entry) }
+                }
+            }
+            if kept.count > Self.limit {
+                trimmed.formUnion(kept.prefix(kept.count - Self.limit))
+                kept.removeFirst(kept.count - Self.limit)
+            }
+            guard kept != entries else { return false }
+            entries = kept
+            return true
+        }
+
+        /// At launch, once the windows are back: the tabs whose agents ran at the last quit and didn't come back (no tab
+        /// with that key, of `tabs`) count as ended, with the worktrees to offer for them. One a tab that came back worked
+        /// in, or an agent works in now (`busy`), is left to that agent. The ended tabs are dropped from what is kept.
+        public mutating func afterQuit(tabs: Set<String>, busy: Set<String> = []) -> (ended: Set<String>, history: [String: [String]]) {
+            let all = history
+            let held = Set(all.filter { tabs.contains($0.key) }.values.joined()).union(busy)
+            var gone: [String: [String]] = [:]
+            for (key, worktrees) in all where !tabs.contains(key) {
+                let free = worktrees.filter { !held.contains($0) }
+                if !free.isEmpty { gone[key] = free }
+            }
+            let endedNow = Set(all.keys).subtracting(tabs)
+            ended.formUnion(endedNow)
+            entries.removeAll { endedNow.contains($0.key) }
+            return (endedNow, gone)
+        }
     }
 }

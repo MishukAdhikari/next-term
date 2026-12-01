@@ -68,7 +68,19 @@ final class AgentPlaces {
         return now
     }()
 
+    /// What a quit would lose of `history` (WorktreeLifecycle.Saved): the worktrees of the agents that haven't ended,
+    /// kept in UserDefaults; a self-test's stays in memory.
+    private var saved = WorktreeLifecycle.Saved(stored: SelfTest.isRequested ? nil
+        : UserDefaults.standard.object(forKey: WorktreeLifecycle.Saved.defaultsKey))
+
     private init() {
+        // The record starts with what was kept, so a tab that comes back with its agent offers those worktrees too
+        // when it ends.
+        let kept = saved.history
+        if !kept.isEmpty {
+            history = kept
+            queue.async { [self] in lifecycle.restore(kept) }
+        }
         agentsEnded = { [weak self] ended in
             guard let history = self?.history else { return }
             MainActor.assumeIsolated { WorktreeEndOffer.agentsEnded(ended, history: history) }
@@ -336,7 +348,7 @@ final class AgentPlaces {
                     let history = lifecycle.history, ended = lifecycle.ended
                     DispatchQueue.main.async {
                         self.placements = [:]
-                        self.publish(history: history, ended: ended)
+                        self.publish(history: history, ended: ended, live: [])
                     }
                 }
             }
@@ -355,6 +367,7 @@ final class AgentPlaces {
         sighting.ownTargets = ownTargets
         sighting.shellCommands = shellCommands
         let home = SessionStore.home
+        let live = Set(probes.map(\.key))
         queue.async { [self] in
             let read = self.read(probes, windows: windows, sighting: sighting, git: git, home: home, at: now)
             DispatchQueue.main.async { [self] in
@@ -368,14 +381,32 @@ final class AgentPlaces {
                 shown = read.shown
                 placements = read.placements
                 noteOfferBaselines()
-                publish(history: read.history, ended: read.ended)
+                publish(history: read.history, ended: read.ended, live: live)
             }
         }
     }
 
-    private func publish(history: [String: [String]], ended: Set<String>) {
+    private func publish(history: [String: [String]], ended: Set<String>, live: Set<String>) {
         self.history = history
+        if saved.record(history, ended: ended, live: live) { keepSaved() }
         if !ended.isEmpty { agentsEnded?(ended) }
+    }
+
+    private func keepSaved() {
+        guard !SelfTest.isRequested else { return }
+        UserDefaults.standard.set(saved.stored, forKey: WorktreeLifecycle.Saved.defaultsKey)
+    }
+
+    /// Once at launch, after the restore has shown its windows: the agents that ran at the last quit and whose tabs
+    /// didn't come back ended then, so their worktrees get the notice any agent ending gives (WorktreeEndOffer). A tab
+    /// that came back keeps its id, and its agent's worktrees wait for that agent to end. Nothing is asked on Quit.
+    func offerAfterQuit() {
+        guard let app = AppDelegate.shared else { return }
+        let tabs = Set(app.controllers.flatMap(\.tabs).map(\.id.uuidString))
+        let gone = saved.afterQuit(tabs: tabs, busy: Set(places.values.map(\.checkout.path)))
+        keepSaved()
+        guard !gone.ended.isEmpty else { return }
+        MainActor.assumeIsolated { WorktreeEndOffer.agentsEnded(gone.ended, history: gone.history) }
     }
 
     /// Shell tabs that started a git command that can move HEAD since the last look: a switch in that

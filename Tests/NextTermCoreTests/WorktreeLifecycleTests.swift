@@ -317,3 +317,84 @@ import Testing
         #expect(WorktreeLifecycle.removalOffers(ended: baseline.ended, history: baseline.history, open: [main], offered: []).isEmpty)
     }
 }
+
+/// The worktrees of agents that haven't ended, kept across a quit: the next launch takes the tabs that didn't come back
+/// as ended, once.
+@Suite struct WorktreeLifecycleSavedTests {
+    let sibling = "/Code/xcloud-wt-11650"
+    let other = "/Code/xcloud-wt-11700"
+    let third = "/Code/xcloud-wt-11800"
+
+    @Test func itKeepsTheRunningAgentsWorktreesAndDropsOnesThatEnded() {
+        var saved = WorktreeLifecycle.Saved()
+        let changed1 = saved.record(["7": [sibling], "8": [other]], ended: [], live: ["7", "8"])
+        #expect(changed1)
+        #expect(saved.history == ["7": [sibling], "8": [other]])
+        // Nothing new: nothing to write.
+        let changed2 = saved.record(["7": [sibling], "8": [other]], ended: [], live: ["7", "8"])
+        #expect(!changed2)
+        // 8's agent ended while the app ran: it had its offer then, so it isn't kept, though the record still holds it.
+        let changed3 = saved.record(["7": [sibling], "8": [other]], ended: ["8"], live: ["7"])
+        #expect(changed3)
+        #expect(saved.history == ["7": [sibling]])
+        let changed4 = saved.record(["7": [sibling], "8": [other]], ended: [], live: ["7"])
+        #expect(!changed4)
+        // A new agent in that tab: kept again.
+        let changed5 = saved.record(["7": [sibling], "8": [other, third]], ended: [], live: ["7", "8"])
+        #expect(changed5)
+        #expect(saved.history == ["7": [sibling], "8": [other, third]])
+    }
+
+    @Test func itIsKeptAsUserDefaultsStoresItTheNewestOnly() {
+        var saved = WorktreeLifecycle.Saved()
+        saved.record(["7": [sibling, other]], ended: [], live: ["7"])
+        let back = WorktreeLifecycle.Saved(stored: saved.stored)
+        #expect(back.history == ["7": [sibling, other]])
+        #expect(WorktreeLifecycle.Saved(stored: "nonsense").entries.isEmpty)
+        #expect(WorktreeLifecycle.Saved(stored: [["7"], ["7", sibling]]).history == ["7": [sibling]])
+
+        var many = WorktreeLifecycle.Saved()
+        let paths = (0..<(WorktreeLifecycle.Saved.limit + 5)).map { "/Code/wt-\($0)" }
+        many.record(["7": paths], ended: [], live: ["7"])
+        #expect(many.entries.count == WorktreeLifecycle.Saved.limit)
+        #expect(many.history["7"]?.first == "/Code/wt-5")
+        // The ones let go stay gone: the same record again writes nothing.
+        let changed6 = many.record(["7": paths], ended: [], live: ["7"])
+        #expect(!changed6)
+    }
+
+    @Test func afterAQuitTheTabsThatDidNotComeBackEndedOnce() {
+        var saved = WorktreeLifecycle.Saved()
+        saved.record(["7": [sibling, other], "8": [other], "9": [third]], ended: [], live: ["7", "8", "9"])
+        var launch = WorktreeLifecycle.Saved(stored: saved.stored)
+        // 8 came back with its id: its worktree is left to its agent, and 7's share of it with it.
+        let gone = launch.afterQuit(tabs: ["8", "some-shell-tab"])
+        #expect(gone.ended == ["7", "9"])
+        #expect(gone.history == ["7": [sibling], "9": [third]])
+        #expect(WorktreeLifecycle.removalOffers(ended: gone.ended, history: gone.history, open: [], offered: [third]) == [sibling])
+        // Once: what ended is no longer kept, and a later look doesn't bring it back.
+        #expect(launch.history == ["8": [other]])
+        let again = launch.afterQuit(tabs: ["8"])
+        #expect(again.ended.isEmpty)
+        launch.record(["7": [sibling, other], "8": [other]], ended: [], live: ["8"])
+        #expect(launch.history == ["8": [other]])
+    }
+
+    @Test func aWorktreeAnAgentWorksInNowIsLeftToIt() {
+        var launch = WorktreeLifecycle.Saved()
+        launch.record(["7": [sibling, other]], ended: [], live: ["7"])
+        let gone = launch.afterQuit(tabs: [], busy: [other])
+        #expect(gone.ended == ["7"])
+        #expect(gone.history == ["7": [sibling]])
+    }
+
+    @Test func aTabThatCameBackOffersItsKeptWorktreesWhenItsAgentEnds() {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        var lifecycle = WorktreeLifecycle(since: t0)
+        lifecycle.restore(["7": [sibling]])
+        #expect(lifecycle.history == ["7": [sibling]])
+        lifecycle.restore(["7": [sibling, other]])
+        #expect(lifecycle.history == ["7": [other, sibling]])
+        #expect(WorktreeLifecycle.removalOffers(ended: ["7"], history: lifecycle.history, open: [], offered: []) == [other, sibling])
+    }
+}

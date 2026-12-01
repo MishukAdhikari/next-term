@@ -691,6 +691,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         #endif
         // Once the restore has shown its windows: any from before an update that did not come back (BeforeUpdate).
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { MainActor.assumeIsolated { BeforeUpdateControl.launchCheck() } }
+        // And the agents that ran at the last quit and didn't come back: their worktrees' notice, as an agent ending gives.
+        if !SelfTest.isRequested { DispatchQueue.main.asyncAfter(deadline: .now() + 15) { AgentPlaces.shared.offerAfterQuit() } }
         if SelfTest.isRequested {
             // A normal launch, with the Welcome window whatever is saved and no import offer. The self-test's first
             // check opens the window the others use.
