@@ -691,11 +691,16 @@ import Testing
         #expect(server.call("slow", arguments: [:], until: Date().addingTimeInterval(1)).failureText
             == "modern didn't answer Next Term's call in time.")
         #expect(Date().timeIntervalSince(started) < 3)
-        // It reads the notice once its sleep is over.
+        // It reads the notice once its sleep is over. The script writes the method first and the line after, so wait
+        // on the lines themselves.
         let methods = lines(log, within: 8) { $0.contains("notifications/cancelled") }
         #expect(methods.last == "notifications/cancelled")
-        let notice = lines(sent).last.flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
-        #expect((notice?["params"] as? [String: Any])?["requestId"] as? Int == 4)
+        let json = lines(sent, within: 8) { $0.contains { $0.contains("notifications/cancelled") } }
+            .compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
+        let call = json.last { $0["method"] as? String == "tools/call" }?["id"] as? Int
+        let notice = json.last { $0["method"] as? String == "notifications/cancelled" }
+        #expect(call != nil)
+        #expect((notice?["params"] as? [String: Any])?["requestId"] as? Int == call)
     }
 
     /// An answer that only asks to be asked again is, with a new id and its state as it came; one that asks for the
