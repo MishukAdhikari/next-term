@@ -129,6 +129,15 @@ public struct WorktreeLifecycle {
         self.placements = placements
     }
 
+    /// The worktrees tabs' agents worked in before the last quit (Saved's `history`), for the tabs that came back:
+    /// each goes before what this run has seen there, so the agent ending later offers them too.
+    public mutating func restore(_ saved: [String: [String]]) {
+        for (key, paths) in saved {
+            let now = history[key] ?? []
+            history[key] = paths.filter { !now.contains($0) } + now
+        }
+    }
+
     /// Keep Going: the branch now checked out becomes the chat's working branch.
     public mutating func keepGoing(_ key: String) {
         tracker.keepGoing(key)
@@ -213,10 +222,12 @@ extension WorktreeLifecycle {
         /// The worktree `key`'s strip shows now, if any, given where its agent works (`placement`, nil when nowhere
         /// known), whether that is the repository's main checkout, the checkout its window shows, and how long ago the
         /// person last typed in that tab. A worktree first seen as the baseline stays it; one never seen is offered once
-        /// the tab has been quiet for HintRules' quiet interval.
-        public mutating func strip(for key: String, placement: Placement?, isMain: Bool, shown: String?,
+        /// the tab has been quiet for HintRules' quiet interval. An agent's scratchpad (AgentScratch.isScratchWorktree:
+        /// a temporary folder beside a window that isn't one) is never offered; the app's menu and place mark ask the same.
+        public mutating func strip(for key: String, placement: Placement?, isMain: Bool, shown: String?, shownByAgent: Bool = false,
                                    sinceUserKey: TimeInterval) -> String? {
-            guard let placement, !isMain, placement.checkout != shown else { return nil }
+            guard let placement, !isMain, placement.checkout != shown,
+                  !AgentScratch.isScratchWorktree(placement.checkout, shown: shown, shownByAgent: shownByAgent) else { return nil }
             let worktree = placement.checkout
             switch state(of: key, in: worktree) {
             case nil:
@@ -289,5 +300,127 @@ extension WorktreeLifecycle {
             }
         }
         return found
+    }
+}
+
+// MARK: - Kept across a quit
+// The history above lives in memory: Saved keeps the part a quit would lose, so the next launch offers it.
+
+extension WorktreeLifecycle {
+    /// The linked worktrees each agent tab worked in whose offer hasn't been settled yet, as UserDefaults keeps them, the
+    /// newest `limit` (tab, worktree) pairs. A quit ends no agent here: the next launch takes the tabs that didn't come
+    /// back as ended (`gone`), and the app offers their worktrees as any agent ending does. A tab that came back keeps its
+    /// id: its worktrees wait for its agent to end, or, when its agent never runs again, for the tab to close. A tab whose
+    /// agent ended keeps its pairs until each worktree's offer is answered, or found not to be made (`settle`): a quit or
+    /// a crash with the notice still up offers it again at the next launch. Pure; the app reads and writes `stored`.
+    public struct Saved: Equatable, Sendable {
+        /// The UserDefaults key the app keeps it under.
+        public static let defaultsKey = "agentWorktreeHistory"
+        public static let limit = 200
+
+        public struct Entry: Hashable, Sendable {
+            public let key: String
+            public let worktree: String
+        }
+
+        /// Oldest first.
+        public private(set) var entries: [Entry] = []
+        /// Tabs whose agents ended in this run and haven't run again: nothing new is kept for them.
+        private var ended: Set<String> = []
+        /// Ended tabs whose worktrees' offers aren't settled yet: their pairs stay until then.
+        private var awaiting: Set<String> = []
+        /// Tabs whose agents ran in this run: a tab that closes then ends as any agent does, never through `gone`.
+        private var seen: Set<String> = []
+        /// Pairs let go for newer ones: not taken back from the record.
+        private var trimmed: Set<Entry> = []
+
+        public init() {}
+
+        /// From what UserDefaults kept (`stored`); anything else is nothing.
+        public init(stored: Any?) {
+            guard let pairs = stored as? [[String]] else { return }
+            entries = pairs.compactMap { $0.count == 2 ? Entry(key: $0[0], worktree: $0[1]) : nil }.suffix(Self.limit).map { $0 }
+        }
+
+        /// As UserDefaults keeps it.
+        public var stored: [[String]] { entries.map { [$0.key, $0.worktree] } }
+
+        /// By tab key, first one first.
+        public var history: [String: [String]] {
+            entries.reduce(into: [:]) { $0[$1.key, default: []].append($1.worktree) }
+        }
+
+        /// Takes one look's record: `history` (WorktreeLifecycle's), the tabs whose agents `ended` at it, and the tabs
+        /// whose agents run (`live`). True when what is kept changed. Over `limit`, the oldest pairs of tabs with no
+        /// agent running go first, a running agent's last.
+        @discardableResult
+        public mutating func record(_ history: [String: [String]], ended justEnded: Set<String>, live: Set<String>) -> Bool {
+            seen.formUnion(live)
+            ended.formUnion(justEnded)
+            ended.subtract(live)
+            awaiting.formUnion(justEnded)
+            awaiting.subtract(live)
+            trimmed = trimmed.filter { !ended.contains($0.key) }
+            var kept = entries.filter { !ended.contains($0.key) || awaiting.contains($0.key) }
+            var known = Set(kept).union(trimmed)
+            for key in history.keys.sorted() where !ended.contains(key) {
+                for worktree in history[key] ?? [] {
+                    let entry = Entry(key: key, worktree: worktree)
+                    if known.insert(entry).inserted { kept.append(entry) }
+                }
+            }
+            if kept.count > Self.limit {
+                var over = kept.count - Self.limit
+                var dropped = Set<Int>()
+                for pass in 0..<2 where over > 0 {
+                    for (index, entry) in kept.enumerated() where over > 0 && !dropped.contains(index) && (pass == 1 || !live.contains(entry.key)) {
+                        dropped.insert(index)
+                        over -= 1
+                    }
+                }
+                trimmed.formUnion(dropped.map { kept[$0] })
+                kept = kept.enumerated().filter { !dropped.contains($0.offset) }.map(\.element)
+            }
+            guard kept != entries else { return false }
+            entries = kept
+            return true
+        }
+
+        /// Once the launch's windows are back, and at each look after: the tabs kept from the last run that are not open
+        /// now (`tabs`, every tab's key) and whose agents haven't run in this run count as ended: they didn't come back,
+        /// or came back with their agent not resumed and have closed since. `held`: tabs not to judge yet (windows from
+        /// before an update not reopened yet). Their worktrees to offer leave out any that a tab still standing worked
+        /// in or an agent works in now (`busy`); those are dropped from the record at once, as that tab keeps its own.
+        public mutating func gone(tabs: Set<String>, held: Set<String> = [], busy: Set<String> = []) -> (ended: Set<String>, history: [String: [String]]) {
+            let all = history
+            let endedNow = Set(all.keys).subtracting(tabs).subtracting(held).subtracting(seen).subtracting(ended)
+            guard !endedNow.isEmpty else { return ([], [:]) }
+            let standing = Set(all.filter { !endedNow.contains($0.key) && !ended.contains($0.key) }.values.joined()).union(busy)
+            var offered: [String: [String]] = [:]
+            for key in endedNow {
+                let free = (all[key] ?? []).filter { !standing.contains($0) }
+                if !free.isEmpty { offered[key] = free }
+            }
+            ended.formUnion(endedNow)
+            awaiting.formUnion(endedNow)
+            entries.removeAll { endedNow.contains($0.key) && standing.contains($0.worktree) }
+            dropSettledTabs()
+            return (endedNow, offered)
+        }
+
+        /// The offer for `worktree` was answered (Remove or Keep), or won't be made (something keeps it, or it is gone):
+        /// the ended tabs' pairs for it go. True when what is kept changed.
+        @discardableResult
+        public mutating func settle(_ worktree: String) -> Bool {
+            let before = entries.count
+            entries.removeAll { awaiting.contains($0.key) && $0.worktree == worktree }
+            dropSettledTabs()
+            return entries.count != before
+        }
+
+        private mutating func dropSettledTabs() {
+            let left = Set(entries.map(\.key))
+            awaiting = awaiting.filter(left.contains)
+        }
     }
 }

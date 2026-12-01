@@ -53,10 +53,13 @@ extension TerminalWindowController {
     /// of its panes (the one with the keyboard first), so they don't need the mouse on the header's label.
     func addPlaceChoices(to menu: NSMenu, for group: PaneGroup) {
         let panes = [group.focused] + group.panes.filter { $0 !== group.focused }
-        // Open as Project for a worktree its strip offered, or Not Now held: the keyboard's way to it.
+        // Open as Project (and Open with New Session) for a worktree its strip offered, or Not Now held: the keyboard's way to it.
         if let (tab, worktree) = panes.lazy.compactMap({ pane in AgentPlaces.shared.offerableWorktree(of: pane, in: self).map { (pane, $0) } }).first {
             let name = (worktree.path as NSString).lastPathComponent
             menu.addBlock("Open \u{201C}\(name)\u{201D} as Project\u{2026}") { AppDelegate.shared.openAsProject(tab: tab, worktree: worktree.path) }
+            if AppDelegate.shared.newSessionStart(of: tab) != nil {
+                menu.addBlock("Open \u{201C}\(name)\u{201D} with New Session") { AppDelegate.shared.openWithNewSession(tab: tab, worktree: worktree) }
+            }
             menu.addItem(.separator())
         }
         guard let tab = panes.first(where: { AgentPlaces.shared.mark(for: $0, in: self)?.switched != nil }),
@@ -96,6 +99,10 @@ extension TerminalWindowController {
                 pane.worktreeStrip.onOpen = { [weak tab] in
                     guard let tab else { return }
                     AppDelegate.shared.openAsProject(tab: tab, worktree: worktree.path)
+                }
+                pane.worktreeStrip.onNewSession = AppDelegate.shared.newSessionStart(of: tab) == nil ? nil : { [weak tab] in
+                    guard let tab else { return }
+                    AppDelegate.shared.openWithNewSession(tab: tab, worktree: worktree)
                 }
                 pane.worktreeStrip.onNotNow = { [weak self, weak tab] in
                     guard let self, let tab else { return }

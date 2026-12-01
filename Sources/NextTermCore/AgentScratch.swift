@@ -43,6 +43,17 @@ public enum AgentScratch {
         !(byAgent && isTemporary(path, temporary: temporary))
     }
 
+    /// A linked worktree that is an agent's scratchpad, never offered as a project (the worktree strip, the tab's menu, its
+    /// place mark): one in a temporary folder, unless the window that shows `shown` is the user's own project in a
+    /// temporary folder too (a throwaway clone in /tmp, whose worktrees sit beside it). A window an agent opened
+    /// (`shownByAgent`) is the agent's scratch, as `isRemembered` judges it.
+    public static func isScratchWorktree(_ worktree: String, shown: String?, shownByAgent: Bool = false,
+                                         temporary: String = NSTemporaryDirectory()) -> Bool {
+        guard isTemporary(worktree, temporary: temporary) else { return false }
+        guard let shown, !shownByAgent else { return true }
+        return !isTemporary(shown, temporary: temporary)
+    }
+
     /// One terminal of the window, as the close decision reads it.
     public struct Tab: Equatable, Sendable {
         /// A program runs in front of its shell.

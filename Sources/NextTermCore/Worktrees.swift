@@ -492,6 +492,14 @@ public enum WorktreeRemoval {
         public var inProgress: GitInProgress?
         /// Changed and untracked files, as `git status` counts them.
         public var changedFiles = 0
+        /// The first few of them (`shownPaths` at most), as `git status` names them: a folder with nothing tracked in
+        /// it as one, with a trailing slash. Empty: the refusal gives only the count.
+        public var changedPaths: [String] = []
+        /// git status failed or timed out there: its changes are not known, so it stays.
+        public var changesUnread = false
+        /// The live linked worktrees inside its folder (`.claude/worktrees/x` an agent made from it), by folder name:
+        /// removing it would delete them too, changes and all, so it stays until they go.
+        public var nested: [String] = []
         /// Detached at `head`, a commit no branch, remote branch or tag has: only the worktree's own reflog,
         /// which goes with it, still has it, and git's gc then deletes it.
         public var headOnNoBranch = false
@@ -501,7 +509,8 @@ public enum WorktreeRemoval {
 
         public init(isMain: Bool = false, isMissing: Bool = false, agents: [AgentGuard.Agent] = [], windows: [String] = [], tabs: [String] = [],
                     lockReason: String? = nil, holder: LockHolder? = nil, holderAlive: Bool = false, inProgress: GitInProgress? = nil,
-                    changedFiles: Int = 0, headOnNoBranch: Bool = false, head: String? = nil, unpushedCommits: Int = 0) {
+                    changedFiles: Int = 0, changedPaths: [String] = [], changesUnread: Bool = false, nested: [String] = [], headOnNoBranch: Bool = false,
+                    head: String? = nil, unpushedCommits: Int = 0) {
             self.unpushedCommits = unpushedCommits
             self.isMain = isMain
             self.isMissing = isMissing
@@ -513,6 +522,9 @@ public enum WorktreeRemoval {
             self.holderAlive = holderAlive
             self.inProgress = inProgress
             self.changedFiles = changedFiles
+            self.changedPaths = changedPaths
+            self.changesUnread = changesUnread
+            self.nested = nested
             self.headOnNoBranch = headOnNoBranch
             self.head = head
         }
@@ -558,6 +570,9 @@ public enum WorktreeRemoval {
         for agent in facts.agents { found.append(.refuse("\(agent.name) is working in it, in the tab “\(agent.tab)”.", goTo: true)) }
         for window in facts.windows { found.append(.refuse("The window “\(window)” is open on it.", goTo: true)) }
         for tab in facts.tabs { found.append(.refuse("The tab “\(tab)” is in it.", goTo: true)) }
+        for inner in facts.nested {
+            found.append(.refuse("The worktree “\(visible(inner))” is inside its folder and would be deleted with it: remove that one first.", goTo: false))
+        }
         if let reason = facts.lockReason {
             if let holder = facts.holder {
                 let who = "\(AgentName.of(program: holder.program)) (pid \(holder.pid))"
@@ -567,12 +582,66 @@ public enum WorktreeRemoval {
             }
         }
         if let doing = facts.inProgress { found.append(.refuse("\(operation(doing)) is in progress there: finish or abort it there first.", goTo: false)) }
-        if facts.changedFiles > 0 { found.append(.refuse("It has \(facts.changedFiles) changed file\(facts.changedFiles == 1 ? "" : "s").", goTo: false)) }
+        if facts.changedFiles > 0 {
+            found.append(.refuse(changes(facts.changedFiles, facts.changedPaths), goTo: false))
+        } else if facts.changesUnread, !facts.isMissing {
+            found.append(.refuse("Git couldn’t read its changes, so it stays.", goTo: false))
+        }
         if let lost = facts.lostCommit {
             found.append(.refuse("It is detached at \(lost), a commit no branch or tag has: removing the worktree would lose it. New Branch… there keeps it.",
                                  goTo: false))
         }
         return found
+    }
+
+    /// How many changed and untracked files the refusal names, at most.
+    public static let shownPaths = 3
+
+    /// "It has 4 uncommitted changes: .brief/, a.xml, tests/Foo.php and 1 more.", as git status lists them (an untracked
+    /// folder is one, by its name with a slash), or without the names (none read), "It has 4 changed files."
+    static func changes(_ count: Int, _ paths: [String]) -> String {
+        let plural = count == 1 ? "" : "s"
+        let named = paths.prefix(min(shownPaths, count)).map(visible)
+        guard !named.isEmpty else { return "It has \(count) changed file\(plural)." }
+        let more = count - named.count
+        let list = more > 0 ? named.joined(separator: ", ") + " and \(more) more"
+            : named.count == 1 ? named[0] : named.dropLast().joined(separator: ", ") + " and " + named[named.count - 1]
+        return "It has \(count) uncommitted change\(plural): \(list)."
+    }
+
+    /// A file or folder name as a sentence can show it: a line break, a tab, a bidi control or another character that
+    /// draws as nothing or moves the text around it is written as `\n`, `\t` or `\u{202E}`, so the sentence reads as
+    /// it says (git status -z gives names as they are).
+    public static func visible(_ name: String) -> String {
+        guard name.unicodeScalars.contains(where: hides) else { return name }
+        var shown = ""
+        for scalar in name.unicodeScalars {
+            guard hides(scalar) else {
+                shown.unicodeScalars.append(scalar)
+                continue
+            }
+            switch scalar {
+            case "\n": shown += "\\n"
+            case "\t": shown += "\\t"
+            case "\r": shown += "\\r"
+            default: shown += "\\u{\(String(scalar.value, radix: 16, uppercase: true))}"
+            }
+        }
+        return shown
+    }
+
+    private static func hides(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .control, .format, .lineSeparator, .paragraphSeparator: return scalar != "\u{200D}" // emoji are made with ZWJ
+        default: return false
+        }
+    }
+
+    /// The live linked worktrees inside `path`'s folder, of `worktrees` (the repository's, as git lists them, with
+    /// whether each one's folder is gone): `git worktree remove` deletes the folder whole, theirs with it.
+    public static func nested(in path: String, among worktrees: [(path: String, isMissing: Bool)]) -> [String] {
+        let place = path.hasSuffix("/") ? String(path.dropLast()) : path
+        return worktrees.filter { !$0.isMissing && $0.path.hasPrefix(place + "/") }.map(\.path)
     }
 
     /// "A rebase of fix/x", "A merge".
@@ -707,9 +776,35 @@ public enum WorktreeRemoval {
         ["worktree", "remove", path]
     }
 
+    /// git status for `changes`, without the optional index lock: the Branches popup reads every linked worktree, agents'
+    /// busy ones too, and a git add or commit there must never meet a lock this read holds.
+    public static func statusArguments(path: String) -> [String] {
+        ["-C", path, "--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=normal"]
+    }
+
     /// The changed and untracked files in the worktree at `path` (git status's count); nil when git can't say.
     public static func changedFiles(at path: String, git: String) -> Int? {
-        GitRunner.run(git, ["-C", path, "status", "--porcelain", "-z", "--untracked-files=normal"], timeout: 30).map(countStatus)
+        changes(at: path, git: git)?.count
+    }
+
+    /// The changed and untracked files in the worktree at `path`: git status's count, and the first `shownPaths` of
+    /// them by name; nil when git can't say.
+    public static func changes(at path: String, git: String) -> (count: Int, paths: [String])? {
+        GitRunner.run(git, statusArguments(path: path), timeout: 30)
+            .map { (countStatus($0), statusPaths($0, limit: shownPaths)) }
+    }
+
+    /// The first `limit` paths in `git status --porcelain -z`, as git names them: a renamed or copied file by its new
+    /// name, an untracked folder with its trailing slash.
+    public static func statusPaths(_ data: Data, limit: Int) -> [String] {
+        let fields = data.split(separator: 0)
+        var paths: [String] = [], index = fields.startIndex
+        while index < fields.endIndex, paths.count < limit {
+            let field = fields[index]
+            if field.count > 3 { paths.append(String(decoding: field.dropFirst(3), as: UTF8.self)) }
+            index += hasOriginalPath(field) ? 2 : 1
+        }
+        return paths
     }
 
     /// The entries in `git status --porcelain -z`: "XY path", and after a rename or copy its old path, which
@@ -718,10 +813,15 @@ public enum WorktreeRemoval {
         let fields = data.split(separator: 0)
         var count = 0, index = fields.startIndex
         while index < fields.endIndex {
-            let first = fields[index].first
             count += 1
-            index += first == UInt8(ascii: "R") || first == UInt8(ascii: "C") ? 2 : 1
+            index += hasOriginalPath(fields[index]) ? 2 : 1
         }
         return count
+    }
+
+    /// A rename or copy, in the index (X) or only in the work tree (Y, `git add -N` of a moved file): its old path comes
+    /// as the next field, which is no entry of its own.
+    static func hasOriginalPath(_ field: Data.SubSequence) -> Bool {
+        field.prefix(2).contains { $0 == UInt8(ascii: "R") || $0 == UInt8(ascii: "C") }
     }
 }

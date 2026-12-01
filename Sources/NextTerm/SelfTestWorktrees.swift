@@ -541,6 +541,49 @@ extension SelfTest {
         popup.close()
         GitToast.dismiss()
 
+        // Remove N Worktrees That Can Go…: one line under the worktrees once two or more can go, one question naming each
+        // (the commits not pushed, a folder already gone), then each removed in turn and the branches kept. The line may
+        // still count the worktrees read before these three were added: the click reads them all again, so the question
+        // names the new ones too.
+        let bulkA = code + "/xcloud-wt-bulk-a", bulkB = code + "/xcloud-wt-bulk-b", bulkGone = code + "/xcloud-wt-bulk-gone"
+        sh(repo, "worktree", "add", "-q", bulkA, "fix/7050-pr")
+        sh(repo, "worktree", "add", "-q", "-b", "bulk/b", bulkB, "fix/7611-3ds-confirm-bypass")
+        sh(bulkB, "commit", "-q", "--allow-empty", "-m", "Not pushed")
+        sh(repo, "worktree", "add", "-q", "-b", "bulk/gone", bulkGone, "fix/7611-3ds-confirm-bypass")
+        try? fm.removeItem(atPath: bulkGone)
+        made += [bulkA, bulkB, bulkGone]
+        window.makeKeyAndOrderFront(nil)
+        _ = await rows("")
+        let isBulkLine = { (t: String) in t.hasPrefix("Remove ") && t.hasSuffix(" Worktrees That Can Go…") }
+        let lined = await wait(20) { popup.rowTitles.contains(where: isBulkLine) }
+        let lineIndex = popup.rowTitles.firstIndex(where: isBulkLine)
+        let afterWorktrees = lineIndex.map { i in i > 0 && popup.rowTitles[i - 1].hasPrefix("worktree ") } ?? false
+        check(lined && afterWorktrees, "worktrees: “Remove N Worktrees That Can Go…” closes the Worktrees section once two or more can go",
+              popup.rowTitles.joined(separator: " | "))
+        if let lineIndex {
+            popup.activate(row: lineIndex)
+            let asked = await wait(15) { sheetText(window).contains("xcloud-wt-bulk-a") }
+            let text = sheetText(window)
+            check(asked && text.contains("xcloud-wt-bulk-a · fix/7050-pr") && text.contains("xcloud-wt-bulk-b · bulk/b, 1 commit not pushed yet")
+                  && text.contains("xcloud-wt-bulk-gone · bulk/gone, folder gone") && text.contains("Their branches stay, with their commits.")
+                  && text.contains("Folders already gone are forgotten") && !text.contains("xcloud-wt-7027-sso"),
+                  "worktrees: it asks once, naming each by folder and branch, the commits not pushed and the folder already gone", text)
+            let remove = sheetButtons(window).first { $0.title.hasPrefix("Remove ") }
+            let cancel = sheetButtons(window).first { $0.title == "Cancel" }
+            check(remove?.hasDestructiveAction == true && cancel?.keyEquivalent == "\u{1b}" && sheetButtons(window).count == 2,
+                  "worktrees: its Remove N is destructive, with Cancel on Esc", sheetButtons(window).map(\.title).joined(separator: ", "))
+            if let title = remove?.title, await press(title) {
+                let gone = await wait(30) { !sh(repo, "worktree", "list").contains("xcloud-wt-bulk") }
+                check(gone && !fm.fileExists(atPath: bulkA) && !fm.fileExists(atPath: bulkB)
+                      && !sh(repo, "branch", "--list", "bulk/b").isEmpty && !sh(repo, "branch", "--list", "bulk/gone").isEmpty,
+                      "worktrees: then each goes in turn, the missing one forgotten, and their branches stay", sh(repo, "worktree", "list"))
+            } else {
+                check(false, "worktrees: the question offers Remove N", sheetText(window))
+            }
+        }
+        popup.close()
+        GitToast.dismiss()
+
         // Done: the agent stopped, the windows closed, the worktrees and the folders gone.
         for tab in agentTabs { tab.view.send(txt: "\u{03}") }
         _ = await wait(5) { agentTabs.allSatisfy { !$0.status.running } }

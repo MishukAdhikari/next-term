@@ -693,6 +693,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         #endif
         // Once the restore has shown its windows: any from before an update that did not come back (BeforeUpdate).
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { MainActor.assumeIsolated { BeforeUpdateControl.launchCheck() } }
+        // And the agents that ran at the last quit and didn't come back: their worktrees' notice, as an agent ending gives.
+        if !SelfTest.isRequested { DispatchQueue.main.asyncAfter(deadline: .now() + 15) { AgentPlaces.shared.offerAfterQuit() } }
         if SelfTest.isRequested {
             // A normal launch, with the Welcome window whatever is saved and no import offer. The self-test's first
             // check opens the window the others use.
@@ -1404,6 +1406,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard let destination = moveTab(tab, toProject: worktree) else { return nil }
         AgentPlaces.shared.offerOpened(tab, worktree: worktree)
         return destination
+    }
+
+    /// How Open with New Session starts another session of the agent `tab` runs: its name for the first prompt, and the
+    /// line the new tab types given that prompt. A Next Term agent session (`nxtrm agent claude`) starts as one again; any
+    /// other agent as the tab started it (WorktreeLifecycle.NewSession.launch: its assignments, wrapper, program word and
+    /// account or profile options kept), or by its bare name when nothing came before that name. Nil when Next Term can't
+    /// start it so, and the strip and the menu leave that choice out.
+    func newSessionStart(of tab: TerminalTab) -> (name: String, line: (String) -> String?)? {
+        let status = tab.status
+        guard tab.remote == nil, status.running, status.kind == .agent else { return nil }
+        let typed = status.expandedCommand.isEmpty ? status.command : status.expandedCommand
+        if status.program == CommandClassifier.agentSessionProgram {
+            guard let id = WorktreeLifecycle.NewSession.agentSessionID(in: typed),
+                  case let .success(agent) = ACPSessionTabs.agent(named: id) else { return nil }
+            return (agent.name, { agent.sessionLine(launcher: ACPSessionTabs.launcher, prompt: $0) })
+        }
+        guard let kind = WorktreeLifecycle.NewSession.agent(running: status.program, typed: CommandClassifier.programName(typed)),
+              let launch = WorktreeLifecycle.NewSession.launch(from: typed, agent: kind)
+                ?? WorktreeLifecycle.NewSession.bareProgram(in: typed, agent: kind) else { return nil }
+        return (kind.name, { WorktreeLifecycle.NewSession.commandLine(agent: kind, launch: launch, prompt: $0) })
+    }
+
+    #if DEBUG
+    /// The self-test's stand-in agent, by its full path, in place of the agent's program.
+    static var newSessionProgramForTest: String?
+    #endif
+
+    /// Open with New Session for the linked worktree `tab`'s agent works in, from its strip or its menu: the worktree
+    /// opens as a project where Open as Project would put it (the window already open on it, else where the "Open
+    /// projects in" setting says), and a new tab there starts the same agent, asked first to get its bearings. `tab`
+    /// stays where it is, working. The strip's offer is answered. Nil, with a notice, when the folder has gone, is no
+    /// worktree of a repository any more, or the tab's agent has ended since the choice showed.
+    @discardableResult
+    func openWithNewSession(tab: TerminalTab, worktree: Checkout) -> TerminalTab? {
+        let path = canonicalPath(worktree.path)
+        let name = (path as NSString).lastPathComponent
+        guard let source = controller(of: tab) else { return nil }
+        guard MCPSettings.isFolder(path) else {
+            GitToast.show("\u{201C}\(name)\u{201D} isn\u{2019}t there any more: its folder was moved or removed.", in: source.window, isError: true)
+            return nil
+        }
+        guard let repository = WorktreeWindow.repository(ofLinkedWorktree: path) else {
+            AgentPlaces.shared.dismissOffer(tab, worktree: worktree.path)
+            source.refresh()
+            GitToast.show("\u{201C}\(name)\u{201D} isn\u{2019}t a worktree of its repository any more, so no session starts there.",
+                          in: source.window, isError: true)
+            return nil
+        }
+        guard let start = newSessionStart(of: tab) else {
+            GitToast.show("The agent in this tab has ended, so there is no session to start beside it.", in: source.window, isError: true)
+            return nil
+        }
+        let prompt = WorktreeLifecycle.NewSession.prompt(worktree: worktree, repository: repository.name, agentName: start.name)
+        guard var line = start.line(prompt) else { return nil }
+        #if DEBUG
+        if let program = Self.newSessionProgramForTest { line = ShellQuote.quote(program) + " " + ShellQuote.quote(prompt) }
+        #endif
+        let open = controllers.first { !$0.hasClosed && $0.project == path }
+        let destination: TerminalWindowController
+        switch ProjectOpening.openAsProject(windowOpen: open != nil, setting: projectTarget,
+                                            systemPrefersTabs: WindowTabbing.systemPrefersTabs(over: source)) {
+        case .existing: destination = open ?? openWindow(directory: path, project: path)
+        case .newTab: destination = openWindow(directory: path, project: path, tabInto: source)
+        case .newWindow: destination = openWindow(directory: path, project: path)
+        }
+        let session = destination.runInNewTab(directory: path, command: line, title: nil)
+        destination.window?.makeKeyAndOrderFront(nil)
+        AgentPlaces.shared.offerOpened(tab, worktree: worktree.path)
+        source.refresh() // the strip goes: its offer is answered
+        return session
     }
 
     /// Why `tab` can't move into the window of the project at `path` now, in a sentence for a notice or an agent; nil
