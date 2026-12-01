@@ -850,8 +850,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         alert.alertStyle = .warning
         alert.messageText = "Close “\(tab.title)”?"
         alert.informativeText = CloseText.text(lead: "Closing the \(isPane ? "pane" : "tab") stops", notes: [note])
-        alert.addButton(withTitle: isPane ? "Close Pane" : "Close Tab")
+        alert.addButton(withTitle: isPane ? "Close Pane" : "Close Tab").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
         alert.beginSheetModal(for: window) { [weak self] response in
             if response == .alertFirstButtonReturn { self?.remove(tab) }
         }
@@ -1549,6 +1550,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         project = canonicalPath(path)
         projectKey = nil
         loadTabListWidth() // as the project last had it
+        takeProjectLayout() // the window's size and its widths, as the project last had them
         addTab(directory: project)
         for tab in old { remove(tab) }
         refresh()
@@ -1750,7 +1752,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
     /// position lays the work area out again: the sidebar on its other side, or the same position chosen
     /// again, leaves a folded terminal folded and the divider between editor and terminal where it is.
     func applyLayout() {
-        let sidebarWidth = AppDelegate.shared.sidebarWidth
+        let sidebarWidth = keptSidebarWidth
         let order: [NSView] = sidebarOnRight ? [mainPane, sidebar] : [sidebar, mainPane]
         if splitView.arrangedSubviews != order {
             order.forEach(splitView.removeArrangedSubview)
@@ -1812,7 +1814,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         workSplit.layoutSubtreeIfNeeded()
         let length = workSplit.isVertical ? workSplit.bounds.width : workSplit.bounds.height
         let thickness = workSplit.dividerThickness
-        let share = AppDelegate.shared.editorFraction(sideBySide: workSplit.isVertical)
+        let share = keptEditorShare(sideBySide: workSplit.isVertical)
         let editor = EditorShare.editorLength(share: share, of: length, thickness: thickness,
                                               editorMinimum: workMinimum, terminalMinimum: terminalMinimum)
         workSplit.setPosition(terminalFirst ? length - editor - thickness : editor, ofDividerAt: 0)
@@ -1822,7 +1824,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         sidebar.isHidden = !visible
         if visible {
             splitView.adjustSubviews()
-            placeSidebarDivider(width: AppDelegate.shared.sidebarWidth)
+            placeSidebarDivider(width: keptSidebarWidth)
             projectKey = nil
             updateProjectRoot()
             // Files opened while it was hidden were not revealed: the one in front is now.
@@ -2143,12 +2145,17 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
                 if !terminalCollapsed {
                     let editor = workSplit.isVertical ? editorArea.frame.width : editorArea.frame.height
                     AppDelegate.shared.setEditorFraction(editor / length, sideBySide: workSplit.isVertical)
+                    keepEditorShare(editor / length, sideBySide: workSplit.isVertical)
                 }
             }
             return
         }
         // Not a width the window column's change passes the sidebar through: it goes back to the one it had.
-        if isSidebarVisible, !columnMovesSidebar, sidebar.frame.width >= 160 { AppDelegate.shared.sidebarWidth = sidebar.frame.width }
+        if isSidebarVisible, !columnMovesSidebar, sidebar.frame.width >= 160 {
+            AppDelegate.shared.sidebarWidth = sidebar.frame.width
+            // The project's own: only the user's drag of its edge, never a window squeezing it or a layout pass.
+            if NSApp.currentEvent?.type == .leftMouseDragged { keepSidebarWidth(sidebar.frame.width) }
+        }
     }
 
     func sidebar(_ sidebar: ProjectSidebarView, insert text: String) {
@@ -3072,6 +3079,80 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         if !tab.status.running { tab.view.send(txt: "\u{0c}") }
     }
 
+    // MARK: the project's size, kept (ProjectLayoutStore)
+
+    /// The sidebar's width: as the user last dragged it in this project, else as last dragged in any window.
+    var keptSidebarWidth: CGFloat { ProjectLayoutStore.entry(for: project)?.sidebarWidth ?? AppDelegate.shared.sidebarWidth }
+
+    /// The editor's share of the work area: as the user last dragged it in this project, else in any window.
+    func keptEditorShare(sideBySide: Bool) -> CGFloat {
+        ProjectLayoutStore.entry(for: project)?.editorShare(sideBySide: sideBySide) ?? AppDelegate.shared.editorFraction(sideBySide: sideBySide)
+    }
+
+    private func keepSidebarWidth(_ width: CGFloat) {
+        guard let project, ProjectLayouts.sidebarRange.contains(width) else { return }
+        ProjectLayoutStore.update(project) { $0.sidebarWidth = width }
+    }
+
+    private func keepEditorShare(_ share: CGFloat, sideBySide: Bool) {
+        guard let project else { return }
+        let kept = EditorShare.kept(share)
+        ProjectLayoutStore.update(project) { (entry: inout ProjectLayouts.Entry) in
+            if sideBySide { entry.editorShareSideBySide = kept } else { entry.editorShareStacked = kept }
+        }
+    }
+
+    /// The window taking a project: its frame (unless merged with others or in full screen) and its widths as the
+    /// project last had them.
+    private func takeProjectLayout() {
+        if let window, !window.styleMask.contains(.fullScreen), (window.tabbedWindows?.count ?? 1) <= 1,
+           let frame = ProjectLayoutStore.frame(for: project) {
+            window.setFrame(frame, display: window.isVisible)
+        }
+        placeKeptWidths()
+    }
+
+    /// The sidebar and the editor's split at the widths kept, after the window took its size: a resize gives the
+    /// sidebar's room to the work area and back unevenly.
+    func placeKeptWidths() {
+        if isSidebarVisible { placeSidebarDivider(width: keptSidebarWidth) }
+        if !editorArea.isHidden, !terminalCollapsed { placeWorkDivider() }
+    }
+
+    private var frameSave: DispatchWorkItem?
+
+    /// Kept a moment after the window last moved or changed size, so a drag or a zoom writes once.
+    private func saveProjectFrameSoon() {
+        frameSave?.cancel()
+        let save = DispatchWorkItem { [weak self] in self?.saveProjectFrame() }
+        frameSave = save
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: save)
+    }
+
+    /// The window's frame and screen as the project's, while it shows as a window of its own: never in full screen,
+    /// minimised, merged behind another's tab, or before it is first shown (`closing`: as it closes, still showing).
+    func saveProjectFrame(closing: Bool = false) {
+        frameSave?.cancel()
+        frameSave = nil
+        guard let project, let window, !hasClosed, window.isVisible || closing, !window.isMiniaturized,
+              !window.styleMask.contains(.fullScreen), !window.isBackgroundTab, (window.tabbedWindows?.count ?? 1) <= 1 else { return }
+        let frame = window.frame
+        let screen = window.screen?.localizedName
+        ProjectLayoutStore.update(project) { (entry: inout ProjectLayouts.Entry) in
+            entry.frame = frame
+            entry.screen = screen
+        }
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard window?.inLiveResize != true else { return } // a drag of its edge: kept as it ends
+        saveProjectFrameSoon()
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) { saveProjectFrame() }
+
+    func windowDidMove(_ notification: Notification) { saveProjectFrameSoon() }
+
     // MARK: NSWindowDelegate
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -3141,6 +3222,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         alert.informativeText = closeStops
         alert.addButton(withTitle: "Close Window").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels() // what runs keeps running unless Close Window is clicked or reached with Tab
         alert.beginSheetModal(for: sender) { [weak self] response in
             guard let self else { return }
             guard response == .alertFirstButtonReturn else { return self.opensWelcome = false }
@@ -3240,6 +3322,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
     }
 
     func windowWillClose(_ notification: Notification) {
+        saveProjectFrame(closing: true) // the size it closes at, for the project's next window
         hasClosed = true
         scratchClose?.cancel()
         scratchClose = nil
@@ -3359,8 +3442,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         alert.messageText = PinnedTabs.closeQuestion(title: group.focused.title)
         alert.informativeText = [busy.isEmpty ? "It stays open until you close it here." : Self.stopText("Closing it stops", busy), kept]
             .filter { !$0.isEmpty }.joined(separator: "\n\n")
-        alert.addButton(withTitle: "Close Tab")
+        alert.addButton(withTitle: "Close Tab").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self else { return }
             if self.closesWindow(group.panes), !self.editorArea.dirtyDocuments.isEmpty || !self.editorArea.draftDatabases.isEmpty {
@@ -3394,6 +3478,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         alert.informativeText = [busy.isEmpty ? "" : Self.stopText("Closing it stops", busy), kept].filter { !$0.isEmpty }.joined(separator: "\n\n")
         alert.addButton(withTitle: "Close Tab").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
         alert.beginSheetModal(for: window) { [weak self] response in
             if response == .alertFirstButtonReturn { group.panes.forEach { self?.remove($0) } }
         }

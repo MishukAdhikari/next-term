@@ -804,6 +804,7 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         alert.informativeText = "Commands and MCP servers that use it will stop getting it. A server already running keeps it until it quits."
         alert.addButton(withTitle: "Delete").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
         confirm(alert) { [weak self] in self?.run(.delete(name: entry.name)) { _ in } }
     }
 

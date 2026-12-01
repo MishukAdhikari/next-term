@@ -39,8 +39,17 @@ public enum MCPShortcuts {
             "commands": shown.map(row),
             "count": shown.count,
             "change_keys": "Settings › Keyboard Shortcuts (show_settings with tab keys); another editor's set through list_import_sources",
+            "dialog_keys": dialogKeys,
         ]
     }
+
+    /// The keys in Next Term's dialogs, sheets and panels (DialogKeys), fixed: no shortcut set or Settings changes them.
+    public static let dialogKeys = "In every Next Term dialog, sheet and panel (not the system's Open, Save, Colors and Fonts panels): Tab and "
+        + "Shift-Tab move through the buttons and fields, Return or Space press the button reached, Escape cancels (with macOS's Keyboard "
+        + "navigation on, Return keeps to the default and Space presses the button with the keyboard). With nothing reached, Return presses "
+        + "the default button, which is Cancel wherever a choice closes, deletes, discards or undoes something. An approval panel takes the "
+        + "keyboard only once the user clicks it, and there Return presses only a button Tab reached. In the chat view, Tab and Shift-Tab go "
+        + "through an agent's question's choices, back to the composer past either end."
 
     /// A key ("⌥⌘T", any case), or words that are all in the command's title or place.
     static func matches(_ command: Command, _ query: String) -> Bool {

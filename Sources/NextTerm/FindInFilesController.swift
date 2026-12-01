@@ -330,6 +330,7 @@ final class FindInFilesController: NSWindowController, NSWindowDelegate, NSOutli
             alert.informativeText = replacement.isEmpty ? "The matches will be deleted. You can undo this with ⌘Z." : "You can undo this with ⌘Z."
             alert.addButton(withTitle: "Replace All")
             alert.addButton(withTitle: "Cancel")
+            alert.returnCancels() // a Return meant for the field replaces nothing
             alert.beginSheetModal(for: window) { [weak self] response in
                 if response == .alertFirstButtonReturn { self?.perform(byFile, replacement: replacement) }
             }

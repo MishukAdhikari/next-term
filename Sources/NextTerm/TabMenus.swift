@@ -266,6 +266,7 @@ extension TerminalWindowController {
         alert.informativeText = [stops, kept].filter { !$0.isEmpty }.joined(separator: "\n\n")
         alert.addButton(withTitle: closing.count == 1 ? "Close Tab" : "Close Tabs").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn else { return }
             panes.forEach { self?.remove($0) }

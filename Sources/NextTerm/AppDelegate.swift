@@ -633,6 +633,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             UserKeys.pressed()
             return event
         }
+        // Tab and Return through every dialog's buttons, with Keyboard navigation off as it is by default (DialogKeys).
+        MainActor.assumeIsolated { DialogKeys.install() }
         RemotePoller.shared.start() // status of remote tabs, from their hosts
         followAgentSpinner()
         // Claude Code's IDE link, before the first tab so every tab can use it.
@@ -1205,6 +1207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         quit.keyEquivalent = ""
         quit.hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels() // Return keeps everything running; Tab reaches Quit (DialogKeys)
         return alert
     }
 
@@ -1218,6 +1221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         MCPRestoredTabs.drainAtQuit(update: restart)
         ClaudeIDEServer.shared.stop() // removes the lock file
         MainActor.assumeIsolated { AttentionMetrics.shared.save() } // the attention metrics' last counts (plan 050 R23)
+        controllers.forEach { $0.saveProjectFrame() } // each project's window at the size it quits at (ProjectLayoutStore)
         GeminiIDEServer.shared.stop()
         CopilotIDEServer.shared.stop()
         // The quit's last save (KTD18): the update's, under its consent, or what Settings › General says now, with the quit's
@@ -1287,6 +1291,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: previous.frame.minX, y: previous.frame.maxY)))
         } else {
             controller.window?.center()
+        }
+        // A project opened before comes back at the size it had, wherever it is opened from (ProjectLayoutStore); off a
+        // window of the same project already there, by a cascade.
+        if tabInto == nil, let window = controller.window, let frame = ProjectLayoutStore.frame(for: controller.project) {
+            window.setFrame(frame, display: false)
+            let taken: Bool = controllers.contains { (other: TerminalWindowController) -> Bool in
+                guard let shown = other.window, shown.isVisible else { return false }
+                return abs(shown.frame.minX - frame.minX) < 1 && abs(shown.frame.maxY - frame.maxY) < 1
+            }
+            if taken { window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: frame.minX, y: frame.maxY))) }
+            controller.placeKeptWidths()
         }
         controllers.append(controller)
         indexed(controller) // in every window's column, before it shows
@@ -1670,8 +1685,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             alert.alertStyle = .warning
             alert.messageText = target.project == nil ? "Replace the tabs in this window?" : "Replace the project in this window?"
             alert.informativeText = TerminalWindowController.stopText("This stops", busy)
-            alert.addButton(withTitle: "Replace")
+            alert.addButton(withTitle: "Replace").hasDestructiveAction = true
             alert.addButton(withTitle: "Cancel")
+            alert.returnCancels() // replacing stops what runs: Return keeps it
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
         target.adoptProject(path)

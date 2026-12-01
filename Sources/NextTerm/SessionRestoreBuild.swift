@@ -263,9 +263,18 @@ enum RestoreBuild {
         if let saved = RestoreLayout.frame(window.frame, on: window.screen, screens: screens) {
             let rect = NSRect(x: saved.x, y: saved.y, width: saved.width, height: saved.height)
             controller.window?.setFrame(rect, display: false)
+        } else if let saved = window.frame, let placed = WindowPlacement.placed(
+            CGRect(x: saved.x, y: saved.y, width: saved.width, height: saved.height), screen: window.screen,
+            screens: ProjectLayoutStore.screens, minimum: TerminalWindowController.minimumSize) {
+            // Its screen gone, or the frame off it: the size kept, brought onto a screen there is.
+            controller.window?.setFrame(placed, display: false)
+        } else if let placed = ProjectLayoutStore.frame(for: project) {
+            controller.window?.setFrame(placed, display: false)
         } else {
             controller.window?.center()
         }
+        // The sidebar and the editor's split were laid out at the init size: placed again at the widths kept.
+        controller.placeKeptWidths()
         if merged {
             controller.expectsTabBar = true
             controller.titleBarChanged()

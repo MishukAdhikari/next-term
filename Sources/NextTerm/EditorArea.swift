@@ -726,8 +726,9 @@ final class EditorArea: NSView, TabBarViewDelegate {
         alert.alertStyle = .warning
         let one = closing.count == 1 ? (closing[0] as? DiffPane)?.title : nil
         alert.messageText = one.map { "Close “\($0)”?" } ?? "Close \(closing.count) tabs?"
-        alert.addButton(withTitle: closing.count == 1 ? "Close Tab" : "Close Tabs")
+        alert.addButton(withTitle: closing.count == 1 ? "Close Tab" : "Close Tabs").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
         return alert
     }
 

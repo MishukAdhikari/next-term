@@ -85,7 +85,8 @@ enum AgentSetupUndo {
         alert.informativeText = snapshot.undoMessage(changedSince: snapshot.changedSince(settings: current.settings, layout: current.layout),
                                                      importIsLast: importIsLast(snapshot))
         alert.addButton(withTitle: "Undo Agent Setup")
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Cancel")
+        alert.returnCancels() // Escape still cancels (DialogKeys)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         undo(snapshot)
     }

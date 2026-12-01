@@ -165,8 +165,9 @@ final class GhostSettingsView: NSStackView {
         let alert = NSAlert()
         alert.messageText = "Clear Next Term’s command history?"
         alert.informativeText = "Suggestions start over. zsh’s own history isn’t touched."
-        alert.addButton(withTitle: "Clear")
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Clear").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        alert.returnCancels() // Escape still cancels (DialogKeys)
         clearAlert = alert
         let done: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             self?.clearAlert = nil

@@ -469,8 +469,9 @@ final class SkillsSettingsView: NSView, NSTableViewDataSource, NSTableViewDelega
         let alert = NSAlert()
         alert.messageText = "Undo “\(last.title)”?"
         alert.informativeText = "Puts back the skill folders and links as they were before it."
-        alert.addButton(withTitle: "Undo")
+        alert.addButton(withTitle: "Undo").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
         alert.beginSheetModal(for: window) { response in
             guard response == .alertFirstButtonReturn else { return }
             // Only the change named here: if another landed meanwhile, nothing is undone.

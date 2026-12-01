@@ -113,6 +113,7 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate, NSTab
         window.delegate = self
         window.keyEquivalentHandler = { [weak self] event in self?.handleKeyEquivalent(event) ?? false }
         window.cancelHandler = { [weak self] in self?.cancel() ?? false }
+        DialogKeys.join(window) // Tab through its buttons and ways in, Return presses the one reached
         build()
         // While it shows, the list follows the windows (a project opened, closed, or in a window more; their agents'
         // marks, as AppDelegate.indexed tells it), the history (⌘⌫, Clear Menu) and the keys the jumps and the hint line

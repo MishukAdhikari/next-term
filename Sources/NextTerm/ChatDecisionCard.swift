@@ -225,7 +225,13 @@ final class ChatDecisionCard: ChatCardView {
         let flags = event.modifierFlags.intersection([.command, .option, .control])
         guard flags.isEmpty else { return super.keyDown(with: event) }
         switch event.keyCode {
-        case 48: onTabBack?() // Tab
+        case 48: // Tab and Shift-Tab go through the choices as the arrows do; past either end, back to the composer
+            let step = event.modifierFlags.contains(.shift) ? -1 : 1
+            if !decision.confirming, decision.choices.indices.contains(selected + step) {
+                if !guarded { move(step) }
+            } else {
+                onTabBack?()
+            }
         case 126, 123: if !guarded { move(-1) } // ↑ ←
         case 125, 124: if !guarded { move(1) } // ↓ →
         case 36, 76: pick(selected, byKey: true) // Return, Enter
@@ -258,8 +264,8 @@ final class ChatDecisionCard: ChatCardView {
     }
 
     /// For the self-test: a key as the user presses it, through the card's own handling.
-    func press(keyCode: UInt16, characters: String = "") {
-        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+    func press(keyCode: UInt16, characters: String = "", flags: NSEvent.ModifierFlags = []) {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                                            windowNumber: window?.windowNumber ?? 0, context: nil, characters: characters,
                                            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode) else { return }
         keyDown(with: event)

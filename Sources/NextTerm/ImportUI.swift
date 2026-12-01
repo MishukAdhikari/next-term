@@ -415,6 +415,7 @@ final class ImportWindowController: NSWindowController, NSWindowDelegate {
                               backing: .buffered, defer: false)
         window.title = "Import Settings and Shortcuts"
         window.keepsItsOwnFrame()
+        DialogKeys.join(window) // Tab and Return through its buttons
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
@@ -1370,8 +1371,9 @@ final class ImportSettingsView: NSView {
         let alert = NSAlert()
         alert.messageText = "Undo the import?"
         alert.informativeText = ImportCoordinator.undoMessage(changedSince: ImportCoordinator.shared.changedSinceImport())
-        alert.addButton(withTitle: "Undo Import")
+        alert.addButton(withTitle: "Undo Import").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         ImportCoordinator.shared.undo()
     }

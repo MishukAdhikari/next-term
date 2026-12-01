@@ -20,6 +20,8 @@ import Testing
         let answer = MCPShortcuts.answer(set: "VS Code", commands: commands, query: nil)
         #expect(answer["shortcut_set"] as? String == "VS Code" && answer["count"] as? Int == 4 && titles(answer).count == 4)
         #expect((answer["change_keys"] as? String)?.contains("show_settings with tab keys") == true)
+        #expect((answer["dialog_keys"] as? String)?.contains("Shift-Tab") == true)
+        #expect((answer["dialog_keys"] as? String)?.contains("only a button Tab reached") == true)
         #expect(titles(MCPShortcuts.answer(set: "Next Term", commands: commands, query: "  ")).count == 4)
     }
 
