@@ -492,6 +492,9 @@ public enum WorktreeRemoval {
         public var inProgress: GitInProgress?
         /// Changed and untracked files, as `git status` counts them.
         public var changedFiles = 0
+        /// The first few of them (`shownPaths` at most), as `git status` names them: a folder with nothing tracked in
+        /// it as one, with a trailing slash. Empty: the refusal gives only the count.
+        public var changedPaths: [String] = []
         /// Detached at `head`, a commit no branch, remote branch or tag has: only the worktree's own reflog,
         /// which goes with it, still has it, and git's gc then deletes it.
         public var headOnNoBranch = false
@@ -501,7 +504,7 @@ public enum WorktreeRemoval {
 
         public init(isMain: Bool = false, isMissing: Bool = false, agents: [AgentGuard.Agent] = [], windows: [String] = [], tabs: [String] = [],
                     lockReason: String? = nil, holder: LockHolder? = nil, holderAlive: Bool = false, inProgress: GitInProgress? = nil,
-                    changedFiles: Int = 0, headOnNoBranch: Bool = false, head: String? = nil, unpushedCommits: Int = 0) {
+                    changedFiles: Int = 0, changedPaths: [String] = [], headOnNoBranch: Bool = false, head: String? = nil, unpushedCommits: Int = 0) {
             self.unpushedCommits = unpushedCommits
             self.isMain = isMain
             self.isMissing = isMissing
@@ -513,6 +516,7 @@ public enum WorktreeRemoval {
             self.holderAlive = holderAlive
             self.inProgress = inProgress
             self.changedFiles = changedFiles
+            self.changedPaths = changedPaths
             self.headOnNoBranch = headOnNoBranch
             self.head = head
         }
@@ -567,12 +571,27 @@ public enum WorktreeRemoval {
             }
         }
         if let doing = facts.inProgress { found.append(.refuse("\(operation(doing)) is in progress there: finish or abort it there first.", goTo: false)) }
-        if facts.changedFiles > 0 { found.append(.refuse("It has \(facts.changedFiles) changed file\(facts.changedFiles == 1 ? "" : "s").", goTo: false)) }
+        if facts.changedFiles > 0 { found.append(.refuse(changes(facts.changedFiles, facts.changedPaths), goTo: false)) }
         if let lost = facts.lostCommit {
             found.append(.refuse("It is detached at \(lost), a commit no branch or tag has: removing the worktree would lose it. New Branch… there keeps it.",
                                  goTo: false))
         }
         return found
+    }
+
+    /// How many changed and untracked files the refusal names, at most.
+    public static let shownPaths = 3
+
+    /// "It has 4 changed or untracked files: .brief/, a.xml, tests/Foo.php and 1 more.", or without the names (none
+    /// read), "It has 4 changed files."
+    static func changes(_ count: Int, _ paths: [String]) -> String {
+        let plural = count == 1 ? "" : "s"
+        let named = Array(paths.prefix(min(shownPaths, count)))
+        guard !named.isEmpty else { return "It has \(count) changed file\(plural)." }
+        let more = count - named.count
+        let list = more > 0 ? named.joined(separator: ", ") + " and \(more) more"
+            : named.count == 1 ? named[0] : named.dropLast().joined(separator: ", ") + " and " + named[named.count - 1]
+        return "It has \(count) changed or untracked file\(plural): \(list)."
     }
 
     /// "A rebase of fix/x", "A merge".
@@ -709,7 +728,28 @@ public enum WorktreeRemoval {
 
     /// The changed and untracked files in the worktree at `path` (git status's count); nil when git can't say.
     public static func changedFiles(at path: String, git: String) -> Int? {
-        GitRunner.run(git, ["-C", path, "status", "--porcelain", "-z", "--untracked-files=normal"], timeout: 30).map(countStatus)
+        changes(at: path, git: git)?.count
+    }
+
+    /// The changed and untracked files in the worktree at `path`: git status's count, and the first `shownPaths` of
+    /// them by name; nil when git can't say.
+    public static func changes(at path: String, git: String) -> (count: Int, paths: [String])? {
+        GitRunner.run(git, ["-C", path, "status", "--porcelain", "-z", "--untracked-files=normal"], timeout: 30)
+            .map { (countStatus($0), statusPaths($0, limit: shownPaths)) }
+    }
+
+    /// The first `limit` paths in `git status --porcelain -z`, as git names them: a renamed or copied file by its new
+    /// name, an untracked folder with its trailing slash.
+    public static func statusPaths(_ data: Data, limit: Int) -> [String] {
+        let fields = data.split(separator: 0)
+        var paths: [String] = [], index = fields.startIndex
+        while index < fields.endIndex, paths.count < limit {
+            let field = fields[index]
+            if field.count > 3 { paths.append(String(decoding: field.dropFirst(3), as: UTF8.self)) }
+            let first = field.first
+            index += first == UInt8(ascii: "R") || first == UInt8(ascii: "C") ? 2 : 1
+        }
+        return paths
     }
 
     /// The entries in `git status --porcelain -z`: "XY path", and after a rename or copy its old path, which

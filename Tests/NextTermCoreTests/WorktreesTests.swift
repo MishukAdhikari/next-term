@@ -393,6 +393,39 @@ import Testing
         #expect(WorktreeRemoval.countStatus(Data()) == 0)
     }
 
+    @Test func theRefusalNamesTheFilesThatBlockIt() {
+        typealias F = WorktreeRemoval.Facts
+        #expect(WorktreeRemoval.verdict(F(changedFiles: 4, changedPaths: [".brief/", "phpunit.12134.xml", "tests/Foo.php"]))
+            == .refuse("It has 4 changed or untracked files: .brief/, phpunit.12134.xml, tests/Foo.php and 1 more.", goTo: false))
+        #expect(WorktreeRemoval.verdict(F(changedFiles: 1, changedPaths: ["new.txt"]))
+            == .refuse("It has 1 changed or untracked file: new.txt.", goTo: false))
+        #expect(WorktreeRemoval.verdict(F(changedFiles: 2, changedPaths: ["a.txt", "b/"]))
+            == .refuse("It has 2 changed or untracked files: a.txt and b/.", goTo: false))
+        #expect(WorktreeRemoval.verdict(F(changedFiles: 3, changedPaths: ["a", "b", "c"]))
+            == .refuse("It has 3 changed or untracked files: a, b and c.", goTo: false))
+        // Without the names, only the count, as before.
+        #expect(WorktreeRemoval.verdict(F(changedFiles: 2)) == .refuse("It has 2 changed files.", goTo: false))
+        #expect(WorktreeRemoval.refusals(F(lockReason: "moving", changedFiles: 5, changedPaths: ["a", "b", "c"]))
+            == ["It is locked: moving.", "It has 5 changed or untracked files: a, b, c and 2 more."])
+        // git status's names: a rename by its new name, an untracked folder with its slash, at most `limit`.
+        let status = Data(" M a.txt\0R  b.txt\0old b.txt\0?? .brief/\0?? x y.xml\0".utf8)
+        #expect(WorktreeRemoval.statusPaths(status, limit: 3) == ["a.txt", "b.txt", ".brief/"])
+        #expect(WorktreeRemoval.statusPaths(status, limit: 10) == ["a.txt", "b.txt", ".brief/", "x y.xml"])
+        #expect(WorktreeRemoval.statusPaths(Data(), limit: 3).isEmpty)
+    }
+
+    @Test func aWorktreesChangesAreReadByName() throws {
+        guard let git = GitRunner.locateGit() else { return }
+        let repo = try TemporaryRepository(git: git)
+        defer { repo.remove() }
+        try repo.write("a.txt", "changed\n")
+        try repo.write(".brief/notes.md", "x\n")
+        try repo.write("phpunit.12134.xml", "<x/>\n")
+        let changes = try #require(WorktreeRemoval.changes(at: repo.path, git: git))
+        #expect(changes.count == 3 && Set(changes.paths) == [".brief/", "phpunit.12134.xml", "a.txt"])
+        #expect(WorktreeRemoval.changedFiles(at: repo.path, git: git) == 3)
+    }
+
     @Test func whatRemoveAndForgetSayGoes() {
         #expect(WorktreeRemoval.removeInfo(branch: "fix/7027-sso", head: "4f2a9c1d0b")
             == "Its folder is deleted, with the ignored files in it. The branch fix/7027-sso stays, with its commits.")

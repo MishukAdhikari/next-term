@@ -81,8 +81,8 @@ extension SelfTest {
         // A changed file: the one question says so and offers only Close Window and Cancel.
         try? "new\n".write(toFile: tree + "/new.txt", atomically: true, encoding: .utf8)
         let changed = await ask()
-        check(changed && choices() == ["Close Window", "Cancel"] && sheetText().contains("The worktree can’t be removed now:\nIt has 1 changed file."),
-              "close and remove worktree: with a changed file the first question says “1 changed file” and offers only Close Window and Cancel",
+        check(changed && choices() == ["Close Window", "Cancel"] && sheetText().contains("The worktree can’t be removed now:\nIt has 1 changed or untracked file: new.txt."),
+              "close and remove worktree: with a changed file the first question names it and offers only Close Window and Cancel",
               "\(sheetText()) | \(choices())")
         check(await cancel() && fm.fileExists(atPath: tree + "/new.txt"), "close and remove worktree: Cancel keeps the window and the changed file")
 
@@ -90,7 +90,7 @@ extension SelfTest {
         sh("worktree", "lock", "--reason", "kept for a test", tree)
         let both = await ask()
         let text = sheetText()
-        let lock = text.range(of: "It is locked: kept for a test."), change = text.range(of: "It has 1 changed file.")
+        let lock = text.range(of: "It is locked: kept for a test."), change = text.range(of: "It has 1 changed or untracked file: new.txt.")
         check(both && choices() == ["Close Window", "Cancel"] && lock != nil && change != nil && lock!.lowerBound < change!.lowerBound,
               "close and remove worktree: every reason it stays is listed, in order", text)
         _ = await cancel()

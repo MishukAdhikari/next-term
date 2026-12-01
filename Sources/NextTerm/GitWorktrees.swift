@@ -309,7 +309,9 @@ extension GitActions {
         DispatchQueue.global(qos: .userInitiated).async {
             var counted = facts
             if !w.isPrunable {
-                counted.changedFiles = WorktreeRemoval.changedFiles(at: w.path, git: git) ?? 0
+                let changes = WorktreeRemoval.changes(at: w.path, git: git)
+                counted.changedFiles = changes?.count ?? 0
+                counted.changedPaths = changes?.paths ?? []
                 counted.inProgress = AgentLocation.gitDir(ofCheckout: w.path).flatMap(BranchModel.inProgress(gitDir:))
             }
             // Detached: git's gc deletes a commit no branch or tag has once the worktree's reflog goes with it.
