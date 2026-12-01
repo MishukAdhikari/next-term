@@ -563,6 +563,161 @@ import Testing
         #expect(both.count == 2 && MCPClientDialect.afterDiscover(.message(both[1]), name: "x") == .fail(sentence: nil))
     }
 
+    // MARK: both eras (stdio)
+
+    /// A local server run as an MCPHubUpstream of its own: `file` under /bin/sh, in the folder, with these variables.
+    func upstream(_ name: String, file: String, env: [String: String] = [:], limits: MCPHubUpstream.Limits = .standard) -> MCPHubUpstream {
+        MCPHubUpstream(name: name, launch: .init(executable: "/bin/sh", arguments: [file],
+                                                 environment: ["PATH": "/usr/bin:/bin"].merging(env) { $1 }, directory: folder),
+                       limits: limits, clientVersion: "0.0.0")
+    }
+
+    /// The modern fake, written next to the other fakes, run with these variables.
+    func modernUpstream(env: [String: String] = [:], limits: MCPHubUpstream.Limits = .standard) throws -> MCPHubUpstream {
+        let file = (script as NSString).deletingLastPathComponent + "/modern-server.sh"
+        try Self.modern.write(toFile: file, atomically: true, encoding: .utf8)
+        return upstream("modern", file: file, env: env, limits: limits)
+    }
+
+    func scratch(_ name: String) -> String { (script as NSString).deletingLastPathComponent + "/" + name }
+
+    func lines(_ file: String) -> [String] {
+        ((try? String(contentsOfFile: file, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    /// A file's lines once `ready` holds for them, or as they are after `seconds`.
+    func lines(_ file: String, within seconds: TimeInterval, until ready: ([String]) -> Bool) -> [String] {
+        let until = Date().addingTimeInterval(seconds)
+        while Date() < until, !ready(lines(file)) { Thread.sleep(forTimeInterval: 0.05) }
+        return lines(file)
+    }
+
+    func soon(_ seconds: TimeInterval = 10) -> Date { Date().addingTimeInterval(seconds) }
+
+    /// A server of the earlier era sees exactly what it saw before: initialize, initialized, its lists and calls, with
+    /// no `server/discover` and no `_meta`.
+    @Test func legacyStdioUnchanged() throws {
+        let log = scratch("legacy.lines")
+        let tee = scratch("legacy-tee.sh")
+        try "#!/bin/sh\ntee -a \"$LEGACY_LINES\" | /bin/sh \(ShellQuote.quote(script))\n".write(toFile: tee, atomically: true, encoding: .utf8)
+        let server = upstream("fake", file: tee, env: ["LEGACY_LINES": log])
+        defer { server.stop() }
+        guard case .success(let tools) = server.tools(until: soon()) else { Issue.record("it didn't start"); return }
+        #expect(tools.count == 6)
+        guard case .success(let result) = server.call("echo", arguments: [:], until: soon()) else { Issue.record("no call"); return }
+        #expect(text(result) == ("hello from fake", false))
+        let sent = lines(log, within: 2) { $0.count >= 4 }.map {
+            (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] ?? [:]
+        }
+        #expect(sent.compactMap { $0["method"] as? String } == ["initialize", "notifications/initialized", "tools/list", "tools/call"])
+        let hello = sent.first?["params"] as? [String: Any]
+        #expect(hello?["protocolVersion"] as? String == MCPServer.supportedVersions[1])
+        #expect(Set(hello?.keys.map { $0 } ?? []) == ["protocolVersion", "capabilities", "clientInfo"])
+        #expect(sent.allSatisfy { ($0["params"] as? [String: Any])?["_meta"] == nil })
+        #expect(server.status == .running(tools: 6))
+    }
+
+    /// A server that speaks only 2026-07-28 starts: initialize refused, server/discover, then its list and calls, each
+    /// with its version in `_meta`, and no `initialized`. Refused with the versions it speaks, the same.
+    @Test func modernOnlyStdioWorks() throws {
+        for variant in ["-32601", "-32022"] {
+            let log = scratch("modern\(variant).log"), sent = scratch("modern\(variant).lines")
+            let server = try modernUpstream(env: ["MODERN_INIT": variant, "MODERN_LOG": log, "MODERN_LINES": sent])
+            defer { server.stop() }
+            guard case .success(let tools) = server.tools(until: soon()) else { Issue.record("\(variant): it didn't start"); continue }
+            #expect(tools.compactMap { $0["name"] as? String } == ["echo", "again", "ask", "stray", "slow"])
+            guard case .success(let result) = server.call("echo", arguments: [:], until: soon()) else {
+                Issue.record("\(variant): no call"); continue
+            }
+            #expect(text(result) == ("hello from modern", false))
+            #expect(lines(log, within: 2) { $0.count >= 4 } == ["initialize", "server/discover", "tools/list", "tools/call"])
+            let written = lines(sent)
+            #expect(written.count == 4)
+            #expect(written.dropFirst().allSatisfy { $0.contains(#""io.modelcontextprotocol/protocolVersion":"2026-07-28""#) })
+            #expect(written.dropFirst().allSatisfy { $0.contains("io.modelcontextprotocol/clientCapabilities") })
+            #expect(!(written.first ?? "").contains("_meta"))
+            #expect(server.status == .running(tools: 5))
+        }
+    }
+
+    /// A server that refuses both eras fails with its refusal of `initialize`, said as before, and each start counts
+    /// once toward the backoff: the probe adds nothing. One that refuses and then says nothing ends within its start.
+    @Test func discoverFailureKeepsInitializeSentence() throws {
+        let log = scratch("refuse.log")
+        let server = try modernUpstream(env: ["MODERN_DISCOVER": "refuse", "MODERN_LOG": log],
+                                        limits: MCPHubUpstream.Limits(backoff: 30, backoffMost: 30))
+        defer { server.stop() }
+        let said = "modern refused to start: Method not found: initialize."
+        #expect(server.tools(until: soon()).failureText == said)
+        #expect(lines(log, within: 2) { $0.count >= 2 } == ["initialize", "server/discover"])
+        #expect(server.status == .failed(said))
+        // One failure: the next need still starts it. Two: the backoff.
+        #expect(server.tools(until: soon()).failureText == said)
+        let third = server.tools(until: soon()).failureText ?? ""
+        #expect(third.hasPrefix("modern failed 2 times in a row, so Next Term waits") && third.hasSuffix("The last time: " + said))
+        #expect(lines(log) == ["initialize", "server/discover", "initialize", "server/discover"])
+
+        let silent = scratch("silent.sh")
+        let id = #"id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"#
+        try ("#!/bin/sh\nread -r line; \(id)\n"
+            + #"printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"no such method"}}\n' "$id""# + "\n"
+            + "cat >/dev/null\n").write(toFile: silent, atomically: true, encoding: .utf8)
+        let quiet = upstream("quiet", file: silent, limits: MCPHubUpstream.Limits(start: 1.5))
+        defer { quiet.stop() }
+        let started = Date()
+        #expect(quiet.tools(until: soon()).failureText == "quiet refused to start: no such method.")
+        #expect(Date().timeIntervalSince(started) < 3)
+    }
+
+    /// A request of its own from a server of 2026-07-28 gets no answer; the call it came in still ends.
+    @Test func modernStdioDropsServerRequests() throws {
+        let log = scratch("stray.log")
+        let server = try modernUpstream(env: ["MODERN_LOG": log])
+        defer { server.stop() }
+        guard case .success(let result) = server.call("stray", arguments: [:], until: soon()) else { Issue.record("no call"); return }
+        #expect(text(result) == ("after a ping", false))
+        // Anything answered would be the next line it reads: a call after shows none came first.
+        _ = server.call("echo", arguments: [:], until: soon())
+        #expect(lines(log, within: 2) { $0.count >= 5 } == ["initialize", "server/discover", "tools/list", "tools/call", "tools/call"])
+    }
+
+    /// A call a server of 2026-07-28 doesn't answer in time is cancelled, as on stdio it always was.
+    @Test func modernStdioTimeoutSendsCancelled() throws {
+        let log = scratch("slow.log"), sent = scratch("slow.lines")
+        let server = try modernUpstream(env: ["MODERN_LOG": log, "MODERN_LINES": sent])
+        defer { server.stop() }
+        _ = server.tools(until: soon())
+        let started = Date()
+        #expect(server.call("slow", arguments: [:], until: Date().addingTimeInterval(1)).failureText
+            == "modern didn't answer Next Term's call in time.")
+        #expect(Date().timeIntervalSince(started) < 3)
+        // It reads the notice once its sleep is over.
+        let methods = lines(log, within: 8) { $0.contains("notifications/cancelled") }
+        #expect(methods.last == "notifications/cancelled")
+        let notice = lines(sent).last.flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
+        #expect((notice?["params"] as? [String: Any])?["requestId"] as? Int == 4)
+    }
+
+    /// An answer that only asks to be asked again is, with a new id and its state as it came; one that asks for the
+    /// user's input is a sentence, and nothing more is sent.
+    @Test func stdioStateOnlyInputRequiredIsRetried() throws {
+        let log = scratch("again.log"), sent = scratch("again.lines")
+        let server = try modernUpstream(env: ["MODERN_LOG": log, "MODERN_LINES": sent])
+        defer { server.stop() }
+        guard case .success(let result) = server.call("again", arguments: [:], until: soon()) else { Issue.record("no call"); return }
+        #expect(text(result) == ("done after 1", false))
+        let calls = lines(sent).compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
+            .filter { $0["method"] as? String == "tools/call" }
+        #expect(calls.count == 2)
+        #expect(Set(calls.compactMap { ($0["id"] as? NSNumber)?.intValue }).count == 2)
+        #expect((calls.first?["params"] as? [String: Any])?["requestState"] == nil)
+        #expect((calls.last?["params"] as? [String: Any])?["requestState"] as? String == "round-1")
+
+        #expect(server.call("ask", arguments: [:], until: soon()).failureText
+            == MCPClientDialect.inputSentence(name: "modern", tool: "ask", asks: ["elicitation/create"]))
+        #expect(lines(log, within: 1) { $0.count > 6 }.count == 6) // initialize, discover, list, again twice, ask once
+    }
+
     final class Box: @unchecked Sendable {
         private let lock = NSLock()
         private var value: MCPHubPlan
@@ -571,5 +726,12 @@ import Testing
             get { lock.lock(); defer { lock.unlock() }; return value }
             set { lock.lock(); value = newValue; lock.unlock() }
         }
+    }
+}
+
+private extension Result where Failure == MCPHubUpstream.Failure {
+    var failureText: String? {
+        if case .failure(let failure) = self { return failure.text }
+        return nil
     }
 }
