@@ -1393,6 +1393,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return destination
     }
 
+    /// The agent `tab` runs and the program word it was started by, when Next Term can start that agent with a first
+    /// prompt (Open with New Session); nil otherwise, and the strip and the menu leave that choice out.
+    func newSessionAgent(of tab: TerminalTab) -> (kind: AgentKind, program: String)? {
+        let status = tab.status
+        guard tab.remote == nil, status.running, status.kind == .agent else { return nil }
+        let typed = CommandClassifier.programName(status.expandedCommand)
+        guard let kind = AgentKind(program: status.program) ?? AgentKind(program: typed),
+              WorktreeLifecycle.NewSession.canStart(kind) else { return nil }
+        return (kind, AgentKind(program: status.program) == kind ? status.program : typed)
+    }
+
+    #if DEBUG
+    /// The self-test's stand-in agent, by its full path, in place of the agent's program.
+    static var newSessionProgramForTest: String?
+    #endif
+
+    /// Open with New Session for the linked worktree `tab`'s agent works in, from its strip or its menu: the worktree
+    /// opens as a project where Open as Project would put it (the window already open on it, else where the "Open
+    /// projects in" setting says), and a new tab there starts the same agent, asked first to get its bearings. `tab`
+    /// stays where it is, working. The strip's offer is answered. Nil, with a notice, when the folder has gone.
+    @discardableResult
+    func openWithNewSession(tab: TerminalTab, worktree: Checkout) -> TerminalTab? {
+        let path = canonicalPath(worktree.path)
+        let name = (path as NSString).lastPathComponent
+        guard let source = controller(of: tab) else { return nil }
+        guard MCPSettings.isFolder(path) else {
+            GitToast.show("\u{201C}\(name)\u{201D} isn\u{2019}t there any more: its folder was moved or removed.", in: source.window, isError: true)
+            return nil
+        }
+        guard let agent = newSessionAgent(of: tab) else {
+            NSSound.beep()
+            return nil
+        }
+        let prompt = WorktreeLifecycle.NewSession.prompt(worktree: worktree, repository: WorktreeWindow.repository(ofLinkedWorktree: path)?.name,
+                                                         agent: agent.kind)
+        guard var line = WorktreeLifecycle.NewSession.commandLine(agent: agent.kind, program: agent.program, prompt: prompt) else { return nil }
+        #if DEBUG
+        if let program = Self.newSessionProgramForTest { line = ShellQuote.quote(program) + " " + ShellQuote.quote(prompt) }
+        #endif
+        let open = controllers.first { !$0.hasClosed && $0.project == path }
+        let destination: TerminalWindowController
+        switch ProjectOpening.openAsProject(windowOpen: open != nil, setting: projectTarget,
+                                            systemPrefersTabs: WindowTabbing.systemPrefersTabs(over: source)) {
+        case .existing: destination = open ?? openWindow(directory: path, project: path)
+        case .newTab: destination = openWindow(directory: path, project: path, tabInto: source)
+        case .newWindow: destination = openWindow(directory: path, project: path)
+        }
+        let session = destination.runInNewTab(directory: path, command: line, title: nil)
+        destination.window?.makeKeyAndOrderFront(nil)
+        AgentPlaces.shared.offerOpened(tab, worktree: worktree.path)
+        source.refresh() // the strip goes: its offer is answered
+        return session
+    }
+
     /// Why `tab` can't move into the window of the project at `path` now, in a sentence for a notice or an agent; nil
     /// when it can. The folder must still be there (a worktree removed or moved since its strip showed would open a window
     /// on nothing), the tab's window must not be asking something (a sheet is up), and its shell must still run.

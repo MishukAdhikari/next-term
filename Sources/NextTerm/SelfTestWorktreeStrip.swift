@@ -7,7 +7,8 @@ import NextTermCore
 /// names the worktree and its branch, appears only once the tab has been quiet for 2 s, takes no key and leaves the
 /// terminal's size alone; Not Now hides it and the header's place label brings it back; a second worktree gets its
 /// own; it hides when the agent goes back to the main checkout; in a split tab it sits above the agent's pane only;
-/// list_tabs reports it; Open as Project with the worktree's folder gone leaves the tab and the strip and says why, and
+/// list_tabs reports it; Open with New Session, left of Open as Project, leaves the tab working where it is and starts the
+/// same agent, asked to read the worktree first, in a new tab of the worktree's window; Open as Project with the worktree's folder gone leaves the tab and the strip and says why, and
 /// otherwise moves the tab into the worktree's window, in front with the tab selected. Screenshots in Light and Dark.
 extension SelfTest {
     static func worktreeStripChecks() async {
@@ -75,8 +76,10 @@ extension SelfTest {
               "worktree strip: the strip shows once the agent works in another worktree", strip.messageForTest)
         check(strip.messageForTest == "This tab\u{2019}s agent works in shop-wt-120 (fix/120-cart).",
               "worktree strip: it names the worktree and its branch", strip.messageForTest)
-        check(strip.buttonsForTest == ["Not Now", "Open as Project"] && strip.primaryKeyForTest.isEmpty && !strip.buttonsTakeKeysForTest,
-              "worktree strip: Not Now and Open as Project, which takes no key", "\(strip.buttonsForTest)")
+        check(strip.buttonsForTest == ["Not Now", "Open with New Session", "Open as Project"] && strip.primaryKeyForTest.isEmpty
+              && !strip.buttonsTakeKeysForTest,
+              "worktree strip: Not Now, Open with New Session and Open as Project, which takes no key", "\(strip.buttonsForTest)")
+        check(strip.secondaryLeftOfPrimaryForTest, "worktree strip: Open with New Session sits directly left of Open as Project")
         check(strip.accessibilityLabel() == strip.messageForTest, "worktree strip: VoiceOver hears its words", strip.accessibilityLabel() ?? "")
         await pause(0.5)
         check(size() == before, "worktree strip: the terminal keeps its size while it shows", "\(before) → \(size())")
@@ -101,6 +104,40 @@ extension SelfTest {
         _ = header.tabPlace.accessibilityPerformPress()
         check(await wait(3) { strip.worktree?.path == canonicalPath(first) }, "worktree strip: a click on the place label brings it back")
         check(size() == before, "worktree strip: the terminal kept its size all along", "\(before) → \(size())")
+
+        // Open with New Session: the tab stays where it is, working, and the worktree's window opens with a new tab that
+        // starts the same agent (a stand-in that writes down its first prompt), asked to get its bearings there.
+        let said = base + "/new-session-prompt"
+        let newAgent = """
+        #!/bin/sh
+        \(stopsOnCtrlC)
+        printf '%s' "$1" > \(ShellQuote.quote(said))
+        while true; do \(standInWait("0.3")); done
+
+        """
+        fm.createFile(atPath: bin + "/new-session-agent", contents: Data(newAgent.utf8), attributes: [.posixPermissions: 0o755])
+        AppDelegate.newSessionProgramForTest = bin + "/new-session-agent"
+        let firstPath = canonicalPath(first)
+        strip.pressForTest("Open with New Session")
+        AppDelegate.newSessionProgramForTest = nil
+        let fresh = await wait(8) { app.controllers.contains { !$0.hasClosed && $0.project == firstPath } }
+        made += app.controllers.filter { $0.project == firstPath }
+        let into = app.controllers.first { !$0.hasClosed && $0.project == firstPath }
+        check(fresh && holder.tabs.contains { $0 === agent } && agent.status.running && into?.tabs.contains { $0 === agent } != true,
+              "worktree strip: Open with New Session opens the worktree's window and the agent's tab stays, working")
+        let started = await wait(10) { FileManager.default.fileExists(atPath: said) }
+        check(started && into?.tabs.contains { canonicalPath($0.directory) == firstPath } == true,
+              "worktree strip: a new tab there starts the agent", into?.tabs.map(\.directory).joined(separator: ", ") ?? "no window")
+        let prompt = (try? String(contentsOfFile: said, encoding: .utf8)) ?? ""
+        check(prompt.hasPrefix("You\u{2019}re starting in the git worktree shop-wt-120 (branch fix/120-cart)")
+              && prompt.contains("Another Claude Code session") && prompt.contains("git log --oneline -10"),
+              "worktree strip: with a first prompt to read the worktree", prompt)
+        let answered = AgentPlaces.shared.offers.state(of: agent.id.uuidString, in: firstPath) == .opened
+        let hidden = await wait(3) { strip.worktree == nil }
+        check(answered && hidden, "worktree strip: the offer reads opened and the strip goes",
+              "\(AgentPlaces.shared.fields(of: agent, in: holder))")
+        for tab in into?.tabs ?? [] { tab.view.send(txt: "\u{03}") }
+        holder.window?.makeKeyAndOrderFront(nil)
 
         let moved = Date()
         try? second.write(toFile: control + "/dir", atomically: true, encoding: .utf8)
