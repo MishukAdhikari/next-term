@@ -18,9 +18,11 @@ public enum MenuKeys {
             "newTab:": cmd("t"), "newWindow:": cmd("n"), "newRemoteTab:": optCmd("t"), "reopenClosedTab:": shiftCmd("t"),
             "openProjectPanel:": cmd("o"), "goToFile:": cmd("p"), "goToAnything:": cmd("k"), "saveDocument:": cmd("s"), "saveAllDocuments:": optCmd("s"),
             "splitRight:": cmd("d"), "splitDown:": shiftCmd("d"), "renameTab:": optCmd("r"), "closeTab:": cmd("w"),
-            "closeWindow:": shiftCmd("w"),
+            "closeWindow:": shiftCmd("w"), "duplicateDocument:": shiftCmd("s"),
             // Edit
             "undo:": cmd("z"), "redo:": shiftCmd("z"), "cut:": cmd("x"), "copy:": cmd("c"), "paste:": cmd("v"), "selectAll:": cmd("a"),
+            "pasteAsPlainText:": KeyChord(key: "v", command: true, shift: true, option: true),
+            "showGuessPanel:": cmd(":"), "checkSpelling:": cmd(";"),
             "performFindPanelAction:#1": cmd("f"), "replaceInFile:": optCmd("f"), "performFindPanelAction:#2": cmd("g"),
             "performFindPanelAction:#3": shiftCmd("g"), "performFindPanelAction:#7": cmd("e"), "findInFiles:": shiftCmd("f"),
             "replaceInFiles:": shiftCmd("r"), "goToLine:": cmd("l"), "toggleComment:": cmd("/"), "indentSelection:": cmd("]"),
@@ -30,7 +32,7 @@ public enum MenuKeys {
             // View
             "toggleProjectSidebar:": cmd("b"), "focusProjectSidebar:": shiftCmd("e"), "toggleHiddenFiles:": shiftCmd("."), "toggleEditorFocus:": KeyChord(key: "`", control: true), "toggleTerminalCollapsed:": cmd("j"),
             "toggleWindowColumnExpanded:": ctrlCmd("s"), "toggleWindowColumn:": KeyChord(key: "s", command: true, shift: true, control: true),
-            "showChanges:": optCmd("g"), "toggleSoftWrap:": optCmd("w"), "toggleUnifiedDiffs:": ctrlCmd("u"),
+            "showChanges:": optCmd("g"), "nextChange:": KeyChord(key: "\u{F70A}"), "previousChange:": KeyChord(key: "\u{F70A}", shift: true), "toggleSoftWrap:": optCmd("w"), "toggleUnifiedDiffs:": ctrlCmd("u"),
             "toggleBlameAnnotations:": KeyChord(key: "a", command: true, shift: true, control: true),
             "toggleCurrentLineBlame:": KeyChord(key: "l", command: true, shift: true, control: true),
             "increaseFontSize:": cmd("+"), "decreaseFontSize:": cmd("-"), "resetFontSize:": cmd("0"), "toggleFullScreen:": ctrlCmd("f"),
@@ -49,6 +51,8 @@ public enum MenuKeys {
             "showGitDiff:": ctrlCmd("g"),
             // Window
             "performMiniaturize:": cmd("m"), "showNextTab:": shiftCmd("]"), "showPreviousTab:": shiftCmd("["),
+            "moveTabLeft:": KeyChord(key: left, command: true, shift: true, control: true),
+            "moveTabRight:": KeyChord(key: right, command: true, shift: true, control: true),
             "selectPaneLeft:": optCmd(left), "selectPaneRight:": optCmd(right), "selectPaneAbove:": optCmd(up),
             "selectPaneBelow:": optCmd(down), "selectNextPane:": optCmd("]"), "selectPreviousPane:": optCmd("["),
             "toggleZoomPane:": shiftCmd("\r"), "goToAgent:": ctrlCmd("a"),

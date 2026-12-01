@@ -39,6 +39,8 @@ final class EditorDocument: NSObject, NSTextStorageDelegate {
     /// A New File not saved yet: "Untitled", "Untitled 2", …, with no file on disk until its first save names it
     /// (EditorArea.saveUntitled). Nil for every other document.
     let untitledNumber: Int?
+    /// The name its Save panel offers: "app copy.py" for File › Duplicate of app.py; nil, "untitled".
+    let suggestedName: String?
     var isUntitled: Bool { untitledNumber != nil }
 
     var name: String {
@@ -58,8 +60,9 @@ final class EditorDocument: NSObject, NSTextStorageDelegate {
 
     /// A New File: empty, plain text, no file behind it. Its URL is only a name no file has (an untitled document reads
     /// and writes nothing there); saving it asks where it goes.
-    init(untitled number: Int) {
+    init(untitled number: Int, text: String = "", suggestedName: String? = nil) {
         untitledNumber = number
+        self.suggestedName = suggestedName
         let placeholder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("Next Term Untitled \(UUID().uuidString)")
         openedName = number == 1 ? "Untitled" : "Untitled \(number)"
         url = placeholder
@@ -68,12 +71,15 @@ final class EditorDocument: NSObject, NSTextStorageDelegate {
         indentUnit = "    "
         super.init()
         storage.delegate = self
+        // File › Duplicate: the copy's text, unsaved until its first save names it.
+        if !text.isEmpty { setText(text) }
         NotificationCenter.default.addObserver(self, selector: #selector(undoOrRedo), name: .NSUndoManagerDidUndoChange, object: undoManager)
         NotificationCenter.default.addObserver(self, selector: #selector(undoOrRedo), name: .NSUndoManagerDidRedoChange, object: undoManager)
     }
 
     init(url: URL) throws {
         untitledNumber = nil
+        suggestedName = nil
         openedName = url.lastPathComponent
         self.url = URL(fileURLWithPath: canonicalPath(url.path))
         let data = try Self.read(self.url)

@@ -62,6 +62,7 @@ final class KeyboardShortcuts {
     func capture(_ menu: NSMenu) {
         commands = []
         aliases = [:]
+        alternates = []
         walk(menu, path: [])
         commands += Self.partCommands
         apply()
@@ -151,8 +152,16 @@ final class KeyboardShortcuts {
         for (chord, other) in terminalSharedKeys { Self.set(chord, on: other) }
     }
 
+    /// The menus' ⌥ alternates (Save As… under Duplicate, Minimize All under Minimize), each with the item it stands in for.
+    /// They are no commands of their own: each keeps its item's key with ⌥ added, whatever key that item is given.
+    private var alternates: [(alternate: NSMenuItem, primary: NSMenuItem)] = []
+
     private func walk(_ menu: NSMenu, path: [String]) {
-        for item in menu.items {
+        for (index, item) in menu.items.enumerated() {
+            if item.isAlternate, index > 0 {
+                alternates.append((item, menu.items[index - 1]))
+                continue
+            }
             if let submenu = item.submenu {
                 walk(submenu, path: path + [item.title])
                 continue
@@ -310,11 +319,28 @@ final class KeyboardShortcuts {
         if let alias = goToFileAliasItem, !chords.contains(where: { $0.1 == Self.goToFileKey }) {
             Self.set(Self.goToFileKey, on: alias)
         }
+        followPrimaries()
         terminalEditingKeys = [:]
         for command in TerminalTextEditing.commands {
             if let chord = chord(for: command.id), terminalEditingKeys[chord] == nil { terminalEditingKeys[chord] = command.id }
         }
         NotificationCenter.default.post(name: Self.changed, object: self)
+    }
+
+    /// Each ⌥ alternate on its item's key with ⌥ added: no key when the item has none. One whose item already takes ⌥
+    /// would share its key, so it hides (its item still works).
+    private func followPrimaries() {
+        for (alternate, primary) in alternates {
+            let mask = primary.keyEquivalentModifierMask
+            alternate.isHidden = mask.contains(.option)
+            alternate.keyEquivalent = alternate.isHidden ? "" : primary.keyEquivalent
+            alternate.keyEquivalentModifierMask = mask.union(.option)
+        }
+    }
+
+    /// For the self-test: each ⌥ alternate's title, its item's, and the key it has now.
+    var alternateKeys: [(title: String, primary: String, chord: KeyChord?)] {
+        alternates.map { ($0.alternate.title, $0.primary.title, Self.chord(of: $0.alternate)) }
     }
 
     /// Whether ⌘P opens Go to File through the alias now (for the self-test and the import preview).

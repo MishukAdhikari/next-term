@@ -282,6 +282,9 @@ final class NextTermView: LocalProcessTerminalView {
         }
     }
 
+    /// Edit › Paste and Match Style (⌥⇧⌘V): a terminal pastes plain text anyway, so it pastes as ⌘V does.
+    @objc func pasteAsPlainText(_ sender: Any?) { paste(sender as Any) }
+
     private func pasteText(_ text: String) {
         guard !text.isEmpty else { return }
         onKeyboard?()

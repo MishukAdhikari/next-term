@@ -179,6 +179,13 @@ final class DiffPane: NSView, DiffSelectionHost {
     /// Accept's key (⌘↩, or what Settings gives it), wherever the keyboard is in the window while the proposal shows:
     /// read as the other parts read theirs, so a key with ⇧ works too. A pane in a tab behind is hidden, and never asked.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // View › Next Change / Previous Change (F7 / ⇧F7, or what Settings gives them) while this diff has the keyboard. Their
+        // items hold no key while the menus are closed (KeyBindings.editorCommands), so a terminal or the editor keeps F7.
+        if hasKeyboard, let item = KeyboardShortcuts.shared.editorItem(for: event), let action = item.action,
+           action == #selector(nextChange(_:)) || action == #selector(previousChange(_:)) {
+            if validateMenuItem(item) { NSApp.sendAction(action, to: self, from: item) } else { NSSound.beep() }
+            return true
+        }
         guard proposal != nil, !decided, accept.isEnabled,
               KeyboardShortcuts.shared.partCommand(for: event, in: .diff) == "diff.accept" else { return super.performKeyEquivalent(with: event) }
         accept.performClick(nil)
@@ -743,6 +750,9 @@ final class DiffPane: NSView, DiffSelectionHost {
         currentHunk = hunk
         showCurrentHunk()
     }
+
+    /// View › Next Change / Previous Change: the header's arrows, from the keyboard.
+    func stepChange(forward: Bool) { forward ? nextHunk() : previousHunk() }
 
     @objc private func previousHunk() {
         if currentHunk <= 0, onStepPastEnd?(false) == true { return }

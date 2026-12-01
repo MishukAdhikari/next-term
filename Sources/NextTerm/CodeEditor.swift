@@ -303,8 +303,9 @@ final class CodeTextView: NSTextView {
     /// while the menus are closed).
     /// A command that is off here (in a read-only editor, say) passes its key on: ⌘D then splits the terminal.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // A diff's Next Change (F7) is one of these keys too, but no command of the editor's: it goes on as any key.
         guard window?.firstResponder === self, let item = KeyboardShortcuts.shared.editorItem(for: event), let action = item.action,
-              validateMenuItem(item) else {
+              responds(to: action), validateMenuItem(item) else {
             return super.performKeyEquivalent(with: event)
         }
         caretPlacedByUser = true

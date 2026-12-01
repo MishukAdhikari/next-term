@@ -2678,6 +2678,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Quit Next Term", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        // The standard ⌥ alternates (plan R27) show in place of the item above them while ⌥ is held. AppKit adds none
+        // to a menu built in code; KeyboardShortcuts keeps each on its item's key with ⌥ added (`alternate`).
+        alternate(app, "Quit and Keep Windows", #selector(quitKeepingWindows(_:)), target: self)
 
         let shell = submenu(main, "File") // tabs, projects and windows, where Mac apps keep them
         item(shell, "New Tab", #selector(TerminalWindowController.newTab(_:)), "t")
@@ -2708,10 +2711,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         shell.addItem(.separator())
         item(shell, "Save", #selector(TerminalWindowController.saveDocument(_:)), "s")
         item(shell, "Save All", #selector(TerminalWindowController.saveAllDocuments(_:)), "s", [.command, .option])
+        // The Mac's Duplicate on ⇧⌘S (free in every set), Save As… its ⌥ alternate as in TextEdit; Revert To as Mac apps have
+        // it. For the file in front in the editor.
+        item(shell, "Duplicate", #selector(TerminalWindowController.duplicateDocument(_:)), "s", [.command, .shift])
+        alternate(shell, "Save As…", #selector(TerminalWindowController.saveDocumentAs(_:)))
+        let revert = NSMenu(title: "Revert To")
+        item(revert, "Last Saved", #selector(TerminalWindowController.revertDocumentToSaved(_:)), "")
+        shell.addItem(withTitle: "Revert To", action: nil, keyEquivalent: "").submenu = revert
         // The file in front in the editor, as its tab's right-click menu has them.
         item(shell, "Reveal in Finder", #selector(TerminalWindowController.revealInFinder(_:)), "")
         item(shell, "Copy Path", #selector(TerminalWindowController.copyFilePath(_:)), "")
         item(shell, "Copy Relative Path", #selector(TerminalWindowController.copyRelativeFilePath(_:)), "")
+        shell.addItem(.separator())
+        // No keys: ⌘P is Go to File. The file in front while the editor has the keyboard, else the terminal's text.
+        item(shell, "Print…", #selector(TerminalWindowController.printFront(_:)), "")
+        item(shell, "Export as PDF…", #selector(TerminalWindowController.exportFrontAsPDF(_:)), "")
         shell.addItem(.separator())
         item(shell, "Split Right", #selector(TerminalWindowController.splitRight(_:)), "d")
         item(shell, "Split Down", #selector(TerminalWindowController.splitDown(_:)), "d", [.command, .shift])
@@ -2719,6 +2733,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         item(shell, "Rename Tab…", #selector(TerminalWindowController.renameTab(_:)), "r", [.command, .option])
         // No default key (plan 045): the user can bind one in Settings › Keyboard Shortcuts.
         item(shell, "Pin Tab", #selector(TerminalWindowController.togglePinTab(_:)), "")
+        // As the project's own row in the tree has it, so the keyboard reaches it too.
+        item(shell, "Rename Project…", #selector(TerminalWindowController.renameProject(_:)), "")
         item(shell, "Use Option as Meta Key", #selector(toggleOptionAsMeta(_:)), "", target: self)
         shell.addItem(.separator())
         item(shell, "Close Tab", #selector(TerminalWindowController.closeTab(_:)), "w")
@@ -2739,6 +2755,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         item(edit, "Cut", #selector(NSText.cut(_:)), "x")
         item(edit, "Copy", #selector(NSText.copy(_:)), "c")
         item(edit, "Paste", #selector(NSText.paste(_:)), "v")
+        item(edit, "Paste and Match Style", #selector(NSTextView.pasteAsPlainText(_:)), "v", [.command, .shift, .option])
+        item(edit, "Delete", #selector(NSText.delete(_:)), "")
         item(edit, "Select All", #selector(NSText.selectAll(_:)), "a")
         edit.addItem(.separator())
         let find = NSMenu(title: "Find")
@@ -2755,6 +2773,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         item(find, "Match Case", #selector(FindInFilesController.toggleSearchMatchCase(_:)), "")
         item(find, "Whole Words", #selector(FindInFilesController.toggleSearchWholeWords(_:)), "")
         item(find, "Regular Expression", #selector(FindInFilesController.toggleSearchRegularExpression(_:)), "")
+        // AppKit's own submenus, with its selectors: any text view answers them, the code editor and the chat's composer
+        // among them (plan R23). Spelling is on as you type in Markdown and plain-text files only (ProseFiles).
+        let spelling = NSMenu(title: "Spelling and Grammar")
+        item(spelling, "Show Spelling and Grammar", #selector(NSText.showGuessPanel(_:)), ":")
+        item(spelling, "Check Document Now", #selector(NSText.checkSpelling(_:)), ";")
+        spelling.addItem(.separator())
+        item(spelling, "Check Spelling While Typing", #selector(NSTextView.toggleContinuousSpellChecking(_:)), "")
+        item(spelling, "Check Grammar With Spelling", #selector(NSTextView.toggleGrammarChecking(_:)), "")
+        item(spelling, "Correct Spelling Automatically", #selector(NSTextView.toggleAutomaticSpellingCorrection(_:)), "")
+        edit.addItem(withTitle: "Spelling and Grammar", action: nil, keyEquivalent: "").submenu = spelling
+        let substitutions = NSMenu(title: "Substitutions")
+        item(substitutions, "Show Substitutions", #selector(NSTextView.orderFrontSubstitutionsPanel(_:)), "")
+        substitutions.addItem(.separator())
+        item(substitutions, "Smart Copy/Paste", #selector(NSTextView.toggleSmartInsertDelete(_:)), "")
+        item(substitutions, "Smart Quotes", #selector(NSTextView.toggleAutomaticQuoteSubstitution(_:)), "")
+        item(substitutions, "Smart Dashes", #selector(NSTextView.toggleAutomaticDashSubstitution(_:)), "")
+        item(substitutions, "Smart Links", #selector(NSTextView.toggleAutomaticLinkDetection(_:)), "")
+        item(substitutions, "Data Detectors", #selector(NSTextView.toggleAutomaticDataDetection(_:)), "")
+        item(substitutions, "Text Replacement", #selector(NSTextView.toggleAutomaticTextReplacement(_:)), "")
+        edit.addItem(withTitle: "Substitutions", action: nil, keyEquivalent: "").submenu = substitutions
+        let transformations = NSMenu(title: "Transformations")
+        item(transformations, "Make Upper Case", #selector(NSResponder.uppercaseWord(_:)), "")
+        item(transformations, "Make Lower Case", #selector(NSResponder.lowercaseWord(_:)), "")
+        item(transformations, "Capitalize", #selector(NSResponder.capitalizeWord(_:)), "")
+        edit.addItem(withTitle: "Transformations", action: nil, keyEquivalent: "").submenu = transformations
+        let speech = NSMenu(title: "Speech")
+        item(speech, "Start Speaking", #selector(NSTextView.startSpeaking(_:)), "")
+        item(speech, "Stop Speaking", #selector(NSTextView.stopSpeaking(_:)), "")
+        edit.addItem(withTitle: "Speech", action: nil, keyEquivalent: "").submenu = speech
         edit.addItem(.separator())
         item(edit, "Go to Line…", #selector(TerminalWindowController.goToLine(_:)), "l")
         // ⇧⌘O, VS Code's Go to Symbol (headings, in a Markdown file); ⌘F12 under JetBrains' keys, whose ⇧⌘O is Go to File.
@@ -2833,6 +2880,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         view.addItem(LayoutItems.submenuItem(TabListMenus.view(target: self)))
         view.addItem(.separator())
         item(view, "Show Changes", #selector(TerminalWindowController.showChanges(_:)), "g", [.command, .option])
+        // F7 / ⇧F7 step a diff's changes, as in Xcode and VS Code (⌃⌘↑/↓ is Move Line here). Kept to a diff with the
+        // keyboard (KeyBindings.editorCommands, DiffPane.performKeyEquivalent): a terminal and the editor keep F7.
+        let f7 = String(Character(UnicodeScalar(NSF7FunctionKey)!))
+        item(view, "Next Change", #selector(DiffPane.nextChange(_:)), f7, [])
+        item(view, "Previous Change", #selector(DiffPane.previousChange(_:)), f7, [.shift])
         // Not "Git": the menu bar has a Git menu already.
         let gitView = NSMenu(title: "Diffs & Blame")
         // ⌃⌘ as Git Diff's ⌃⌘G: U for Unified. The blame toggles are A for Annotate (Xcode's Authors key) and L for Line.
@@ -2939,10 +2991,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         let window = submenu(main, "Window")
         item(window, "Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")
+        alternate(window, "Minimize All", #selector(NSApplication.miniaturizeAll(_:)))
         window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        alternate(window, "Zoom All", Selector(("zoomAll:"))) // NSApplication's, not in its Swift interface
         window.addItem(.separator())
         item(window, "Show Next Tab", #selector(TerminalWindowController.showNextTab(_:)), "]", [.command, .shift])
         item(window, "Show Previous Tab", #selector(TerminalWindowController.showPreviousTab(_:)), "[", [.command, .shift])
+        // The editor's files while it has the keyboard, the terminal's tabs elsewhere, as ⌃Tab. ⌃⇧⌘←/→: free in every set.
+        let arrowKey = { (key: Int) in String(Character(UnicodeScalar(key)!)) }
+        item(window, "Move Tab Left", #selector(TerminalWindowController.moveTabLeft(_:)), arrowKey(NSLeftArrowFunctionKey), [.command, .shift, .control])
+        item(window, "Move Tab Right", #selector(TerminalWindowController.moveTabRight(_:)), arrowKey(NSRightArrowFunctionKey), [.command, .shift, .control])
         window.addItem(.separator())
         // Project windows merged as macOS's tabs (plan 032), with macOS's own actions: with these in place it adds none of
         // its tab items, so ⌃⇥ stays the terminal's.
@@ -2970,12 +3028,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         window.addItem(.separator())
         window.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        alternate(window, "Arrange in Front", #selector(NSApplication.arrangeInFront(_:)))
         item(window, "Welcome to Next Term", #selector(showWelcome(_:)), "", target: self)
         item(window, "Skills", #selector(showSkills(_:)), "", target: self)
         NSApp.windowsMenu = window
 
         // macOS adds its search field to it. Show Tips Again is where Mac users look for tips they closed.
         let help = submenu(main, "Help")
+        // No key: ⌘? stays the Help menu's search, as macOS gives it.
+        item(help, "Next Term Help", #selector(showNextTermHelp(_:)), "", target: self)
         item(help, "Show Tips Again", #selector(showTipsAgain(_:)), "", target: self)
         NSApp.helpMenu = help
 
@@ -2995,6 +3056,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         item.keyEquivalentModifierMask = modifiers
         item.target = target
         menu.addItem(item)
+        return item
+    }
+
+    /// The ⌥ alternate of the item above it: its key with ⌥ added (none when that item has none), shown in its place
+    /// while ⌥ is held.
+    @discardableResult
+    private func alternate(_ menu: NSMenu, _ title: String, _ action: Selector, target: AnyObject? = nil) -> NSMenuItem {
+        let above = menu.items.last
+        let item = self.item(menu, title, action, above?.keyEquivalent ?? "", (above?.keyEquivalentModifierMask ?? []).union(.option), target: target)
+        item.isAlternate = true
         return item
     }
 
