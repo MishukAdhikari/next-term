@@ -1882,6 +1882,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         NSApp.keyWindow?.performClose(sender)
     }
 
+    /// File › Close Tab (⌘W) with a window of Next Term's own in front (Settings, Skills, Secrets, a panel): it has no
+    /// tabs, so ⌘W closes it, as in any Mac app. A project window answers Close Tab itself (TerminalWindowTabs).
+    @objc func closeTab(_ sender: Any?) {
+        NSApp.keyWindow?.performClose(sender)
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(reopenBeforeUpdate(_:)) {
             let none: Bool = MainActor.assumeIsolated { BeforeUpdateControl.missing.isEmpty }
@@ -1889,6 +1895,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return !none
         }
         if item.action == #selector(closeWindow(_:)) { return NSApp.keyWindow?.styleMask.contains(.closable) == true }
+        if item.action == #selector(closeTab(_:)) { return NSApp.keyWindow?.styleMask.contains(.closable) == true }
         if item.action == #selector(reopenClosedTab(_:)) { return !ClosedTabs.isEmpty }
         if item.action == #selector(toggleOptionAsMeta(_:)) { item.state = Preferences.optionAsMeta ? .on : .off }
         if item.action == #selector(setTerminalPosition(_:)) {

@@ -31,7 +31,17 @@ extension SelfTest {
             window.toggleFullScreen(nil)
             _ = await wait(4) { !window.styleMask.contains(.fullScreen) }
         }
-        window.close()
+        // ⌘W, File › Close Tab, closes Settings as in any Mac app: it has no tabs of its own.
+        window.makeKeyAndOrderFront(nil)
+        _ = await wait(2) { NSApp.keyWindow === window }
+        let commandW = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                        windowNumber: window.windowNumber, context: nil, characters: "w",
+                                        charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)
+        let handled = commandW.map { NSApp.mainMenu?.performKeyEquivalent(with: $0) == true } ?? false
+        let closed = await wait(2) { !window.isVisible }
+        check(handled && closed, "settings sections: ⌘W closes Settings",
+              "handled \(handled), key \(NSApp.keyWindow === window)")
+        if window.isVisible { window.close() }
 
         // A project window in full screen, then Settings: it opens over it, in its space, at its own size.
         guard let project = c.window else { return check(false, "settings sections: the project window is there") }
