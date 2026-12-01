@@ -141,12 +141,27 @@ enum CommandW {
         return nil
     }
 
+    /// A choice titled Cancel, for a dialog whose Cancel holds Return rather than Escape (one that destroys something,
+    /// where Return must not press the destructive choice): Escape still presses it there, and so does ⌘W.
+    private static func cancelButton(in view: NSView) -> NSButton? {
+        if let button = view as? NSButton, button.title == "Cancel", button.isEnabled, !button.isHiddenOrHasHiddenAncestor {
+            return button
+        }
+        for sub in view.subviews { if let found = cancelButton(in: sub) { return found } }
+        return nil
+    }
+
     /// What Escape does in `window`, without a key typed: its Escape button (a sheet's Cancel, an alert's Cancel), else
+    /// its choice titled Cancel when no button holds Escape (a destructive alert whose Cancel holds Return), else
     /// its search field's own Escape (Go to File closes), else a cancelOperation Next Term wrote along its responder
     /// chain (the layout picker's Skip). Never AppKit's own cancelOperation: in a text view that is word completion.
     /// False when the window has none of these.
     static func escape(_ window: NSWindow) -> Bool {
         if let esc = escapeEvent(window), window.performKeyEquivalent(with: esc) { return true }
+        if let view = window.contentView, escapeButton(in: view) == nil, let cancel = cancelButton(in: view) {
+            cancel.performClick(nil)
+            return true
+        }
         let cancel = #selector(NSResponder.cancelOperation(_:))
         if let field = window.firstResponder as? NSTextView, field.isFieldEditor,
            field.delegate?.textView?(field, doCommandBy: cancel) == true {
@@ -174,7 +189,7 @@ enum CommandW {
         let own: AnyClass = type(of: object)
         var base: AnyClass? = own
         while let current = base, Bundle(for: current) == Bundle.main { base = class_getSuperclass(current) }
-        guard let appKit = base, appKit !== own else { return object.responds(to: cancel) }
+        guard let appKit = base, appKit !== own else { return false } // AppKit's own (a plain window or panel): never
         return object.responds(to: cancel) && class_getMethodImplementation(own, cancel) != class_getMethodImplementation(appKit, cancel)
     }
 }

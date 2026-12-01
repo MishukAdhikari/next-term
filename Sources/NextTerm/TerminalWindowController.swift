@@ -1700,7 +1700,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         if item.action == #selector(closeTab(_:)) {
             if NSApp.keyWindow != nil, NSApp.keyWindow !== window || CommandW.target(project: window) != nil {
                 item.title = "Close Tab" // a popover, sheet or panel in front: it is what closes (CommandW)
-                return true
+                return CommandW.target(project: window) != nil // off over AppKit's own Save or Open panel, as in any Mac app
             }
             let closesFile = isEditorFocused || isSidebarFocused
             item.title = !closesFile && activeGroup?.isSplit == true ? "Close Pane" : "Close Tab"

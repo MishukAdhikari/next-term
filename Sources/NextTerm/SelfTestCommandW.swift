@@ -26,14 +26,19 @@ extension SelfTest {
                                                charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13) else { return false }
             return NSApp.mainMenu?.performKeyEquivalent(with: event) == true
         }
-        /// The project's tabs and editor files, which nothing in front of the window may close.
-        func behind() -> String { "\(c.tabs.count) tabs, \(c.editorArea.isEmpty ? "no file" : "a file")" }
+        /// The project's tabs, its editor's files and the one in front, which nothing in front of the window may close.
+        func behind() -> String {
+            let files = c.editorArea.editors.map { $0.document.path }.joined(separator: ", ")
+            return "\(c.tabs.count) tabs, files [\(files)], active \(c.editorArea.activeEditor?.document.path ?? "none")"
+        }
 
         // The project window behind with a file open in its editor, which keeps the keyboard there.
         _ = await front(window)
         c.openFile(file)
         _ = await wait(3) { c.editorArea.activeEditor != nil }
+        let notes = canonicalPath(file.path)
         let before = behind()
+        check(c.editorArea.activeEditor?.document.path == notes, "⌘W: notes.txt is the editor's file in front before the checks", before)
 
         // A window of Next Term's own with a close box (Skills): it closes.
         SkillsWindowController.show()
@@ -136,10 +141,31 @@ extension SelfTest {
             note("⌘W: no project in the sidebar, the sheet check skipped")
         }
 
+        // An alert sheet whose Cancel holds Return, not Escape (a destructive choice first): ⌘W still presses Cancel.
+        _ = await front(window)
+        let alert = NSAlert()
+        alert.messageText = "⌘W self-test"
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons[0].keyEquivalent = ""
+        alert.buttons[1].keyEquivalent = "\r"
+        var answer: NSApplication.ModalResponse?
+        alert.beginSheetModal(for: window) { answer = $0 }
+        if await wait(2, { window.attachedSheet === alert.window && NSApp.keyWindow === alert.window }) {
+            let handled = commandW()
+            let cancelled = await wait(2) { answer != nil }
+            check(handled && answer == .alertSecondButtonReturn && behind() == before,
+                  "⌘W: presses Cancel on an alert whose Cancel holds Return, not the destructive choice, nothing behind it closed",
+                  "handled \(handled), cancelled \(cancelled), answer \(answer.map { "\($0.rawValue)" } ?? "none"), \(before) → \(behind())")
+        } else {
+            check(false, "⌘W: the alert sheet opens")
+        }
+        if let sheet = window.attachedSheet { window.endSheet(sheet) }
+
         // The project window itself, the editor's file with the keyboard: that file closes, every terminal tab stays.
         _ = await front(window)
         let tabs = c.tabs.count
-        let path = canonicalPath(file.path)
+        let path = notes
         func fileOpen() -> Bool { c.editorArea.editors.contains { $0.document.path == path } }
         c.openFile(file)
         if let view = c.editorArea.activeEditor?.textView { window.makeFirstResponder(view) }
