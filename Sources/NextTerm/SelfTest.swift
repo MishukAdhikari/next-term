@@ -809,6 +809,8 @@ enum SelfTest {
         case "windowTabs": return await windowTabsChecks(c) // a system tab bar over a project window: everything moves below it
         case "dialogKeys": return await dialogKeysChecks(c, proj: proj) // Tab, Return, Space and Escape through dialogs' buttons
         case "projectWidths": return await projectWidthsChecks(c) // a project window's size and widths, kept across a close
+        case "macKeys1": return await macKeys1Checks(c, proj: proj) // Escape: confirms, palettes, find bars, a proposal, the download, a terminal
+        case "macKeys2": return await macKeys2Checks(c, proj: proj) // ⌘F to searches, Settings' keys, palettes' list keys
         case "database": // the SQLite viewer and the data head view: their cells, the value pane, editing a SQLite file
             await databaseChecks(c, proj: proj)
             await databaseCellChecks(c, proj: proj)

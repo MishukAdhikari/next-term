@@ -842,6 +842,15 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         return true
     }
 
+    #if DEBUG
+    /// For the self-test: the shortcuts list, and the title its row `row`'s shortcut shows.
+    var shortcutsTable: SettingsListTable { table }
+    func shortcutTitle(row: Int) -> String? {
+        guard let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "shortcut" }) else { return nil }
+        return (table.view(atColumn: column, row: row, makeIfNecessary: false) as? NSButton)?.title
+    }
+    #endif
+
     /// Return on a selected shortcut: recording starts, as a click on it does.
     private func recordSelected() {
         let row = table.selectedRow
