@@ -2802,6 +2802,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         item(speech, "Start Speaking", #selector(NSTextView.startSpeaking(_:)), "")
         item(speech, "Stop Speaking", #selector(NSTextView.stopSpeaking(_:)), "")
         edit.addItem(withTitle: "Speech", action: nil, keyEquivalent: "").submenu = speech
+        // A terminal's prompt jumps and scrolling (R18), as Terminal.app's Edit › Navigate: keys shown only while the menus
+        // are open (TerminalPromptKeys.menuEntries), on only while a terminal has the keyboard.
+        let navigate = NSMenu(title: "Navigate")
+        for entry in TerminalPromptKeys.menuEntries {
+            item(navigate, entry.title, entry.action, "", []).identifier = TerminalPromptKeys.menuIdentifier
+        }
+        navigate.insertItem(.separator(), at: 4)
+        navigate.insertItem(.separator(), at: 2)
+        edit.addItem(withTitle: "Navigate", action: nil, keyEquivalent: "").submenu = navigate
         edit.addItem(.separator())
         item(edit, "Go to Line…", #selector(TerminalWindowController.goToLine(_:)), "l")
         // ⇧⌘O, VS Code's Go to Symbol (headings, in a Markdown file); ⌘F12 under JetBrains' keys, whose ⇧⌘O is Go to File.

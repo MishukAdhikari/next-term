@@ -92,6 +92,25 @@ extension SelfTest {
         check(grown.contains("seq 1 52") && grown.contains("seq 1 53"), "mac keys R18: ⇧⌘↑ again takes the one before in too")
         view.selectNone()
         pressKey(window, code: 119, [.command])
+        _ = await wait(2) { view.scrollPosition >= 1 }
+
+        // Edit › Navigate has them, as Terminal.app does: keys shown only while the menu bar is open, on with a terminal's
+        // keyboard, and choosing one jumps.
+        let navigate = NSApp.mainMenu?.items.first { $0.title == "Edit" }?.submenu?.items.first { $0.title == "Navigate" }?.submenu
+        let jump = navigate?.items.first { $0.title == "Jump to Previous Prompt" }
+        let closedKey = jump?.keyEquivalent ?? "missing"
+        KeyboardShortcuts.shared.menuBarOpened()
+        let openKey = jump.flatMap(KeyboardShortcuts.chord(of:))?.display ?? "none"
+        navigate?.update()
+        let enabled = jump?.isEnabled == true
+        KeyboardShortcuts.shared.menuBarClosed()
+        check(closedKey == "" && openKey == "⌘↑" && jump?.keyEquivalent == "" && enabled,
+              "mac keys R18: Edit › Navigate › Jump to Previous Prompt shows ⌘↑ while the menus are open, on in a terminal",
+              "closed \(closedKey), open \(openKey), enabled \(enabled)")
+        if let jump, let menu = jump.menu, let index = menu.items.firstIndex(of: jump) { menu.performActionForItem(at: index) }
+        check(await wait(2) { topRow(view) == prompts[prompts.count - 2] }, "mac keys R18: choosing it jumps to the previous prompt",
+              "top \(topRow(view))")
+        pressKey(window, code: 119, [.command])
     }
 
     // MARK: R21

@@ -63,6 +63,7 @@ final class KeyboardShortcuts {
         commands = []
         aliases = [:]
         alternates = []
+        promptKeyItems = []
         walk(menu, path: [])
         commands += Self.partCommands
         apply()
@@ -123,6 +124,7 @@ final class KeyboardShortcuts {
     /// shown on the editor's command only, since that is what it does there; a Markdown command's, only in a
     /// Markdown file's editor (⌘B: Bold there, Hide Project Sidebar in any other).
     func menuBarOpened() {
+        TerminalPromptKeys.showKeys(true, on: promptKeyItems)
         let editor = NSApp.keyWindow?.firstResponder as? CodeTextView
         for (chord, item) in editorKeys {
             if let other = sharedKeys[chord] {
@@ -144,6 +146,7 @@ final class KeyboardShortcuts {
 
     /// The menu bar closed: the editor's and the terminal's items give their keys back.
     func menuBarClosed() {
+        TerminalPromptKeys.showKeys(false, on: promptKeyItems)
         guard showsEditorKeys else { return }
         showsEditorKeys = false
         for item in editorKeys.values { Self.set(nil, on: item) }
@@ -155,11 +158,17 @@ final class KeyboardShortcuts {
     /// The menus' ⌥ alternates (Save As… under Duplicate, Minimize All under Minimize), each with the item it stands in for.
     /// They are no commands of their own: each keeps its item's key with ⌥ added, whatever key that item is given.
     private var alternates: [(alternate: NSMenuItem, primary: NSMenuItem)] = []
+    /// Edit › Navigate's items (TerminalPromptKeys.menuEntries): fixed keys, shown only while the menu bar is open.
+    private var promptKeyItems: [NSMenuItem] = []
 
     private func walk(_ menu: NSMenu, path: [String]) {
         for (index, item) in menu.items.enumerated() {
             if item.isAlternate, index > 0 {
                 alternates.append((item, menu.items[index - 1]))
+                continue
+            }
+            if item.identifier == TerminalPromptKeys.menuIdentifier {
+                promptKeyItems.append(item)
                 continue
             }
             if let submenu = item.submenu {

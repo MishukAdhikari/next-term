@@ -3,8 +3,9 @@ import SwiftTerm
 
 /// The keys every Mac terminal has for moving through what a terminal shows (R18): ⌘↑ / ⌘↓ jump to the previous / next
 /// prompt, ⇧⌘↑ / ⇧⌘↓ select to it, ⌘Home / ⌘End scroll to the top / bottom, ⌘Page Up / ⌘Page Down a page. Prompts are
-/// where the shell integration's standard mark (OSC 133 A) put them; a shell without it has none, and ⌘↑ beeps. Home,
-/// End and Page Up / Down without ⌘ stay the program's.
+/// where the shell integration's standard mark (OSC 133 A) put them. A shell without it (ssh, tmux, herdr, bash or fish
+/// with no integration) has none: there ⌘↑ / ⌘↓ scroll a page, and beep only where there is nothing to scroll (the
+/// alternate screen, or already at the end). Home, End and Page Up / Down without ⌘ stay the program's.
 enum TerminalPromptKeys {
     enum Key: Equatable {
         case previousPrompt, nextPrompt, selectPrevious, selectNext, top, bottom, pageUp, pageDown
@@ -33,6 +34,61 @@ enum TerminalPromptKeys {
         if NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
         if !view.perform(key) { NSSound.beep() }
         return true
+    }
+}
+
+extension TerminalPromptKeys {
+    /// Edit › Navigate's items (Terminal.app has the same under Edit › Navigate), so the keys show in the menu bar and
+    /// in Help's search. They are no commands of Settings' (KeyboardShortcuts leaves them out) and hold their keys only
+    /// while the menu bar is open: with the menus closed ⌘↑ stays the code editor's and a text field's, and a terminal
+    /// answers it here (`handle`). Each is on only while a terminal has the keyboard.
+    static let menuIdentifier = NSUserInterfaceItemIdentifier("terminalPromptKeys")
+
+    struct MenuEntry {
+        let title: String
+        let action: Selector
+        let key: String
+        let modifiers: NSEvent.ModifierFlags
+    }
+
+    static let menuEntries: [MenuEntry] = {
+        func k(_ code: Int) -> String { String(Character(UnicodeScalar(UInt32(code))!)) }
+        let up = k(NSUpArrowFunctionKey), down = k(NSDownArrowFunctionKey), home = k(NSHomeFunctionKey), end = k(NSEndFunctionKey)
+        let pageUp = k(NSPageUpFunctionKey), pageDown = k(NSPageDownFunctionKey)
+        return [
+            MenuEntry(title: "Jump to Previous Prompt", action: #selector(NextTermView.jumpToPreviousPrompt(_:)), key: up, modifiers: .command),
+            MenuEntry(title: "Jump to Next Prompt", action: #selector(NextTermView.jumpToNextPrompt(_:)), key: down, modifiers: .command),
+            MenuEntry(title: "Select to Previous Prompt", action: #selector(NextTermView.selectToPreviousPrompt(_:)), key: up, modifiers: [.command, .shift]),
+            MenuEntry(title: "Select to Next Prompt", action: #selector(NextTermView.selectToNextPrompt(_:)), key: down, modifiers: [.command, .shift]),
+            MenuEntry(title: "Scroll to Top", action: #selector(NextTermView.scrollToTopOfBuffer(_:)), key: home, modifiers: .command),
+            MenuEntry(title: "Scroll to Bottom", action: #selector(NextTermView.scrollToBottomOfBuffer(_:)), key: end, modifiers: .command),
+            MenuEntry(title: "Page Up", action: #selector(NextTermView.scrollPageUpInBuffer(_:)), key: pageUp, modifiers: .command),
+            MenuEntry(title: "Page Down", action: #selector(NextTermView.scrollPageDownInBuffer(_:)), key: pageDown, modifiers: .command),
+        ]
+    }()
+
+    /// Shows (menu bar open) or takes off (closed) the Navigate items' keys.
+    static func showKeys(_ shown: Bool, on items: [NSMenuItem]) {
+        for item in items {
+            guard let entry = menuEntries.first(where: { $0.action == item.action }) else { continue }
+            item.keyEquivalent = shown ? entry.key : ""
+            item.keyEquivalentModifierMask = shown ? entry.modifiers : []
+        }
+    }
+}
+
+extension NextTermView {
+    @objc func jumpToPreviousPrompt(_ sender: Any?) { runPromptKey(.previousPrompt) }
+    @objc func jumpToNextPrompt(_ sender: Any?) { runPromptKey(.nextPrompt) }
+    @objc func selectToPreviousPrompt(_ sender: Any?) { runPromptKey(.selectPrevious) }
+    @objc func selectToNextPrompt(_ sender: Any?) { runPromptKey(.selectNext) }
+    @objc func scrollToTopOfBuffer(_ sender: Any?) { runPromptKey(.top) }
+    @objc func scrollToBottomOfBuffer(_ sender: Any?) { runPromptKey(.bottom) }
+    @objc func scrollPageUpInBuffer(_ sender: Any?) { runPromptKey(.pageUp) }
+    @objc func scrollPageDownInBuffer(_ sender: Any?) { runPromptKey(.pageDown) }
+
+    private func runPromptKey(_ key: TerminalPromptKeys.Key) {
+        if !perform(key) { NSSound.beep() }
     }
 }
 
@@ -110,6 +166,11 @@ extension NextTermView {
             promptSelection = nil
             let up = key == .previousPrompt
             let prompts = promptRows()
+            if prompts.isEmpty {
+                // No marks to jump to: a page, as far as there is scrollback.
+                guard canScroll, up ? scrollPosition > 0 : scrollPosition < 1 else { return false }
+                return perform(up ? .pageUp : .pageDown)
+            }
             let origin = jumpOrigin(up: up)
             if up {
                 guard let row = prompts.last(where: { $0 < origin }) else { return false }
