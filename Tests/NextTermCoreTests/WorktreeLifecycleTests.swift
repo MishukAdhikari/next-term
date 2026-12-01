@@ -231,6 +231,22 @@ import Testing
         #expect(strip(box, sibling) == sibling)
     }
 
+    @Test func theScratchRuleIsOneForTheStripTheMenuAndAUsersOwnTemporaryRepository() {
+        let tmp = "/private/tmp/clone-wt-2", project = "/private/tmp/clone"
+        // An agent's scratchpad beside the user's project: never offered.
+        #expect(AgentScratch.isScratchWorktree(tmp, shown: "/Code/xcloud"))
+        #expect(AgentScratch.isScratchWorktree(tmp, shown: nil))
+        // The user's own throwaway clone in /tmp: its worktrees beside it are offered.
+        #expect(!AgentScratch.isScratchWorktree(tmp, shown: project))
+        // A window an agent opened there is the agent's scratch.
+        #expect(AgentScratch.isScratchWorktree(tmp, shown: project, shownByAgent: true))
+        #expect(!AgentScratch.isScratchWorktree("/Code/xcloud-wt-1", shown: "/Code/xcloud"))
+        var offers = WorktreeLifecycle.Offers()
+        let placement = WorktreeLifecycle.Placement(checkout: tmp, how: .moved, at: Date(), baseline: false)
+        #expect(offers.strip(for: "7", placement: placement, isMain: false, shown: project, sinceUserKey: 60) == tmp)
+        #expect(offers.strip(for: "8", placement: placement, isMain: false, shown: "/Code/x", sinceUserKey: 60) == nil)
+    }
+
     @Test func aNewerWorktreeTakesTheStripAndTheEarlierStaysOffered() {
         let box = Box()
         #expect(strip(box, sibling) == sibling)
@@ -318,14 +334,18 @@ import Testing
     }
 }
 
-/// The worktrees of agents that haven't ended, kept across a quit: the next launch takes the tabs that didn't come back
-/// as ended, once.
+/// The worktrees of agents whose offers aren't settled, kept across a quit: the next launch takes the tabs that didn't
+/// come back (or came back and closed with their agent never run) as ended, and an ended tab's worktrees stay kept until
+/// each offer is answered.
 @Suite struct WorktreeLifecycleSavedTests {
     let sibling = "/Code/xcloud-wt-11650"
     let other = "/Code/xcloud-wt-11700"
     let third = "/Code/xcloud-wt-11800"
 
-    @Test func itKeepsTheRunningAgentsWorktreesAndDropsOnesThatEnded() {
+    /// What the next launch reads.
+    func relaunched(_ saved: WorktreeLifecycle.Saved) -> WorktreeLifecycle.Saved { WorktreeLifecycle.Saved(stored: saved.stored) }
+
+    @Test func itKeepsAnEndedAgentsWorktreesUntilTheirOffersSettle() {
         var saved = WorktreeLifecycle.Saved()
         let changed1 = saved.record(["7": [sibling], "8": [other]], ended: [], live: ["7", "8"])
         #expect(changed1)
@@ -333,9 +353,16 @@ import Testing
         // Nothing new: nothing to write.
         let changed2 = saved.record(["7": [sibling], "8": [other]], ended: [], live: ["7", "8"])
         #expect(!changed2)
-        // 8's agent ended while the app ran: it had its offer then, so it isn't kept, though the record still holds it.
-        let changed3 = saved.record(["7": [sibling], "8": [other]], ended: ["8"], live: ["7"])
-        #expect(changed3)
+        // 8's agent ended while the app ran: its notice may still be up, so a quit now keeps it to offer again.
+        let changed3 = saved.record(["7": [sibling], "8": [other, third]], ended: ["8"], live: ["7"])
+        #expect(!changed3)
+        #expect(saved.history == ["7": [sibling], "8": [other]])
+        // Answered (or found not to be offered): it goes, and only for the tab that ended.
+        let settledOther = saved.settle(other)
+        #expect(settledOther)
+        #expect(saved.history == ["7": [sibling]])
+        let settledSibling = saved.settle(sibling)
+        #expect(!settledSibling)
         #expect(saved.history == ["7": [sibling]])
         let changed4 = saved.record(["7": [sibling], "8": [other]], ended: [], live: ["7"])
         #expect(!changed4)
@@ -345,10 +372,25 @@ import Testing
         #expect(saved.history == ["7": [sibling], "8": [other, third]])
     }
 
+    @Test func aQuitWithTheNoticeUnansweredOffersItAgain() {
+        var saved = WorktreeLifecycle.Saved()
+        saved.record(["8": [other]], ended: [], live: ["8"])
+        saved.record(["8": [other]], ended: ["8"], live: [])
+        var launch = relaunched(saved)
+        let gone = launch.gone(tabs: [])
+        #expect(gone.ended == ["8"] && gone.history == ["8": [other]])
+        // Quit again before answering: still there for the launch after.
+        var next = relaunched(launch)
+        let judged1 = next.gone(tabs: [])
+        #expect(judged1.history == ["8": [other]])
+        next.settle(other)
+        #expect(relaunched(next).entries.isEmpty)
+    }
+
     @Test func itIsKeptAsUserDefaultsStoresItTheNewestOnly() {
         var saved = WorktreeLifecycle.Saved()
         saved.record(["7": [sibling, other]], ended: [], live: ["7"])
-        let back = WorktreeLifecycle.Saved(stored: saved.stored)
+        let back = relaunched(saved)
         #expect(back.history == ["7": [sibling, other]])
         #expect(WorktreeLifecycle.Saved(stored: "nonsense").entries.isEmpty)
         #expect(WorktreeLifecycle.Saved(stored: [["7"], ["7", sibling]]).history == ["7": [sibling]])
@@ -363,29 +405,82 @@ import Testing
         #expect(!changed6)
     }
 
+    @Test func overTheLimitATabWithNoAgentRunningGivesWayFirst() {
+        var saved = WorktreeLifecycle.Saved()
+        // The running agent's worktrees are the oldest; a tab with no agent now came later.
+        let running = (0..<150).map { "/Code/run-\($0)" }, idle = (0..<100).map { "/Code/idle-\($0)" }
+        saved.record(["1": running], ended: [], live: ["1"])
+        saved.record(["1": running, "2": idle], ended: [], live: ["1"])
+        #expect(saved.entries.count == WorktreeLifecycle.Saved.limit)
+        #expect(saved.history["1"] == running)
+        #expect(saved.history["2"]?.count == 50)
+        // A tab that ended has its let-go pairs forgotten: a new agent there keeps them again.
+        saved.record(["1": running, "2": idle], ended: ["2"], live: ["1"])
+        for path in idle { saved.settle(path) }
+        #expect(saved.history["2"] == nil)
+        saved.record(["1": Array(running.prefix(10)), "2": Array(idle.prefix(3))], ended: [], live: ["1", "2"])
+        #expect(saved.history["2"] == Array(idle.prefix(3)))
+    }
+
     @Test func afterAQuitTheTabsThatDidNotComeBackEndedOnce() {
         var saved = WorktreeLifecycle.Saved()
         saved.record(["7": [sibling, other], "8": [other], "9": [third]], ended: [], live: ["7", "8", "9"])
-        var launch = WorktreeLifecycle.Saved(stored: saved.stored)
+        var launch = relaunched(saved)
         // 8 came back with its id: its worktree is left to its agent, and 7's share of it with it.
-        let gone = launch.afterQuit(tabs: ["8", "some-shell-tab"])
+        let gone = launch.gone(tabs: ["8", "some-shell-tab"])
         #expect(gone.ended == ["7", "9"])
         #expect(gone.history == ["7": [sibling], "9": [third]])
         #expect(WorktreeLifecycle.removalOffers(ended: gone.ended, history: gone.history, open: [], offered: [third]) == [sibling])
-        // Once: what ended is no longer kept, and a later look doesn't bring it back.
+        // Once: a later look doesn't offer them again; what is kept waits for each offer to settle.
+        #expect(launch.history == ["7": [sibling], "8": [other], "9": [third]])
+        let judged2 = launch.gone(tabs: ["8"])
+        #expect(judged2.ended.isEmpty)
+        launch.settle(sibling)
+        launch.settle(third)
         #expect(launch.history == ["8": [other]])
-        let again = launch.afterQuit(tabs: ["8"])
-        #expect(again.ended.isEmpty)
         launch.record(["7": [sibling, other], "8": [other]], ended: [], live: ["8"])
         #expect(launch.history == ["8": [other]])
     }
 
-    @Test func aWorktreeAnAgentWorksInNowIsLeftToIt() {
-        var launch = WorktreeLifecycle.Saved()
-        launch.record(["7": [sibling, other]], ended: [], live: ["7"])
-        let gone = launch.afterQuit(tabs: [], busy: [other])
+    @Test func aTabThatCameBackWithItsAgentNotResumedEndsWhenItCloses() {
+        var saved = WorktreeLifecycle.Saved()
+        saved.record(["7": [sibling]], ended: [], live: ["7"])
+        var launch = relaunched(saved)
+        // Back, held: its agent never runs. Open, it stays kept.
+        let judged3 = launch.gone(tabs: ["7"])
+        #expect(judged3.ended.isEmpty)
+        launch.record(["7": [sibling]], ended: [], live: [])
+        let judged4 = launch.gone(tabs: ["7"])
+        #expect(judged4.ended.isEmpty)
+        // Closed: it ended.
+        let closed = launch.gone(tabs: [])
+        #expect(closed.ended == ["7"] && closed.history == ["7": [sibling]])
+        // One whose agent ran in this run ends as any agent does, never here.
+        var ran = relaunched(saved)
+        ran.record(["7": [sibling]], ended: [], live: ["7"])
+        let judged5 = ran.gone(tabs: [])
+        #expect(judged5.ended.isEmpty)
+    }
+
+    @Test func heldTabsWaitAndAWorktreeAnAgentWorksInNowIsLeftToIt() {
+        var saved = WorktreeLifecycle.Saved()
+        saved.record(["7": [sibling, other], "9": [third]], ended: [], live: ["7", "9"])
+        var launch = relaunched(saved)
+        // 9's window from before an update didn't reopen yet: not judged.
+        let gone = launch.gone(tabs: [], held: ["9"], busy: [other])
         #expect(gone.ended == ["7"])
         #expect(gone.history == ["7": [sibling]])
+        // What an agent works in now goes from 7's record at once; the rest waits.
+        #expect(launch.history == ["7": [sibling], "9": [third]])
+        let judged6 = launch.gone(tabs: [], held: [])
+        #expect(judged6.history == ["9": [third]])
+    }
+
+    @Test func aSecondCopyThatReadsButNeverWritesSeesTheSameRecord() {
+        // The app writes `stored` only from the copy holding the sessions folder; reading it twice changes nothing.
+        var saved = WorktreeLifecycle.Saved()
+        saved.record(["7": [sibling]], ended: [], live: ["7"])
+        #expect(relaunched(saved) == relaunched(saved))
     }
 
     @Test func aTabThatCameBackOffersItsKeptWorktreesWhenItsAgentEnds() {

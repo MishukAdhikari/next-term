@@ -68,10 +68,17 @@ final class AgentPlaces {
         return now
     }()
 
-    /// What a quit would lose of `history` (WorktreeLifecycle.Saved): the worktrees of the agents that haven't ended,
-    /// kept in UserDefaults; a self-test's stays in memory.
+    /// What a quit would lose of `history` (WorktreeLifecycle.Saved): the worktrees of the agents whose offers haven't
+    /// been settled, kept in UserDefaults; a self-test's stays in memory.
     private var saved = WorktreeLifecycle.Saved(stored: SelfTest.isRequested ? nil
         : UserDefaults.standard.object(forKey: WorktreeLifecycle.Saved.defaultsKey))
+    /// The launch's restore has shown its windows (offerAfterQuit ran): from then on each look judges the tabs kept from
+    /// the last run that are not open (WorktreeLifecycle.Saved.gone).
+    private var judgesKeptTabs = false
+
+    /// Only the copy of Next Term that holds the sessions folder keeps and offers the saved record: a second copy (one
+    /// opened with open -n, or translocated) has none of the first one's tabs, and would take them all for ended.
+    private var ownsSaved: Bool { !SelfTest.isRequested && MainActor.assumeIsolated { SessionRestore.shared.files != nil } }
 
     private init() {
         // The record starts with what was kept, so a tab that comes back with its agent offers those worktrees too
@@ -156,7 +163,9 @@ final class AgentPlaces {
     private func otherWorktree(of tab: TerminalTab, in controller: TerminalWindowController) -> (checkout: Checkout, shown: String?)? {
         guard let place = place(of: tab), !place.checkout.isMain else { return nil }
         let shown = Self.shownFolder(of: controller).flatMap { self.shown[$0] }?.checkout.path
-        guard place.checkout.path != shown, FileManager.default.fileExists(atPath: place.checkout.path) else { return nil }
+        guard place.checkout.path != shown, FileManager.default.fileExists(atPath: place.checkout.path),
+              !AgentScratch.isScratchWorktree(place.checkout.path, shown: shown ?? Self.shownFolder(of: controller),
+                                              shownByAgent: controller.openedByAgent) else { return nil }
         return (place.checkout, shown)
     }
 
@@ -166,8 +175,8 @@ final class AgentPlaces {
         guard let found = otherWorktree(of: tab, in: controller) else { return nil }
         let key = tab.id.uuidString
         return changingOffers { offers in
-            offers.strip(for: key, placement: placements[key], isMain: false, shown: found.shown,
-                         sinceUserKey: TerminalTab.now - tab.lastUserInputAt) == found.checkout.path ? found.checkout : nil
+            offers.strip(for: key, placement: placements[key], isMain: false, shown: found.shown ?? Self.shownFolder(of: controller),
+                         shownByAgent: controller.openedByAgent, sinceUserKey: TerminalTab.now - tab.lastUserInputAt) == found.checkout.path ? found.checkout : nil
         }
     }
 
@@ -316,6 +325,7 @@ final class AgentPlaces {
     private func tick() {
         guard let app = AppDelegate.shared else { return }
         let now = Date()
+        judgeKeptTabs()
         noteShellCommands(app.controllers, at: now)
         var probes: [Probe] = []
         var windows = Set<String>()
@@ -393,20 +403,35 @@ final class AgentPlaces {
     }
 
     private func keepSaved() {
-        guard !SelfTest.isRequested else { return }
+        guard ownsSaved else { return }
         UserDefaults.standard.set(saved.stored, forKey: WorktreeLifecycle.Saved.defaultsKey)
     }
 
-    /// Once at launch, after the restore has shown its windows: the agents that ran at the last quit and whose tabs
-    /// didn't come back ended then, so their worktrees get the notice any agent ending gives (WorktreeEndOffer). A tab
-    /// that came back keeps its id, and its agent's worktrees wait for that agent to end. Nothing is asked on Quit.
+    /// Once at launch, after the restore has shown its windows, and at every look after it: the agents that ran at the
+    /// last quit and whose tabs didn't come back ended then, and so did one whose tab came back with its agent not
+    /// resumed and has closed since; their worktrees get the notice any agent ending gives (WorktreeEndOffer). A tab
+    /// that came back keeps its id, and its agent's worktrees wait for that agent to end. The tabs of windows from before
+    /// an update that didn't reopen wait until those are reopened or forgotten. Nothing is asked on Quit.
     func offerAfterQuit() {
-        guard let app = AppDelegate.shared else { return }
+        guard ownsSaved else { return }
+        judgesKeptTabs = true
+        judgeKeptTabs()
+    }
+
+    private func judgeKeptTabs() {
+        guard judgesKeptTabs, ownsSaved, let app = AppDelegate.shared else { return }
         let tabs = Set(app.controllers.flatMap(\.tabs).map(\.id.uuidString))
-        let gone = saved.afterQuit(tabs: tabs, busy: Set(places.values.map(\.checkout.path)))
-        keepSaved()
+        let held = MainActor.assumeIsolated { Set(BeforeUpdateControl.missing.flatMap { $0.groups.flatMap(\.panes) }.map(\.id.uuidString)) }
+        let gone = saved.gone(tabs: tabs, held: held, busy: Set(places.values.map(\.checkout.path)))
         guard !gone.ended.isEmpty else { return }
+        keepSaved()
         MainActor.assumeIsolated { WorktreeEndOffer.agentsEnded(gone.ended, history: gone.history) }
+    }
+
+    /// WorktreeEndOffer settled the offer for `worktree`: answered, or found not to be made. The ended tabs' record of
+    /// it goes; until then a quit keeps it, and the next launch offers it again.
+    func offerSettled(_ worktree: String) {
+        if saved.settle(worktree) || saved.settle(canonicalPath(worktree)) { keepSaved() }
     }
 
     /// Shell tabs that started a git command that can move HEAD since the last look: a switch in that
