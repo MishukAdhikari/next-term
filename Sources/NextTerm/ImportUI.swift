@@ -1371,8 +1371,9 @@ final class ImportSettingsView: NSView {
         let alert = NSAlert()
         alert.messageText = "Undo the import?"
         alert.informativeText = ImportCoordinator.undoMessage(changedSince: ImportCoordinator.shared.changedSinceImport())
-        alert.addButton(withTitle: "Undo Import")
+        alert.addButton(withTitle: "Undo Import").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         ImportCoordinator.shared.undo()
     }

@@ -53,7 +53,6 @@ import Testing
         #expect(layouts.entry(for: "/p0") == nil)
         #expect(layouts.entry(for: "/p2") == nil)
         #expect(layouts.entry(for: "/p3") != nil)
-        #expect(layouts.pruned { $0 != "/p3" }.entry(for: "/p3") == nil)
     }
 
     private let main = WindowPlacement.Screen(name: "Main", visible: CGRect(x: 0, y: 0, width: 1440, height: 875))
@@ -89,6 +88,24 @@ import Testing
         #expect(WindowPlacement.screen(for: frame, named: "Gone", screens: [main, side]) == side)
         #expect(WindowPlacement.screen(for: CGRect(x: -9000, y: 0, width: 10, height: 10), named: nil, screens: [main, side]) == main)
         #expect(WindowPlacement.screen(for: frame, named: nil, screens: []) == nil)
+    }
+
+    @Test func twoScreensWithOneNameAreToldApartByTheFrame() {
+        let left = WindowPlacement.Screen(name: "Twin", visible: CGRect(x: 0, y: 0, width: 1920, height: 1055))
+        let right = WindowPlacement.Screen(name: "Twin", visible: CGRect(x: 1920, y: 0, width: 1920, height: 1055))
+        let frame = CGRect(x: 2100, y: 100, width: 1200, height: 800)
+        #expect(WindowPlacement.placed(frame, screen: "Twin", screens: [left, right], minimum: minimum) == frame)
+        // Partly off both: the one of that name it overlaps most.
+        let across = CGRect(x: 1800, y: 100, width: 1200, height: 800)
+        #expect(WindowPlacement.screen(for: across, named: "Twin", screens: [left, right]) == right)
+    }
+
+    @Test func aFrameWhollyOnAnotherScreenStaysThere() {
+        // Saved on Main, but the displays were rearranged: it lies wholly on Side now, and stays.
+        let frame = CGRect(x: 1600, y: 100, width: 1000, height: 700)
+        #expect(WindowPlacement.placed(frame, screen: "Main", screens: [main, side], minimum: minimum) == frame)
+        // Off every screen: onto the one it was saved on.
+        #expect(WindowPlacement.screen(for: CGRect(x: 1300, y: 600, width: 900, height: 700), named: "Main", screens: [main, side]) == main)
     }
 
     @Test func noFrameNoPlace() {

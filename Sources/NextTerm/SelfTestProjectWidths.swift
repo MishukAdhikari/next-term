@@ -88,6 +88,7 @@ extension SelfTest {
                   "project widths: and at its own sidebar width and editor split, not the ones set since in other windows",
                   "sidebar \(shown.sidebar) vs \(kept.sidebar), share \(shown.share) vs \(kept.share)")
         }
+        if dragged { await projectWidthsRestoreChecks(second, kept: kept.sidebar) }
         again.close()
         _ = await wait(3) { !again.isVisible }
 
@@ -106,6 +107,33 @@ extension SelfTest {
                   "project widths: a frame from a screen gone since opens made to fit the main screen, not at a new window's size",
                   "\(fitted.frame) on \(main)")
             fitted.close()
+        }
+    }
+
+    /// The session restore builds the window from a snapshot and sets its frame after the controller laid out its
+    /// sidebar at the init size: the project's sidebar comes back at its own width there too.
+    private static func projectWidthsRestoreChecks(_ shown: TerminalWindowController, kept: CGFloat) async {
+        let header = SessionSnapshot.Header(launchID: UUID(), generation: 1, clean: true, savedAt: Date())
+        let snapshot = SessionSnapshot(header: header, windows: SessionCapture.windows([shown]))
+        let nothing = SessionLookup(read: { (_: AgentKind, _: String, _: Date) -> [AgentSession] in [] },
+                                    newest: { (_: AgentKind, _: String, _: Date, _: Set<String>) -> AgentSession? in nil })
+        let world = RestorePlanner.World(home: NSHomeDirectory(), checkFolder: { (_: String) -> FolderCheck in .found },
+                                         resumeFacts: { (_: SessionSnapshot.Evidence, _: String?, _: [String]) -> ResumeFacts in
+                                             ResumeFacts()
+                                         }, sessions: nothing)
+        let plans: [PanePlan] = RestorePlanner.plan(snapshot, kind: .quit, quitConsent: true, world: world)
+        let built: RestoreBuild.Built = RestoreBuild.build(snapshot, planned: RestorePlanning.Planned(plans: plans, folders: [:]),
+                                                           scrollback: [:], savedAt: nil)
+        guard let restored = built.windows.first, let window = restored.window else {
+            return check(false, "project widths: the restore builds the project's window", "\(built.windows.count)")
+        }
+        window.layoutIfNeeded()
+        let width = restored.sidebar.frame.width
+        check(abs(width - kept) <= 2, "project widths: a session restore brings the project's sidebar back at its own width",
+              "sidebar \(width) vs \(kept)")
+        for c in built.windows {
+            c.window?.close()
+            _ = await wait(3) { c.window?.isVisible != true }
         }
     }
 }

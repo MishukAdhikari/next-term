@@ -850,8 +850,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         alert.alertStyle = .warning
         alert.messageText = "Close “\(tab.title)”?"
         alert.informativeText = CloseText.text(lead: "Closing the \(isPane ? "pane" : "tab") stops", notes: [note])
-        alert.addButton(withTitle: isPane ? "Close Pane" : "Close Tab")
+        alert.addButton(withTitle: isPane ? "Close Pane" : "Close Tab").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
         alert.beginSheetModal(for: window) { [weak self] response in
             if response == .alertFirstButtonReturn { self?.remove(tab) }
         }
@@ -3441,8 +3442,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         alert.messageText = PinnedTabs.closeQuestion(title: group.focused.title)
         alert.informativeText = [busy.isEmpty ? "It stays open until you close it here." : Self.stopText("Closing it stops", busy), kept]
             .filter { !$0.isEmpty }.joined(separator: "\n\n")
-        alert.addButton(withTitle: "Close Tab")
+        alert.addButton(withTitle: "Close Tab").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self else { return }
             if self.closesWindow(group.panes), !self.editorArea.dirtyDocuments.isEmpty || !self.editorArea.draftDatabases.isEmpty {

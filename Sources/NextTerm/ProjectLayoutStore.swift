@@ -21,11 +21,12 @@ enum ProjectLayoutStore {
         return load().entry(for: project)
     }
 
-    /// `project`'s entry changed by `change`. Folders that are gone are dropped as it is written.
+    /// `project`'s entry changed by `change`. Nothing is pruned here: a project on a disk that is unplugged keeps its
+    /// layout for when the disk is back, a stalled network share never holds up a window drag, and the least recently
+    /// set past `ProjectLayouts.limit` go anyway.
     static func update(_ project: String, _ change: (inout ProjectLayouts.Entry) -> Void) {
         guard isOn else { return }
-        let kept = load().pruned { (folder: String) -> Bool in FileManager.default.fileExists(atPath: folder) }
-            .updating(project, now: Date().timeIntervalSince1970, change)
+        let kept = load().updating(project, now: Date().timeIntervalSince1970, change)
         defaults.set(kept.propertyList, forKey: ProjectLayouts.key)
     }
 

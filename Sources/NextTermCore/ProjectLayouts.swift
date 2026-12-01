@@ -15,7 +15,7 @@ public struct ProjectLayouts: Equatable, Sendable {
     public struct Entry: Equatable, Sendable {
         /// The window's frame in screen coordinates (AppKit's, y up).
         public var frame: CGRect?
-        /// The screen it was on, by `NSScreen.localizedName`.
+        /// The screen it was on, by `NSScreen.localizedName` (two identical displays share one: the frame tells them apart).
         public var screen: String?
         public var sidebarWidth: CGFloat?
         /// The editor's share with the terminal beside it.
@@ -111,11 +111,6 @@ public struct ProjectLayouts: Equatable, Sendable {
         for gone in oldestFirst.prefix(kept.count - Self.limit) { kept[gone] = nil }
         return ProjectLayouts(kept)
     }
-
-    /// Without the folders that are gone.
-    public func pruned(exists: (String) -> Bool) -> ProjectLayouts {
-        ProjectLayouts(entries.filter { exists($0.key) })
-    }
 }
 
 /// Where a saved window frame goes on the screens there are now: kept whole where it fits, else made to fit.
@@ -131,16 +126,31 @@ public enum WindowPlacement {
         }
     }
 
-    /// The screen a saved frame goes on: the one it was saved on while it is there, else the one it overlaps most, else
-    /// the first (the main screen, as `NSScreen.screens` lists it).
+    /// The screen a saved frame goes on. A frame lying wholly on a screen stays there (the one it was saved on first, as
+    /// two identical displays share a name). Otherwise, among the screens with the name it was saved on, the one it
+    /// overlaps most (the first of them when it overlaps none); with no screen of that name, the one it overlaps most of
+    /// all; else the first (the main screen, as `NSScreen.screens` lists it).
     public static func screen(for frame: CGRect, named name: String?, screens: [Screen]) -> Screen? {
-        if let name, let found = screens.first(where: { (screen: Screen) -> Bool in screen.name == name }) { return found }
-        let overlaps: [(screen: Screen, area: CGFloat)] = screens.map { (screen: Screen) -> (screen: Screen, area: CGFloat) in
+        let holding: [Screen] = screens.filter { (screen: Screen) -> Bool in screen.visible.contains(frame) }
+        if let found = holding.first(where: { (screen: Screen) -> Bool in screen.name == name }) ?? holding.first { return found }
+        func overlap(_ screen: Screen) -> CGFloat {
             let common = screen.visible.intersection(frame)
-            return (screen, common.isNull ? 0 : common.width * common.height)
+            return common.isNull ? 0 : common.width * common.height
         }
-        if let best = overlaps.max(by: { $0.area < $1.area }), best.area > 0 { return best.screen }
-        return screens.first
+        func most(_ among: [Screen]) -> Screen? {
+            var best: Screen?
+            var bestArea: CGFloat = 0
+            for screen in among where overlap(screen) > bestArea {
+                best = screen
+                bestArea = overlap(screen)
+            }
+            return best
+        }
+        if let name {
+            let named: [Screen] = screens.filter { (screen: Screen) -> Bool in screen.name == name }
+            if let found = most(named) ?? named.first { return found }
+        }
+        return most(screens) ?? screens.first
     }
 
     /// `frame` brought onto `visible`: no larger than it, no smaller than `minimum` (unless the screen is), moved in

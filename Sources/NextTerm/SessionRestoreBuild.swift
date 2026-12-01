@@ -273,6 +273,8 @@ enum RestoreBuild {
         } else {
             controller.window?.center()
         }
+        // The sidebar and the editor's split were laid out at the init size: placed again at the widths kept.
+        controller.placeKeptWidths()
         if merged {
             controller.expectsTabBar = true
             controller.titleBarChanged()

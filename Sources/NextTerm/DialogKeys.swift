@@ -5,27 +5,37 @@ import NextTermCore
 /// macOS's Keyboard navigation (Full Keyboard Access) off, as it is by default. Without it AppKit's Tab reaches only text
 /// fields, so in an alert with no field Tab did nothing. Every NSAlert, sheet, modal window and Next Term's own dialogs
 /// and panels (the approval panels, Welcome, the update and import windows, popovers) take part; a project window, a
-/// terminal, a code editor and a text view that takes Tab itself never do.
+/// terminal, a code editor, a text view that takes Tab itself and the system's own panels (Open, Save, Colors, Fonts, and
+/// the sheets over them) never do.
 ///
 /// A button can't take the keyboard with Keyboard navigation off, so the one Tab reaches is focused virtually: the
-/// keyboard leaves any field, a focus ring is drawn around the button over the window's content, and Return or Space
-/// press it. A field Tab reaches takes the keyboard as usual. With nothing reached, Return presses the window's default
-/// button as before, and Escape its Cancel. A click, the window losing the keyboard or the dialog ending forgets the
-/// button. With Keyboard navigation on, AppKit moves the keyboard itself and Return here presses the button that has it.
+/// keyboard leaves any field, the button is scrolled into view, a focus ring is drawn around it over the window's
+/// content, VoiceOver is told its name, and Return or Space press it. While it is reached the window's default button
+/// gives up its Return (and its blue), so what Return does and what the dialog shows agree. A segmented control is
+/// reached the same way, and Left and Right choose its segment. A field Tab reaches takes the keyboard as usual. With
+/// nothing reached, Return presses the window's default button as before, and Escape its Cancel. A click, the keyboard
+/// going into a field or view by any way, the window losing the keyboard or the dialog ending forgets the button. With
+/// Keyboard navigation on, AppKit moves the keyboard itself: Return presses the default button and Space the one with
+/// the keyboard, as everywhere on the Mac. An input method composing keeps every key.
 ///
 /// The approval panels never take the keyboard by themselves (a Return meant for another app must not answer them): a
-/// click in one gives it the keyboard, and from there Tab and Return work as anywhere.
+/// click in one gives it the keyboard, and from there Tab works as anywhere. A Return there with nothing reached presses
+/// nothing, so a Return meant for the terminal after a click to read the panel never answers it.
 @MainActor
 enum DialogKeys {
     /// Windows that take part although they are no sheet, modal window or titled panel: Welcome, the update window.
     private static let joined = NSHashTable<NSWindow>.weakObjects()
     /// Windows that never take part although they would.
     private static let leftOut = NSHashTable<NSWindow>.weakObjects()
+    /// Panels that took the keyboard by a click (`clicked`), until they lose it.
+    private static let keyedByClick = NSHashTable<NSWindow>.weakObjects()
     private static var installed = false
 
-    /// The button Tab reached, in its window.
+    /// The button (or segmented control) Tab reached, in its window.
     private(set) static weak var focused: NSControl?
     private static weak var focusWindow: NSWindow?
+    /// The window's default button while another is reached: its Return is given back when the button is forgotten.
+    private static weak var heldDefault: NSButton?
     private static var ring: FocusRingOverlay?
 
     #if DEBUG
@@ -65,7 +75,9 @@ enum DialogKeys {
         let center = NotificationCenter.default
         center.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { (note: Notification) in
             MainActor.assumeIsolated {
-                if let window = note.object as? NSWindow, window === focusWindow { clearFocus() }
+                guard let window = note.object as? NSWindow else { return }
+                keyedByClick.remove(window)
+                if window === focusWindow { clearFocus() }
             }
         }
         center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { (note: Notification) in
@@ -78,13 +90,20 @@ enum DialogKeys {
     // MARK: which windows
 
     /// A dialog of the app's own: a sheet, the modal window, a titled panel, a popover or one that joined. Never a project
-    /// window, nor the panels that are lists typed into (completions, Go to Anything, Go to File).
+    /// window, nor the panels that are lists typed into (completions, Go to Anything, Go to File), nor the system's own
+    /// panels and the sheets over them (Go to Folder on an Open panel), which keep their own Tab.
     static func takesPart(_ window: NSWindow) -> Bool {
         if leftOut.contains(window) || window is TerminalWindow { return false }
         if window is GoToAnythingPanel || window is GoToFilePanel || window is CompletionPanel { return false }
+        if isSystemPanel(window) || window.sheetParent.map(isSystemPanel) == true { return false }
         if joined.contains(window) || window.sheetParent != nil || NSApp.modalWindow === window { return true }
         if window is NSPanel, window.styleMask.contains(.titled) { return true }
         return NSStringFromClass(type(of: window)).contains("Popover")
+    }
+
+    /// Open and Save (NSOpenPanel is a save panel), Colors and Fonts.
+    private static func isSystemPanel(_ window: NSWindow) -> Bool {
+        window is NSSavePanel || window is NSColorPanel || window is NSFontPanel
     }
 
     /// A dialog that asks and waits: a sheet, the modal window or an alert, where Escape means Cancel.
@@ -97,30 +116,42 @@ enum DialogKeys {
     /// Whether the key was this one's to act on; false lets it go on as it would have.
     static func handle(_ event: NSEvent) -> Bool {
         guard let window = event.window ?? NSApp.keyWindow, window.isKeyWindow, takesPart(window) else { return false }
+        // An input method composing: Escape drops its candidate, Tab and Return end it, as in any field.
+        if let input = window.firstResponder as? NSTextInputClient, input.hasMarkedText() { return false }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if focusWindow !== window { clearFocus() }
+        // The keyboard went into a field or view since Tab reached the button (Cmd-F to a search, a field's own key): the
+        // button is forgotten, so Return and Space are that field's.
+        if focused != nil, !holdsNothing(window) { clearFocus() }
         switch event.keyCode {
         case 48 where flags.isEmpty || flags == .shift: // Tab, Shift-Tab
             guard !keyboardNavigationOn, !typesTab(window.firstResponder) else { return false }
             return move(in: window, forward: flags.isEmpty)
         case 36, 76: // Return, Enter
             guard flags.isEmpty else { return false }
-            if let control = focused, control.window === window { return press(control) }
-            if keyboardNavigationOn, let button = window.firstResponder as? NSButton, button.keyEquivalent != "\r",
-               button.isEnabled, !button.isHiddenOrHasHiddenAncestor {
-                button.performClick(nil)
-                return true
-            }
+            if let button = focused as? NSButton, button.window === window { return press(button) }
+            // A panel given the keyboard by a click, nothing reached: the Return was likely meant for the terminal.
+            if keyedByClick.contains(window), holdsNothing(window) { return true }
             return false
         case 49 where flags.isEmpty: // Space
             guard let control = focused, control.window === window else { return false }
+            if control is NSSegmentedControl { return true }
             return press(control)
+        case 123 where flags.isEmpty, 124 where flags.isEmpty: // Left, Right on a segmented control reached
+            guard let segments = focused as? NSSegmentedControl, segments.window === window else { return false }
+            choose(in: segments, step: event.keyCode == 123 ? -1 : 1)
+            return true
         case 53 where flags.isEmpty: // Escape
             clearFocus()
             return escape(in: window)
         default:
             return false
         }
+    }
+
+    /// No field or view has the keyboard in `window`: only the window itself, as `focus` leaves it.
+    private static func holdsNothing(_ window: NSWindow) -> Bool {
+        window.firstResponder == nil || window.firstResponder === window
     }
 
     /// A text view that takes Tab as text (a commit message, a draft): Tab stays its own there.
@@ -133,10 +164,28 @@ enum DialogKeys {
         guard control.isEnabled, !control.isHiddenOrHasHiddenAncestor else { return false }
         let window = control.window
         control.performClick(nil)
-        // Pressed, the button may stay (a checkbox, a disclosure): the ring stays with it. A window it closed takes the
-        // ring with it.
-        if focused === control, window?.isVisible == true { ring?.needsDisplay = true } else if window?.isVisible != true { clearFocus() }
+        // Pressed, the button may stay (a checkbox, a disclosure): the ring stays with it, over anything the press added.
+        // A window it closed takes the ring with it.
+        if focused === control, window?.isVisible == true {
+            ring?.needsDisplay = true
+            DispatchQueue.main.async { raiseRing() }
+        } else if window?.isVisible != true {
+            clearFocus()
+        }
         return true
+    }
+
+    /// The next enabled segment `step` away, chosen and sent, as a click on it would.
+    private static func choose(in segments: NSSegmentedControl, step: Int) {
+        var index = segments.selectedSegment
+        repeat {
+            index += step
+        } while segments.segmentCount > 0 && (0..<segments.segmentCount).contains(index) && !segments.isEnabled(forSegment: index)
+        guard (0..<segments.segmentCount).contains(index) else { return }
+        segments.selectedSegment = index
+        segments.sendAction(segments.action, to: segments.target)
+        ring?.needsDisplay = true
+        announce(segments, in: segments.window)
     }
 
     /// Escape in a sheet or alert whose Cancel holds Return, or no key at all (so AppKit gives Escape to nothing): Cancel.
@@ -152,7 +201,8 @@ enum DialogKeys {
 
     // MARK: moving
 
-    /// What Tab visits in `window`, in order: its buttons, fields, text views and lists that show and can be used.
+    /// What Tab visits in `window`, in order: its buttons, segmented controls, fields, text views and lists that show and
+    /// can be used.
     static func stops(in window: NSWindow) -> [NSView] {
         guard let content = window.contentView else { return [] }
         let found: [NSView] = allViews(in: content).filter(isStop)
@@ -166,6 +216,8 @@ enum DialogKeys {
         switch view {
         case let button as NSButton:
             return button.isEnabled && (button.action != nil || button is NSPopUpButton || !button.title.isEmpty || button.image != nil)
+        case let segments as NSSegmentedControl:
+            return segments.isEnabled && segments.segmentCount > 0
         case let field as NSTextField:
             return field.isEditable && field.isEnabled
         case let text as NSTextView:
@@ -199,21 +251,54 @@ enum DialogKeys {
         return true
     }
 
-    /// The keyboard to `view`: a button is reached virtually (the ring), anything else takes the keyboard.
+    /// The keyboard to `view`: a button or segmented control is reached virtually (the ring), anything else takes the
+    /// keyboard.
     static func focus(_ view: NSView, in window: NSWindow) {
-        if let button = view as? NSButton {
-            window.makeFirstResponder(nil) // typing leaves the field
-            focused = button
-            focusWindow = window
-            showRing(around: button, in: window)
-            NSAccessibility.post(element: button, notification: .focusedUIElementChanged)
-        } else {
+        guard let control = view as? NSControl, control is NSButton || control is NSSegmentedControl else {
             clearFocus()
             window.makeFirstResponder(view)
+            return
         }
+        clearFocus() // the default held for the button before, given back
+        window.makeFirstResponder(nil) // typing leaves the field
+        focused = control
+        focusWindow = window
+        control.scrollToVisible(control.bounds)
+        if let button = control as? NSButton { holdDefault(for: button, in: window) }
+        showRing(around: control, in: window)
+        NSAccessibility.post(element: control, notification: .focusedUIElementChanged)
+        announce(control, in: window)
+    }
+
+    /// VoiceOver says what Tab reached: the button can't be the focused element while it can't take the keyboard.
+    private static func announce(_ control: NSControl, in window: NSWindow?) {
+        var name: String = control.accessibilityLabel() ?? ""
+        if name.isEmpty, let button = control as? NSButton { name = button.title }
+        let words: String
+        if let segments = control as? NSSegmentedControl {
+            let index = segments.selectedSegment
+            let chosen: String = index >= 0 ? (segments.label(forSegment: index) ?? "") : ""
+            words = [name, chosen, "segmented control"].filter { !$0.isEmpty }.joined(separator: ", ")
+        } else {
+            words = name.isEmpty ? "button" : "\(name), button"
+        }
+        NSAccessibility.post(element: window ?? control, notification: .announcementRequested,
+                             userInfo: [.announcement: words, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    /// While `button` is reached, the window's default button (another) gives up Return and its blue: Return presses the
+    /// one with the ring.
+    private static func holdDefault(for button: NSButton, in window: NSWindow) {
+        guard let content = window.contentView else { return }
+        let others: [NSButton] = allViews(in: content).compactMap { $0 as? NSButton }
+        guard let current = others.first(where: { $0.keyEquivalent == "\r" }), current !== button else { return }
+        current.keyEquivalent = ""
+        heldDefault = current
     }
 
     static func clearFocus() {
+        if let held = heldDefault, held.keyEquivalent.isEmpty { held.keyEquivalent = "\r" }
+        heldDefault = nil
         focused = nil
         focusWindow = nil
         ring?.removeFromSuperview()
@@ -234,16 +319,26 @@ enum DialogKeys {
         ring = overlay
     }
 
+    /// The ring back on top of the content, where a view added since (a disclosure's details, a row) went above it.
+    static func raiseRing() {
+        guard let overlay = ring, let content = overlay.superview, content.subviews.last !== overlay else { return }
+        overlay.removeFromSuperview()
+        overlay.frame = content.bounds
+        content.addSubview(overlay, positioned: .above, relativeTo: nil)
+        overlay.needsDisplay = true
+    }
+
     // MARK: clicks
 
     private static func clicked(_ event: NSEvent) {
         guard let window = event.window else { return }
         if window === focusWindow { clearFocus() }
-        // An approval panel never takes the keyboard by itself: a click in it gives it the keyboard, for Tab and Return.
+        // An approval panel never takes the keyboard by itself: a click in it gives it the keyboard, for Tab.
         if !window.isKeyWindow, window.canBecomeKey, takesPart(window), (window as? NSPanel)?.becomesKeyOnlyIfNeeded == true {
             DispatchQueue.main.async { [weak window] in
                 guard let window, window.isVisible, !window.isKeyWindow else { return }
                 window.makeKey()
+                if window.isKeyWindow { keyedByClick.add(window) }
             }
         }
     }
@@ -266,7 +361,7 @@ enum DialogKeys {
         var queue: [NSView] = [root]
         while let view = queue.popLast() {
             if view !== root { found.append(view) }
-            if view is NSButton || view is NSTextField || view is NSTableView || view is FocusRingOverlay { continue }
+            if view is NSButton || view is NSTextField || view is NSSegmentedControl || view is NSTableView || view is FocusRingOverlay { continue }
             queue.append(contentsOf: view.subviews.reversed())
         }
         return found
@@ -274,24 +369,39 @@ enum DialogKeys {
 }
 
 /// The ring around the button Tab reached, drawn over the window's content in the system's focus colour and the button's
-/// own shape. It takes no clicks.
+/// own shape, cut to the part of a scroll view that shows and following its scrolling. It takes no clicks.
 @MainActor
 final class FocusRingOverlay: NSView {
     weak var target: NSControl? {
         didSet {
-            if let old = oldValue { NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: old) }
-            if let target {
-                target.postsFrameChangedNotifications = true
-                NotificationCenter.default.addObserver(self, selector: #selector(moved), name: NSView.frameDidChangeNotification, object: target)
+            let center = NotificationCenter.default
+            if let old = oldValue { center.removeObserver(self, name: NSView.frameDidChangeNotification, object: old) }
+            if let clip = watchedClip { center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: clip) }
+            watchedClip = nil
+            guard let target else { return }
+            target.postsFrameChangedNotifications = true
+            center.addObserver(self, selector: #selector(moved), name: NSView.frameDidChangeNotification, object: target)
+            if let clip = target.enclosingScrollView?.contentView {
+                clip.postsBoundsChangedNotifications = true
+                center.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: clip)
+                watchedClip = clip
             }
         }
     }
+
+    private weak var watchedClip: NSClipView?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var isOpaque: Bool { false }
     override func isAccessibilityElement() -> Bool { false }
 
-    @objc private func moved() { needsDisplay = true }
+    /// The button moved (a disclosure opened above it): redrawn, and back on top of whatever was added.
+    @objc private func moved() {
+        needsDisplay = true
+        DispatchQueue.main.async { DialogKeys.raiseRing() }
+    }
+
+    @objc private func scrolled() { needsDisplay = true }
 
     override func layout() {
         super.layout()
@@ -303,6 +413,11 @@ final class FocusRingOverlay: NSView {
         let rect = convert(control.bounds, from: control)
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
+        if let clip = control.enclosingScrollView?.contentView {
+            let shows = convert(clip.bounds, from: clip)
+            guard shows.intersects(rect) else { return } // scrolled out of sight: no ring over what lies there
+            NSBezierPath(rect: shows).addClip()
+        }
         NSFocusRingPlacement.only.set()
         if Self.drawsOwnMask(control) {
             let transform = NSAffineTransform()

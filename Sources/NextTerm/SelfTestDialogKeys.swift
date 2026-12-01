@@ -3,8 +3,8 @@ import NextTermCore
 
 #if DEBUG
 /// Tab, Shift-Tab, Return, Space and Escape through real dialogs as the keyboard sends them, with Keyboard navigation
-/// (Full Keyboard Access) off: a close confirm over a busy tab, an approval panel after a click into it, Rename
-/// Project's sheet and an agent's question card (DialogKeys).
+/// (Full Keyboard Access) off: a close confirm over a busy tab (by ⌘W and by the tab bar), an approval panel after a
+/// click into it, Rename Project's sheet and an agent's question card in a project window (DialogKeys).
 extension SelfTest {
     static func dialogKeysChecks(_ c: TerminalWindowController, proj: URL) async {
         guard let window = c.window else { return check(false, "dialog keys: the project window") }
@@ -19,7 +19,7 @@ extension SelfTest {
         await dialogCloseConfirmChecks(c, window: window, proj: proj)
         await dialogApprovalChecks()
         await dialogRenameChecks(c, window: window)
-        await dialogCardChecks()
+        await dialogCardChecks(window)
     }
 
     private static func dialogTitle(_ view: NSView?) -> String {
@@ -40,35 +40,46 @@ extension SelfTest {
         window.contentView?.subviews.last is FocusRingOverlay && DialogKeys.focused?.window === window
     }
 
-    /// Closing a tab where something runs asks first: Return with nothing reached keeps it (Cancel is the default, Close
-    /// Tabs destroys), Tab goes through Close Tab and Cancel and round, Shift-Tab back, Escape cancels, and Tab then Return
-    /// on Close Tab closes it.
+    /// Closing a tab where something runs asks first, by ⌘W (requestClose) as by the tab bar (closeTabs): Return with
+    /// nothing reached keeps it (Cancel is the default, Close Tab destroys), Tab goes through Close Tab and Cancel and
+    /// round, Shift-Tab back, Cancel giving up its Return while Close Tab is reached, Escape cancels, and Tab then Return on
+    /// Close Tab closes it.
     private static func dialogCloseConfirmChecks(_ c: TerminalWindowController, window: NSWindow, proj: URL) async {
         let tab = c.addTab(directory: proj.path)
         guard await wait(20, { tab.status.integrated }) else { return check(false, "dialog keys: a tab's shell starts for the close confirm") }
         tab.view.send(txt: "sleep 300\r")
         guard await wait(8, { tab.closeNote != nil }) else { return check(false, "dialog keys: the tab is busy with sleep") }
-        func ask() async -> NSWindow? {
+        func ask(commandW: Bool) async -> NSWindow? {
             guard let group = c.groups.first(where: { $0.panes.contains { $0 === tab } }) else { return nil }
-            c.closeTabs([group])
+            if commandW { c.requestClose(tab) } else { c.closeTabs([group]) }
             guard await wait(3, { window.attachedSheet?.isKeyWindow == true }) else { return nil }
             return window.attachedSheet
         }
         func open() -> Bool { c.groups.contains { $0.panes.contains { $0 === tab } } }
 
-        guard let sheet = await ask() else { return check(false, "dialog keys: closing a busy tab asks in a sheet with the keyboard") }
-        let buttons: [NSButton] = DialogKeys.stops(in: sheet).compactMap { $0 as? NSButton }
-        let returnKey: String = buttons.first { $0.keyEquivalent == "\r" }?.title ?? "none"
-        check(returnKey == "Cancel" && buttons.first { $0.title == "Close Tab" }?.hasDestructiveAction == true,
-              "dialog keys: a close confirm's Return default is Cancel, never Close Tab", "Return: \(returnKey); \(buttons.map(\.title))")
-        pressKey(sheet, code: 36, [])
-        check(await wait(3) { window.attachedSheet == nil } && open(), "dialog keys: Return with nothing reached cancels, the tab stays")
+        func returnKey(_ sheet: NSWindow) -> String {
+            DialogKeys.stops(in: sheet).compactMap { $0 as? NSButton }.first { $0.keyEquivalent == "\r" }?.title ?? "none"
+        }
+        for commandW in [true, false] {
+            let way = commandW ? "⌘W" : "the tab bar"
+            guard let sheet = await ask(commandW: commandW) else {
+                return check(false, "dialog keys: closing a busy tab by \(way) asks in a sheet with the keyboard")
+            }
+            let buttons: [NSButton] = DialogKeys.stops(in: sheet).compactMap { $0 as? NSButton }
+            let key = returnKey(sheet)
+            check(key == "Cancel" && buttons.first { $0.title == "Close Tab" }?.hasDestructiveAction == true,
+                  "dialog keys: a close confirm by \(way) has Cancel as its Return default, never Close Tab", "Return: \(key); \(buttons.map(\.title))")
+            pressKey(sheet, code: 36, [])
+            check(await wait(3) { window.attachedSheet == nil } && open(), "dialog keys: Return with nothing reached cancels (\(way)), the tab stays")
+        }
 
-        guard let again = await ask() else { return check(false, "dialog keys: the confirm asks again") }
+        guard let again = await ask(commandW: false) else { return check(false, "dialog keys: the confirm asks again") }
         var visited: [String] = []
+        var heldWhileClose = false
         for _ in 0..<3 {
             pressKey(again, code: 48, [])
             visited.append(dialogAt(again))
+            if visited.last == "Close Tab" { heldWhileClose = returnKey(again) == "none" }
         }
         let ring = ringShows(in: again)
         await screenshot(again, suffix: "-dialog-keys-close-confirm")
@@ -77,10 +88,11 @@ extension SelfTest {
         check(Set(visited.prefix(2)) == ["Close Tab", "Cancel"] && visited[2] == visited[0] && back == visited[1] && ring,
               "dialog keys: Tab goes through the confirm's buttons and round, Shift-Tab back, with a focus ring",
               "Tab: \(visited), Shift-Tab: \(back), ring \(ring)")
+        check(heldWhileClose, "dialog keys: while Close Tab is reached, Cancel gives up its Return (one cue for what Return does)")
         pressKey(again, code: 53, [])
         check(await wait(3) { window.attachedSheet == nil } && open(), "dialog keys: Escape cancels the confirm")
 
-        guard let last = await ask() else { return check(false, "dialog keys: the confirm asks a third time") }
+        guard let last = await ask(commandW: true) else { return check(false, "dialog keys: the confirm asks a third time") }
         var reached = false
         for _ in 0..<3 where !reached {
             pressKey(last, code: 48, [])
@@ -88,7 +100,7 @@ extension SelfTest {
         }
         pressKey(last, code: 36, [])
         let closed = await wait(5) { !open() }
-        check(reached && closed, "dialog keys: Tab to Close Tab, then Return, presses it: the tab closes",
+        check(reached && closed, "dialog keys: Tab to Close Tab in the ⌘W confirm, then Return, presses it: the tab closes",
               "reached \(reached), open \(open())")
         if open() { await endSheets(over: window, with: .alertSecondButtonReturn); tab.view.send(txt: "\u{3}") }
     }
@@ -186,6 +198,25 @@ extension SelfTest {
         }
         check(start.hasPrefix("field:") && Set(visited.prefix(2)) == ["Rename", "Cancel"] && visited[2].hasPrefix("field:"),
               "dialog keys: Rename Project's Tab goes from the name to Rename and Cancel, then back to the name", "\(start) → \(visited)")
+        // A button reached, then the keyboard back in the name by another way than Tab (as a shortcut would): Space types.
+        var onButton = false
+        for _ in 0..<3 where !onButton {
+            pressKey(sheet, code: 48, [])
+            onButton = DialogKeys.focused?.window === sheet
+        }
+        let field = DialogKeys.stops(in: sheet).first { $0 is NSTextField } as? NSTextField
+        if onButton, let field {
+            sheet.makeFirstResponder(field)
+            pressKey(sheet, code: 49, [])
+            await pause(0.2)
+            let typed = (field.currentEditor()?.string ?? field.stringValue).hasSuffix(" ")
+            check(window.attachedSheet === sheet && DialogKeys.focused == nil && typed,
+                  "dialog keys: with the keyboard back in a field, Space types there and presses no button reached before",
+                  "sheet open \(window.attachedSheet === sheet), reached \(DialogKeys.focused.map(dialogTitle) ?? "none"), typed \(typed)")
+            pressKey(sheet, code: 51, []) // the space back out
+        } else {
+            check(false, "dialog keys: Rename Project's Tab reaches a button again", "reached \(onButton)")
+        }
         var reached = false
         for _ in 0..<3 where !reached {
             pressKey(sheet, code: 48, [])
@@ -198,26 +229,39 @@ extension SelfTest {
         await endSheets(over: window, with: .alertSecondButtonReturn)
     }
 
-    /// An agent's question card: Tab and Shift-Tab move through its choices as the arrows do, and past either end give the
-    /// keyboard back to the composer; Return picks the choice selected.
-    private static func dialogCardChecks() async {
+    /// An agent's question card, in the project window with the keyboard, its keys sent through the app as the keyboard's
+    /// go: Tab and Shift-Tab move through its choices as the arrows do, and past either end give the keyboard back to the
+    /// composer; Return picks the choice selected.
+    private static func dialogCardChecks(_ window: NSWindow) async {
+        guard let content = window.contentView else { return check(false, "dialog keys: the project window's content for the card") }
         let card = ChatDecisionCard()
         var backs = 0
         var picked: Int?
         card.onTabBack = { backs += 1 }
         card.onChoose = { picked = $0 }
         let decision = ChatDecision.from(question: "Which one?", choices: ["One", "Two", "Three"], highlighted: 0, escape: nil)
+        card.frame = NSRect(x: 20, y: 20, width: 420, height: 200)
+        content.addSubview(card)
+        let before = window.firstResponder
+        defer {
+            card.removeFromSuperview()
+            window.makeFirstResponder(before)
+        }
         card.show(decision, agent: "the self-test", sizes: ChatTextSizes(base: ChatTextSizes.standard), draftWaits: false, fresh: true)
+        window.makeKeyAndOrderFront(nil)
+        guard window.makeFirstResponder(card), await wait(2, { window.isKeyWindow }) else {
+            return check(false, "dialog keys: the question card takes the keyboard", notFrontmost(window))
+        }
         await pause(ChatDecisionCard.guardInterval + 0.1)
-        card.press(keyCode: 48, characters: "\t")
+        pressKey(window, code: 48, [])
         let one = card.selected
-        card.press(keyCode: 48, characters: "\t")
+        pressKey(window, code: 48, [])
         let two = card.selected
-        card.press(keyCode: 48, characters: "\t")
+        pressKey(window, code: 48, [])
         let pastEnd = backs
-        card.press(keyCode: 48, characters: "\t", flags: .shift)
+        pressKey(window, code: 48, [.shift])
         let shiftBack = card.selected
-        card.press(keyCode: 36, characters: "\r")
+        pressKey(window, code: 36, [])
         check(one == 1 && two == 2 && pastEnd == 1 && shiftBack == 1 && picked == 1,
               "dialog keys: a question card's Tab and Shift-Tab move through its choices, past the end back to the composer, Return picks",
               "Tab \(one), \(two), back \(pastEnd), Shift-Tab \(shiftBack), picked \(picked.map(String.init) ?? "none")")
