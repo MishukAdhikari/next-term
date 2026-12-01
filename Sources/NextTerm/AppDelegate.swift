@@ -2727,6 +2727,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         find.addItem(.separator())
         item(find, "Find in Files…", #selector(TerminalWindowController.findInFiles(_:)), "f", [.command, .shift])
         item(find, "Replace in Files…", #selector(TerminalWindowController.replaceInFiles(_:)), "r", [.command, .shift])
+        // Find in Files' switches, while its panel is in front; there ⌥⌘C, ⌥⌘W and ⌥⌘R press them too (the panel's own keys).
+        item(find, "Match Case", #selector(FindInFilesController.toggleSearchMatchCase(_:)), "")
+        item(find, "Whole Words", #selector(FindInFilesController.toggleSearchWholeWords(_:)), "")
+        item(find, "Regular Expression", #selector(FindInFilesController.toggleSearchRegularExpression(_:)), "")
         edit.addItem(.separator())
         item(edit, "Go to Line…", #selector(TerminalWindowController.goToLine(_:)), "l")
         // ⇧⌘O, VS Code's Go to Symbol (headings, in a Markdown file); ⌘F12 under JetBrains' keys, whose ⇧⌘O is Go to File.
