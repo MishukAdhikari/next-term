@@ -1288,7 +1288,7 @@ class FindBarScrollView: NSScrollView {
                   let event = NSApp.currentEvent, event.window === window else { return }
             barFrame = nil
             let escape = event.type == .keyDown && event.keyCode == 53
-            let done = [.leftMouseDown, .leftMouseUp].contains(event.type) && frame.contains(event.locationInWindow)
+            let done = ([.leftMouseDown, .leftMouseUp] as [NSEvent.EventType]).contains(event.type) && frame.contains(event.locationInWindow)
             guard escape || done else { return }
             window.makeFirstResponder(text)
         }
