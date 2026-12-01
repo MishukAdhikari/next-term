@@ -1218,6 +1218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated { RemoteAccess.shared.stopForQuit() } // first: the public door closes
+        controllers.forEach { $0.sidebar.flushKeptState() } // each project's sidebar as the person left it
         // Each MCP call in flight hears that Next Term quits, or that it restarts for the update (KTD17).
         var restart: UpdateConsent?
         if (terminatingFor ?? quitReason) == .updateRelaunch {

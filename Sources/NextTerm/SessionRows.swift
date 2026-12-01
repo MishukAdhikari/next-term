@@ -22,9 +22,8 @@ final class SessionsGroup {
     var reloadWhenShown = false
     /// The agent tabs (and when each agent started) seen last: a change reads the sessions again.
     var agentTabs = ""
-    /// Projects whose group you closed: it stays closed for them.
-    var collapsedRoots: Set<String> = []
-    var expandWithRoot = false
+    /// Open or closed, project by project (SidebarGroupExpansion), as for the other groups.
+    var expansion = SidebarGroupExpansion()
 
     /// Agents with a session started in `folder` itself, in a fixed order: what "Continue Latest" offers,
     /// since each agent continues the latest session of the folder it runs in.

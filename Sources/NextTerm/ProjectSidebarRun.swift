@@ -146,37 +146,8 @@ extension ProjectSidebarView {
         } else if hasRows {
             outline.reloadItem(group, reloadChildren: true)
         }
-        if !hadRows, hasRows { runGroupAppeared() }
+        if !hadRows, hasRows { groupAppeared(runGroup) }
         refreshToolTips()
-    }
-
-    /// The group's rows appeared: it opens, stays closed if you closed it here, or opens with the project's folder.
-    private func runGroupAppeared() {
-        guard let root else { return }
-        let group = runGroup
-        switch group.expansion.rowsAppeared(in: root.path, rootIsOpen: outline.isItemExpanded(root)) {
-        case .expand: outline.expandItem(group)
-        case .collapse: if outline.isItemExpanded(group) { outline.collapseItem(group) }
-        case .waitForRoot: break
-        }
-    }
-
-    /// Keeps the Run group as you left it, project by project. True when `item` is the group.
-    func runGroupExpansion(_ item: Any, _ name: Notification.Name) -> Bool {
-        guard let root else { return false }
-        let group = runGroup
-        let opened = name == NSOutlineView.itemDidExpandNotification
-        if item is RunGroup {
-            if opened { group.expansion.groupOpened(in: root.path) }
-            if name == NSOutlineView.itemDidCollapseNotification {
-                group.expansion.groupClosed(in: root.path, rootIsOpen: outline.isItemExpanded(root))
-            }
-            return true
-        }
-        if item as AnyObject === root, opened, group.expansion.rootOpened(root.path), !group.items.isEmpty {
-            outline.expandItem(group)
-        }
-        return false
     }
 }
 

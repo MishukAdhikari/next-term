@@ -5,6 +5,8 @@ import NextTermCore
 final class DatabasesGroup {
     var items: [DatabaseItem] = []
     var vercelProject: String?
+    /// Open or closed, project by project (SidebarGroupExpansion), as for the other groups.
+    var expansion = SidebarGroupExpansion()
 }
 
 /// One database row. A class, so the outline keeps it (and its place) across rescans.
