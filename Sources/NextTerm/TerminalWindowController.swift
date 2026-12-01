@@ -3108,6 +3108,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
            let frame = ProjectLayoutStore.frame(for: project) {
             window.setFrame(frame, display: window.isVisible)
         }
+        placeKeptWidths()
+    }
+
+    /// The sidebar and the editor's split at the widths kept, after the window took its size: a resize gives the
+    /// sidebar's room to the work area and back unevenly.
+    func placeKeptWidths() {
         if isSidebarVisible { placeSidebarDivider(width: keptSidebarWidth) }
         if !editorArea.isHidden, !terminalCollapsed { placeWorkDivider() }
     }

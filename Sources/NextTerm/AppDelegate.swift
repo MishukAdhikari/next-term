@@ -1301,6 +1301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 return abs(shown.frame.minX - frame.minX) < 1 && abs(shown.frame.maxY - frame.maxY) < 1
             }
             if taken { window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: frame.minX, y: frame.maxY))) }
+            controller.placeKeptWidths()
         }
         controllers.append(controller)
         indexed(controller) // in every window's column, before it shows

@@ -104,7 +104,7 @@ extension SelfTest {
                                                       stopTitle: ApprovalLayout.stopTitle)
             let shown = AgentApprovalWindow(request, approve: { (window: AgentApprovalWindow) in
                 answers.approved += 1
-                window.close()
+                window.finish() // answered: its close is no decline
             }, decline: { (stop: Bool) in
                 if stop { answers.stopped += 1 } else { answers.declined += 1 }
             })
