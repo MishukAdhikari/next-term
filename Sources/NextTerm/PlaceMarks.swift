@@ -57,7 +57,7 @@ extension TerminalWindowController {
         if let (tab, worktree) = panes.lazy.compactMap({ pane in AgentPlaces.shared.offerableWorktree(of: pane, in: self).map { (pane, $0) } }).first {
             let name = (worktree.path as NSString).lastPathComponent
             menu.addBlock("Open \u{201C}\(name)\u{201D} as Project\u{2026}") { AppDelegate.shared.openAsProject(tab: tab, worktree: worktree.path) }
-            if AppDelegate.shared.newSessionAgent(of: tab) != nil {
+            if AppDelegate.shared.newSessionStart(of: tab) != nil {
                 menu.addBlock("Open \u{201C}\(name)\u{201D} with New Session") { AppDelegate.shared.openWithNewSession(tab: tab, worktree: worktree) }
             }
             menu.addItem(.separator())
@@ -100,7 +100,7 @@ extension TerminalWindowController {
                     guard let tab else { return }
                     AppDelegate.shared.openAsProject(tab: tab, worktree: worktree.path)
                 }
-                pane.worktreeStrip.onNewSession = AppDelegate.shared.newSessionAgent(of: tab) == nil ? nil : { [weak tab] in
+                pane.worktreeStrip.onNewSession = AppDelegate.shared.newSessionStart(of: tab) == nil ? nil : { [weak tab] in
                     guard let tab else { return }
                     AppDelegate.shared.openWithNewSession(tab: tab, worktree: worktree)
                 }
