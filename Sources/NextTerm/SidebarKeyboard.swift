@@ -16,8 +16,8 @@ extension TerminalWindowController {
         guard sidebar.takeKeyboard(from: from) else { return NSSound.beep() }
     }
 
-    /// Where the keyboard goes when the tree gives it back and nothing else had it before: the editor when it was
-    /// last in front of the keyboard, else the tab in front (its chat when it shows one).
+    /// Where the keyboard goes when the tree gives it back and nothing it can go back to had it before (the tree was
+    /// clicked into, not reached by ⇧⌘E from a view): the tab in front (its chat when it shows one).
     func sidebarGaveKeyboardBack() {
         if let view = activeTab?.view { window?.makeFirstResponder(view) }
     }

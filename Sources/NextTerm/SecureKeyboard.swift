@@ -13,7 +13,10 @@ extension Preferences {
 
 /// Secure Keyboard Entry (R19): on while Next Term is active and the menu toggle is on, and on by itself while the
 /// terminal with the keyboard waits for a password (its pty reads a line without echoing it: sudo, ssh, `read -s`), as
-/// iTerm2 does. Off whenever Next Term is not the app in front, so no other app's text field is held by it.
+/// iTerm2 does. Off whenever Next Term is not the app in front, so no other app's text field is held by it. Only a
+/// prompt this Mac's pty reads counts: ssh asking for its own password does, but `sudo` on the far side of ssh, or
+/// anything inside tmux or herdr, reads a pty there while the one here stays raw, so those need the menu toggle.
+/// R19, settled in the plan.
 @MainActor
 enum SecureKeyboard {
     /// Whether Next Term turned the system's secure input on (EnableSecureEventInput counts, so each on has one off).
