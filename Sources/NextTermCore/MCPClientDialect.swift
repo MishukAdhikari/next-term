@@ -1,0 +1,247 @@
+import Foundation
+
+/// How the hub's clients speak to an MCP server of either era: the one place every era rule is decided, so the HTTP
+/// client (MCPHubRemote) and the local one (MCPHubUpstream) only ask it and never drift apart. Pure: no state, no I/O.
+///
+/// - **Legacy first.** A server is started as before, with `initialize`, and only when it refuses that is it asked
+///   `server/discover` (2026-07-28). MCP's stdio transport suggests the other order; it isn't taken, on purpose: every
+///   server that works today then sees the same bytes as before, a dual-era server stays on the earlier era (which
+///   isn't deprecated), and no probe is ever sent into a local process that ignores a method it doesn't know and
+///   would hold the start until it times out.
+/// - **What a refusal is** (`afterInitialize`): HTTP 400, 404 or 405, a JSON-RPC error, or a 2026-07-28 version in the
+///   answer. A refused key (401, 403), a failing server (5xx), no answer, or an answer that isn't MCP's never is, so
+///   sign-in, reconnect and backoff stay as they are.
+/// - **What discover says** (`afterDiscover`): a version both sides speak, from its result or from an
+///   `UnsupportedProtocolVersionError`. A -32020 or -32021 to Next Term's own probe is no proof of 2026-07-28 (servers
+///   of the earlier era use those codes for their own errors); anything that isn't proof keeps the start's own failure.
+/// - **Every 2026-07-28 request** carries its version, Next Term's identity and its capabilities (none) in `_meta`, and
+///   over HTTP the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers, which a user's header can't replace.
+/// - **Answers.** No `resultType` is a complete result. Input the server needs from the user isn't passed on (that
+///   would be a prompt on the Mac): it is a sentence for the agent. An answer that only asks to be asked again
+///   (`requestState` alone) is, up to three times.
+public enum MCPClientDialect {
+    /// The era a server is spoken to in, and the version.
+    public enum Era: Equatable, Sendable {
+        /// Started with `initialize`: the version it agreed.
+        case legacy(version: String)
+        /// 2026-07-28 or later, with no session: the version every request names.
+        case modern(version: String)
+
+        public var version: String {
+            switch self {
+            case .legacy(let version), .modern(let version): version
+            }
+        }
+
+        public var isModern: Bool {
+            if case .modern = self { return true }
+            return false
+        }
+    }
+
+    /// What came back to a request, as the transport heard it.
+    public enum Reply {
+        /// A JSON-RPC message: a 2xx HTTP answer's, or a local server's line.
+        case message([String: Any])
+        /// An HTTP answer that isn't 2xx: its status and body.
+        case status(Int, body: Data)
+        /// No answer: not reached, too late, a dropped connection, a process that ended.
+        case none
+    }
+
+    /// What an answer to `initialize` means.
+    public enum Start: Equatable, Sendable {
+        /// Spoken to as before, in this version.
+        case legacy(version: String)
+        /// Refused: ask `server/discover`.
+        case tryModern
+        /// Neither: the start fails as it did before this.
+        case fail
+    }
+
+    /// What an answer to `server/discover` means.
+    public enum Discovered: Equatable, Sendable {
+        case modern(version: String)
+        /// The start fails: with this sentence when the server named versions Next Term doesn't speak, else with the
+        /// start's own failure.
+        case fail(sentence: String?)
+    }
+
+    /// A request's answer, read.
+    public enum Answer {
+        /// Its result, done.
+        case complete([String: Any])
+        /// The server needs more before it finishes: what it asks for (each one's method, such as `elicitation/create`)
+        /// and the state to send back, exactly as it came.
+        case inputRequired(asks: [String], state: Any?)
+        case error(code: Int, message: String, data: Any?)
+        /// A `resultType` Next Term doesn't know.
+        case other(type: String)
+        /// No result and no error.
+        case notMCP
+    }
+
+    /// How many times a server may ask for the same request again with only its state.
+    public static let mrtrRounds = 3
+
+    // MARK: requests
+
+    /// A request as it goes out. Legacy (and no era yet, for `initialize`): the envelope as it always was. Modern: the
+    /// same, with the version, Next Term's identity and its capabilities added to the params' `_meta`, keeping the
+    /// caller's own `_meta` keys.
+    public static func request(method: String, params: [String: Any], id: Int, era: Era?, clientVersion: String) -> [String: Any] {
+        var params = params
+        if case .modern(let version) = era {
+            var meta = params["_meta"] as? [String: Any] ?? [:]
+            meta[MCPWire.protocolVersionKey] = version
+            meta[MCPWire.clientCapabilitiesKey] = [String: Any]()
+            meta[MCPWire.clientInfoKey] = clientInfo(clientVersion)
+            params["_meta"] = meta
+        }
+        return ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
+    }
+
+    /// Who Next Term is, as `initialize` and `_meta` say it.
+    public static func clientInfo(_ clientVersion: String) -> [String: Any] {
+        ["name": MCPServer.name, "title": "Next Term", "version": clientVersion]
+    }
+
+    /// The transport's own headers for one HTTP message. None before an era (`initialize`); legacy, the version;
+    /// modern, the version, the method, the name of the tool, resource or prompt it's for, and each `mirrored`
+    /// parameter as `Mcp-Param-<name>`, given plain and encoded here. A value that can't go as it is goes as
+    /// `=?base64?…?=`.
+    public static func httpHeaders(message: [String: Any], era: Era?, mirrored: [String: String] = [:]) -> [String: String] {
+        guard let era else { return [:] }
+        var headers = [MCPWire.protocolVersionHeader: era.version]
+        guard era.isModern, let method = message["method"] as? String else { return headers }
+        headers[MCPWire.methodHeader] = method
+        let params = message["params"] as? [String: Any] ?? [:]
+        let named: Any? = switch method {
+        case "tools/call", "prompts/get": params["name"]
+        case "resources/read": params["uri"]
+        default: nil
+        }
+        if let named = named as? String { headers[MCPWire.nameHeader] = MCPWire.encodeHeaderValue(named) }
+        for (name, value) in mirrored { headers[MCPWire.paramHeaderPrefix + name] = MCPWire.encodeHeaderValue(value) }
+        return headers
+    }
+
+    /// A server's own headers without any the transport sets itself (MCPWire.reservedHeader), for a modern request.
+    public static func stripReserved(_ headers: [String: String]) -> [String: String] {
+        headers.filter { !MCPWire.reservedHeader($0.key) }
+    }
+
+    // MARK: the start
+
+    /// What the answer to `initialize` means (see the type's notes).
+    public static func afterInitialize(_ reply: Reply) -> Start {
+        switch reply {
+        case .none: return .fail
+        case .status(let status, _): return [400, 404, 405].contains(status) ? .tryModern : .fail
+        case .message(let message):
+            if message["error"] != nil { return .tryModern }
+            guard let result = message["result"] as? [String: Any], let version = result["protocolVersion"] as? String else {
+                return .fail
+            }
+            if MCPWire.legacyVersions.contains(version) { return .legacy(version: version) }
+            return MCPWire.modernVersions.contains(version) ? .tryModern : .fail
+        }
+    }
+
+    /// What the answer to `server/discover` means (see the type's notes). `name`: the server's, for the sentence.
+    public static func afterDiscover(_ reply: Reply, name: String) -> Discovered {
+        let message: [String: Any]
+        switch reply {
+        case .none: return .fail(sentence: nil)
+        case .message(let found): message = found
+        case .status(_, let body):
+            guard let found = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else { return .fail(sentence: nil) }
+            message = found
+        }
+        let named: [String]
+        if let result = message["result"] as? [String: Any] {
+            if let type = result["resultType"] as? String, type != "complete" { return .fail(sentence: nil) }
+            named = result["supportedVersions"] as? [String] ?? []
+        } else if let error = message["error"] as? [String: Any], error["code"] as? Int == MCPWire.unsupportedVersion {
+            named = (error["data"] as? [String: Any])?["supported"] as? [String] ?? []
+        } else {
+            return .fail(sentence: nil)
+        }
+        if let version = MCPWire.modernVersions.first(where: named.contains) { return .modern(version: version) }
+        return .fail(sentence: named.isEmpty ? nil : versionSentence(name: name, theirs: named))
+    }
+
+    /// Whether a refusal to a modern request looks like a server that speaks only the earlier era now: a 400 with no
+    /// 2026-07-28 error in it, or a 404 that isn't "no such method". The connection is then started again from
+    /// `initialize`, once.
+    public static func staleModern(status: Int, body: Data) -> Bool {
+        let code = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])
+            .flatMap { $0["error"] as? [String: Any] }?["code"] as? Int
+        switch status {
+        case 400:
+            let modern = [MCPWire.headerMismatch, MCPWire.missingCapability, MCPWire.unsupportedVersion, MCPWire.methodNotFound]
+            return !(code.map(modern.contains) ?? false)
+        case 404: return code != MCPWire.methodNotFound
+        default: return false
+        }
+    }
+
+    // MARK: answers
+
+    /// A request's answer, read: an error, or its result by `resultType` (none is `complete`).
+    public static func read(answer: [String: Any]) -> Answer {
+        if let error = answer["error"] as? [String: Any] {
+            return .error(code: error["code"] as? Int ?? 0, message: error["message"] as? String ?? "no message", data: error["data"])
+        }
+        guard let result = answer["result"] as? [String: Any] else { return .notMCP }
+        switch result["resultType"] as? String ?? "complete" {
+        case "complete": return .complete(result)
+        case "input_required": return .inputRequired(asks: asks(result["inputRequests"]), state: result["requestState"])
+        case let type: return .other(type: type)
+        }
+    }
+
+    /// The methods an `inputRequests` asks for, sorted: a map of requests by key, or a list.
+    static func asks(_ requests: Any?) -> [String] {
+        let each: [Any] = (requests as? [String: Any]).map { Array($0.values) } ?? requests as? [Any] ?? []
+        return each.map { (($0 as? [String: Any])?["method"] as? String) ?? "input" }.sorted()
+    }
+
+    /// The params to ask again with after an `input_required` that asks for nothing but to be asked again: the same,
+    /// with its `requestState` as it came. Nil when it asks for input Next Term doesn't pass on, or after `mrtrRounds`
+    /// (`round`: how many times it was asked again already).
+    public static func mrtrRetry(params: [String: Any], asks: [String], state: Any?, round: Int) -> [String: Any]? {
+        guard asks.isEmpty, round < mrtrRounds else { return nil }
+        var again = params
+        again["requestState"] = state
+        return again
+    }
+
+    // MARK: sentences
+
+    /// Versions named on both sides and none shared.
+    public static func versionSentence(name: String, theirs: [String]) -> String {
+        "\(name) speaks MCP \(theirs.joined(separator: ", ")), and Next Term speaks \(MCPWire.allVersions.joined(separator: ", "))."
+    }
+
+    /// Input the server asked for that Next Term doesn't pass on.
+    public static func inputSentence(name: String, tool: String, asks: [String]) -> String {
+        let what = Array(Set(asks)).sorted().joined(separator: ", ")
+        return "\(name) asked for input before it would finish \(tool) (\(what)), and Next Term doesn't pass that on."
+    }
+
+    /// A -32021: the server needs a capability Next Term doesn't offer.
+    public static func capabilitySentence(name: String, tool: String, message: String) -> String {
+        "\(name) needs something of Next Term that it doesn't offer, for \(tool): \(message)"
+    }
+
+    /// A `resultType` Next Term doesn't know.
+    public static func unknownTypeSentence(name: String, tool: String, type: String) -> String {
+        "\(name) answered \(tool) with a kind of result Next Term doesn't know (\(type))."
+    }
+
+    /// A server that asked to be asked again more than `mrtrRounds` times.
+    public static func roundsSentence(name: String, tool: String) -> String {
+        "\(name) asked Next Term to send \(tool) again more than \(mrtrRounds) times."
+    }
+}

@@ -1,0 +1,214 @@
+import Foundation
+import Testing
+@testable import NextTermCore
+
+/// The hub clients' era rules (MCPClientDialect): what a modern request carries, checked against Next Term's own door
+/// (RemoteAccessModern.era); which answers to `initialize` and `server/discover` mean which era; and how an answer is
+/// read, MRTR's included.
+@Suite struct MCPClientDialectTests {
+    typealias Dialect = MCPClientDialect
+    let modern = Dialect.Era.modern(version: "2026-07-28")
+
+    func json(_ text: String) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
+    }
+
+    func header(_ headers: [String: String], _ name: String) -> String? {
+        headers.first { $0.key.lowercased() == name.lowercased() }?.value
+    }
+
+    /// What the door makes of a request built for `era`.
+    func doorEra(_ method: String, _ params: [String: Any], era: Dialect.Era,
+                 change: (inout [String: Any], inout [String: String]) -> Void = { _, _ in }) -> RemoteAccessModern.Era {
+        var message = Dialect.request(method: method, params: params, id: 4, era: era, clientVersion: "1.2.3")
+        var headers = Dialect.httpHeaders(message: message, era: era)
+        change(&message, &headers)
+        return RemoteAccessModern.era(MCPWire.encode(message), version: header(headers, "mcp-protocol-version"),
+                                      method: header(headers, "mcp-method"), name: header(headers, "mcp-name"))
+    }
+
+    // MARK: requests
+
+    @Test func everyModernRequestPassesTheDoorsCheck() {
+        let cases: [(String, [String: Any])] = [
+            ("tools/list", [:]), ("tools/list", ["cursor": "next"]),
+            ("tools/call", ["name": "list_tabs", "arguments": [String: Any]()]),
+            ("tools/call", ["name": "héllo", "arguments": ["say": "hi"]]),
+            ("server/discover", [:]),
+        ]
+        for (method, params) in cases {
+            #expect(doorEra(method, params, era: modern) == .modern(method: method), "\(method) \(params)")
+        }
+        let headers = Dialect.httpHeaders(message: Dialect.request(method: "tools/call", params: ["name": "héllo"], id: 1,
+                                                                   era: modern, clientVersion: "1"), era: modern)
+        #expect(header(headers, "mcp-name") == "=?base64?" + Data("héllo".utf8).base64EncodedString() + "?=")
+    }
+
+    @Test func aHeaderThatDisagreesWithMetaIsRefused() {
+        let changes: [(inout [String: Any], inout [String: String]) -> Void] = [
+            { _, headers in headers[MCPWire.protocolVersionHeader] = "2025-11-25" },
+            { _, headers in headers[MCPWire.methodHeader] = "tools/list" },
+            { _, headers in headers[MCPWire.nameHeader] = "read_tab" },
+        ]
+        for change in changes {
+            guard case .refused = doorEra("tools/call", ["name": "list_tabs"], era: modern, change: change) else {
+                Issue.record("not refused"); continue
+            }
+        }
+    }
+
+    @Test func aModernRequestCarriesMetaAndKeepsTheCallersOwn() throws {
+        let message = Dialect.request(method: "tools/call", params: ["name": "x", "_meta": ["progressToken": 9]], id: 2,
+                                      era: modern, clientVersion: "1.2.3")
+        let params = try #require(message["params"] as? [String: Any])
+        let meta = try #require(params["_meta"] as? [String: Any])
+        #expect(meta["progressToken"] as? Int == 9)
+        #expect(meta["io.modelcontextprotocol/protocolVersion"] as? String == "2026-07-28")
+        #expect((meta["io.modelcontextprotocol/clientCapabilities"] as? [String: Any])?.isEmpty == true)
+        let info = try #require(meta["io.modelcontextprotocol/clientInfo"] as? [String: Any])
+        #expect(info["name"] as? String == "next-term" && info["title"] as? String == "Next Term" && info["version"] as? String == "1.2.3")
+        #expect(message["id"] as? Int == 2 && message["method"] as? String == "tools/call")
+    }
+
+    @Test func aLegacyRequestIsTheEnvelopeAsItWas() throws {
+        let params: [String: Any] = ["cursor": "c2"]
+        for era in [Dialect.Era.legacy(version: "2025-11-25"), nil] {
+            let built = Dialect.request(method: "tools/list", params: params, id: 7, era: era, clientVersion: "1")
+            let today: [String: Any] = ["jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": params]
+            #expect(NSDictionary(dictionary: built).isEqual(to: today))
+        }
+        let legacy = Dialect.request(method: "tools/list", params: [:], id: 1, era: .legacy(version: "2025-11-25"), clientVersion: "1")
+        #expect(Dialect.httpHeaders(message: legacy, era: .legacy(version: "2025-11-25")) == ["MCP-Protocol-Version": "2025-11-25"])
+        #expect(Dialect.httpHeaders(message: legacy, era: nil).isEmpty)
+    }
+
+    @Test func modernHeadersNameTheMethodTheTargetAndEachMirroredParam() {
+        func headers(_ method: String, _ params: [String: Any], mirrored: [String: String] = [:]) -> [String: String] {
+            Dialect.httpHeaders(message: Dialect.request(method: method, params: params, id: 1, era: modern, clientVersion: "1"),
+                                era: modern, mirrored: mirrored)
+        }
+        #expect(headers("tools/list", [:]) == ["MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list"])
+        #expect(headers("resources/read", ["uri": "file:///a"])["Mcp-Name"] == "file:///a")
+        #expect(headers("prompts/get", ["name": "p"])["Mcp-Name"] == "p")
+        let call = headers("tools/call", ["name": "region"], mirrored: ["Region": "eu", "City": "Zürich"])
+        #expect(call["Mcp-Param-Region"] == "eu" && call["Mcp-Param-City"] == MCPWire.encodeHeaderValue("Zürich"))
+    }
+
+    @Test func aUsersReservedHeadersAreLeftOut() {
+        let user = ["Authorization": "Bearer k", "mcp-method": "tools/list", "MCP-Protocol-Version": "2025-06-18",
+                    "Mcp-Session-Id": "s", "mcp-name": "x", "Mcp-Param-Region": "us", "X-Team": "a"]
+        #expect(Dialect.stripReserved(user) == ["Authorization": "Bearer k", "X-Team": "a"])
+    }
+
+    // MARK: the start
+
+    @Test func whatAnAnswerToInitializeMeans() {
+        let refused: [Dialect.Reply] = [
+            .status(400, body: Data()), .status(400, body: Data("<html>Bad Request</html>".utf8)),
+            .status(404, body: MCPWire.error(id: 1, code: -32601, message: "Method not found")),
+            .status(405, body: Data()),
+            .message(json(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}"#)),
+            .message(json(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28"}}"#)),
+        ]
+        for reply in refused { #expect(Dialect.afterInitialize(reply) == .tryModern, "\(reply)") }
+        let notEvidence: [Dialect.Reply] = [
+            .status(401, body: Data()), .status(403, body: Data()), .status(500, body: Data()), .status(502, body: Data()),
+            .none, // too late, dropped, ended
+            .message(json(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2099-01-01"}}"#)),
+            .message(json(#"{"jsonrpc":"2.0","id":1,"result":{}}"#)), .message([:]),
+        ]
+        for reply in notEvidence { #expect(Dialect.afterInitialize(reply) == .fail, "\(reply)") }
+        #expect(Dialect.afterInitialize(.message(json(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}"#)))
+                == .legacy(version: "2025-06-18"))
+    }
+
+    @Test func whatAnAnswerToDiscoverMeans() {
+        let door = Dialect.Reply.message(json(String(decoding: RemoteAccessModern.discover(id: 1, instructions: "", serverVersion: "1"),
+                                                     as: UTF8.self)))
+        #expect(Dialect.afterDiscover(door, name: "linear") == .modern(version: "2026-07-28"))
+        let mismatch = MCPWire.error(id: 1, code: -32022, message: "Unsupported protocol version",
+                                     data: ["supported": ["2099-01-01", "2026-07-28"], "requested": "x"])
+        #expect(Dialect.afterDiscover(.status(400, body: mismatch), name: "linear") == .modern(version: "2026-07-28"))
+        let legacyOnly = MCPWire.error(id: 1, code: -32022, message: "Unsupported protocol version",
+                                       data: ["supported": ["2025-03-26"]])
+        #expect(Dialect.afterDiscover(.status(400, body: legacyOnly), name: "linear")
+                == .fail(sentence: "linear speaks MCP 2025-03-26, and Next Term speaks " + MCPWire.allVersions.joined(separator: ", ") + "."))
+        let notProof: [Dialect.Reply] = [
+            .status(400, body: MCPWire.error(id: 1, code: -32020, message: "Header mismatch")),
+            .status(400, body: MCPWire.error(id: 1, code: -32021, message: "Missing capability")),
+            .message(json(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}"#)),
+            .status(404, body: MCPWire.error(id: 1, code: -32601, message: "Method not found")),
+            .status(400, body: Data("<html>no</html>".utf8)), .status(500, body: Data()), .none,
+            .message(json(#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"input_required","supportedVersions":["2026-07-28"]}}"#)),
+        ]
+        for reply in notProof { #expect(Dialect.afterDiscover(reply, name: "linear") == .fail(sentence: nil), "\(reply)") }
+    }
+
+    @Test func aLegacyShapedRefusalMeansTheModernEraIsStale() {
+        #expect(Dialect.staleModern(status: 400, body: Data()))
+        #expect(Dialect.staleModern(status: 400, body: Data("Bad Request: No valid session ID provided".utf8)))
+        #expect(Dialect.staleModern(status: 400, body: MCPWire.error(id: nil, code: -32000, message: "No valid session ID")))
+        #expect(Dialect.staleModern(status: 404, body: Data()))
+        for code in [-32020, -32021, -32022, -32601] {
+            #expect(!Dialect.staleModern(status: 400, body: MCPWire.error(id: 1, code: code, message: "m")), "\(code)")
+        }
+        #expect(!Dialect.staleModern(status: 404, body: MCPWire.error(id: 1, code: -32601, message: "Method not found")))
+        #expect(!Dialect.staleModern(status: 500, body: Data()) && !Dialect.staleModern(status: 401, body: Data()))
+    }
+
+    // MARK: answers
+
+    @Test func noResultTypeIsComplete() {
+        guard case .complete(let result) = Dialect.read(answer: json(#"{"id":1,"result":{"content":[]}}"#)) else {
+            Issue.record("not complete"); return
+        }
+        #expect(result["content"] != nil)
+        guard case .complete = Dialect.read(answer: json(#"{"id":1,"result":{"resultType":"complete"}}"#)) else {
+            Issue.record("not complete"); return
+        }
+        guard case .other(let type) = Dialect.read(answer: json(#"{"id":1,"result":{"resultType":"task"}}"#)), type == "task" else {
+            Issue.record("not other"); return
+        }
+        guard case .error(let code, let message, _) = Dialect.read(answer: json(#"{"id":1,"error":{"code":-32021,"message":"needs roots"}}"#)),
+              code == -32021, message == "needs roots" else { Issue.record("not an error"); return }
+        guard case .notMCP = Dialect.read(answer: [:]) else { Issue.record("not notMCP"); return }
+    }
+
+    @Test func inputTheUserWouldGiveIsASentence() {
+        let answer = json(#"""
+            {"id":1,"result":{"resultType":"input_required","requestState":"s1",
+             "inputRequests":{"a":{"method":"elicitation/create","params":{}}}}}
+            """#)
+        guard case .inputRequired(let asks, let state) = Dialect.read(answer: answer) else { Issue.record("not input"); return }
+        #expect(asks == ["elicitation/create"] && state as? String == "s1")
+        #expect(Dialect.mrtrRetry(params: ["name": "ask"], asks: asks, state: state, round: 0) == nil)
+        #expect(Dialect.inputSentence(name: "linear", tool: "ask", asks: asks)
+                == "linear asked for input before it would finish ask (elicitation/create), and Next Term doesn't pass that on.")
+        #expect(Dialect.asks([["method": "sampling/createMessage"], ["method": "elicitation/create"]])
+                == ["elicitation/create", "sampling/createMessage"])
+    }
+
+    @Test func stateAloneIsSentBackExactlyUpToThreeTimes() throws {
+        let state = "opaque/+=state==\u{e9}"
+        let answer: [String: Any] = ["id": 1, "result": ["resultType": "input_required", "requestState": state]]
+        guard case .inputRequired(let asks, let got) = Dialect.read(answer: answer) else { Issue.record("not input"); return }
+        #expect(asks.isEmpty)
+        let params: [String: Any] = ["name": "again", "arguments": ["n": 1]]
+        for round in 0..<Dialect.mrtrRounds {
+            let again = try #require(Dialect.mrtrRetry(params: params, asks: asks, state: got, round: round))
+            #expect(again["requestState"] as? String == state && again["name"] as? String == "again")
+            #expect((again["arguments"] as? [String: Any])?["n"] as? Int == 1)
+        }
+        #expect(Dialect.mrtrRetry(params: params, asks: asks, state: got, round: 3) == nil)
+        // An object state goes back as it came too.
+        let object: [String: Any] = ["step": 2, "token": "t"]
+        let again = try #require(Dialect.mrtrRetry(params: [:], asks: [], state: object, round: 0))
+        #expect(NSDictionary(dictionary: again["requestState"] as? [String: Any] ?? [:]).isEqual(to: object))
+    }
+
+    @Test func theSentencesNameTheServerAndTheTool() {
+        #expect(Dialect.capabilitySentence(name: "linear", tool: "t", message: "needs roots").contains("linear"))
+        #expect(Dialect.unknownTypeSentence(name: "linear", tool: "t", type: "task").contains("(task)"))
+        #expect(Dialect.roundsSentence(name: "linear", tool: "t") == "linear asked Next Term to send t again more than 3 times.")
+    }
+}
