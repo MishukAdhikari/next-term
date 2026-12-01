@@ -40,7 +40,7 @@ final class DiffLayoutMenu: NSObject, NSMenuItemValidation {
 /// click. Read-only text, syntax-coloured, the changed words marked. Rows have one height, so a row is
 /// found from its place. In a diff tab it scrolls both ways; on the All files page it scrolls sideways
 /// only and is as tall as its rows, the page scrolling it.
-final class UnifiedColumn: NSScrollView {
+final class UnifiedColumn: FindBarScrollView {
     let textView: UnifiedTextView
     let scrollsVertically: Bool
     private let spacing = LineSpacing()
@@ -359,6 +359,11 @@ final class UnifiedColumn: NSScrollView {
 /// The unified column's text: each row's tint painted under it, a click on a fold opens it, a click on a
 /// row picks its change, a right-click offers what can be done with it.
 final class UnifiedTextView: NSTextView {
+    override func cancelOperation(_ sender: Any?) {
+        if DiffPane.escape(from: self) { return }
+        super.cancelOperation(sender)
+    }
+
     weak var column: UnifiedColumn?
     /// It took the keyboard: on the All files page, its file's selection is the one that counts now.
     var onFocus: (() -> Void)?

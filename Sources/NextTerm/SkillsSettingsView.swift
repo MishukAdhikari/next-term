@@ -6,7 +6,7 @@ import NextTermCore
 /// Unify turns them into one shared copy every agent sees (with Undo). Read-only until the user acts. A project's
 /// skills are Settings › Skills › Project's (ProjectSkillsView).
 final class SkillsSettingsView: NSView, NSTableViewDataSource, NSTableViewDelegate {
-    private let table = NSTableView()
+    private let table = SettingsListTable()
     private let filter = NSPopUpButton()
     private let summary = NSTextField(labelWithString: "")
     let unifyButton = NSButton(title: "Unify…", target: nil, action: nil)
@@ -88,6 +88,9 @@ final class SkillsSettingsView: NSView, NSTableViewDataSource, NSTableViewDelega
         table.allowsMultipleSelection = false
         table.target = self
         table.doubleAction = #selector(openSkill)
+        // Return opens the selected skill's SKILL.md, as a double click does; ⌘⌫ asks to remove it, as Remove… does.
+        table.onReturn = { [weak self] in self?.openSkill() }
+        table.onDelete = { [weak self] in self?.remove() }
         let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true

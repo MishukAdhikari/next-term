@@ -219,10 +219,10 @@ final class EditorArea: NSView, TabBarViewDelegate {
 
     /// File › New File: an "Untitled" tab, plain text, nothing on disk. Its first save asks for a name and a folder;
     /// with nothing typed in it, it closes without asking.
-    func newUntitled() {
+    func newUntitled(text: String = "", suggestedName: String? = nil) {
         let taken = Set(documents.compactMap(\.untitledNumber))
         let number = (1...).first { !taken.contains($0) } ?? 1
-        let editor = makeEditor(EditorDocument(untitled: number))
+        let editor = makeEditor(EditorDocument(untitled: number, text: text, suggestedName: suggestedName))
         insert(editor)
         select(activeIndex, focus: true)
         container.layoutSubtreeIfNeeded()
@@ -233,7 +233,7 @@ final class EditorArea: NSView, TabBarViewDelegate {
         let panel = NSSavePanel()
         panel.title = "Save “\(document.name)”"
         panel.nameFieldLabel = "Save As:"
-        panel.nameFieldStringValue = "untitled"
+        panel.nameFieldStringValue = document.suggestedName ?? "untitled"
         panel.message = "Give it a name, with an extension (notes.md, app.py) or without one (Makefile)."
         panel.canCreateDirectories = true
         panel.showsHiddenFiles = true
@@ -804,6 +804,61 @@ final class EditorArea: NSView, TabBarViewDelegate {
         guard let document = activeEditor?.document else { return NSSound.beep() }
         if document.isUntitled { return saveUntitled(document) }
         save(document)
+    }
+
+    /// File › Save As… (Duplicate with ⌥): the file in front written under a name and in a folder you choose, and that file
+    /// shown in its tab, its unsaved edits with it. The file it was keeps what was last saved there.
+    func saveActiveAs() {
+        guard let document = activeEditor?.document else { return NSSound.beep() }
+        if document.isUntitled { return saveUntitled(document) }
+        guard let window else { return }
+        let panel = savePanel(for: document)
+        panel.title = "Save “\(document.name)” As"
+        panel.message = ""
+        panel.nameFieldStringValue = document.name
+        panel.directoryURL = document.url.deletingLastPathComponent()
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            self?.write(document, to: url)
+        }
+    }
+
+    /// File › Duplicate (⇧⌘S): an untitled copy of the file in front, its text as it is now, offered as "name copy.ext"
+    /// when it is first saved. The file itself is left as it is.
+    func duplicateActive() {
+        guard let document = activeEditor?.document else { return NSSound.beep() }
+        let name = document.name as NSString
+        let copy = name.pathExtension.isEmpty ? "\(name) copy" : "\(name.deletingPathExtension) copy.\(name.pathExtension)"
+        newUntitled(text: document.text, suggestedName: copy)
+    }
+
+    /// Whether File › Revert To › Last Saved has something to put back: a file on disk with unsaved edits in front.
+    var canRevertActive: Bool {
+        guard let document = activeEditor?.document else { return false }
+        return !document.isUntitled && document.isDirty
+    }
+
+    /// File › Revert To › Last Saved: the file in front as it is on disk, its unsaved edits dropped, after a confirm whose
+    /// Return and Escape keep them (Revert is destructive: undo can't bring them back).
+    func revertActive() {
+        guard canRevertActive, let document = activeEditor?.document, let window else { return NSSound.beep() }
+        let alert = NSAlert()
+        alert.messageText = "Revert “\(document.name)” to the last saved version?"
+        alert.informativeText = "Your changes since it was last saved are lost, and Undo can’t bring them back."
+        alert.addButton(withTitle: "Revert").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
+        alert.beginSheetModal(for: window) { [weak self, weak document] response in
+            guard response == .alertFirstButtonReturn, let self, let document else { return }
+            if document.reload() {
+                self.editors.first { $0.document === document }?.refreshBaseline()
+                return
+            }
+            let failed = NSAlert()
+            failed.messageText = "“\(document.name)” could not be read from disk."
+            failed.informativeText = "It is no longer a text file Next Term can open. Your changes are kept."
+            failed.beginSheetModal(for: window)
+        }
     }
 
     /// Saves every file with changes. False if any could not be saved.

@@ -8,7 +8,8 @@ protocol FindInFilesDelegate: AnyObject {
 
 /// Find and Replace in Files for one project window: results grouped by file, updated as you type,
 /// with a preview of every replacement before anything is written.
-final class FindInFilesController: NSWindowController, NSWindowDelegate, NSOutlineViewDataSource, NSOutlineViewDelegate, NSTextFieldDelegate {
+final class FindInFilesController: NSWindowController, NSWindowDelegate, NSOutlineViewDataSource, NSOutlineViewDelegate, NSTextFieldDelegate,
+    NSMenuItemValidation {
     weak var delegate: FindInFilesDelegate?
     /// Folder being searched (the project root).
     private(set) var root = ""
@@ -30,7 +31,7 @@ final class FindInFilesController: NSWindowController, NSWindowDelegate, NSOutli
     private let replaceButton = NSButton(title: "Replace Selected", target: nil, action: nil)
     private let replaceAllButton = NSButton(title: "Replace All", target: nil, action: nil)
     private let status = NSTextField(labelWithString: "")
-    private let outline = NSOutlineView()
+    private let outline = ResultsOutlineView()
 
     private final class FileResult {
         let path: String
@@ -53,8 +54,8 @@ final class FindInFilesController: NSWindowController, NSWindowDelegate, NSOutli
     private static let git = GitRunner.locateGit()
 
     init() {
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 780, height: 560),
-                            styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
+        let panel = FindInFilesPanel(contentRect: NSRect(x: 0, y: 0, width: 780, height: 560),
+                                     styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
         panel.title = "Find in Files"
         panel.keepsItsOwnFrame()
         panel.appearance = nil // the app\'s look (Settings › General › Appearance)
@@ -63,6 +64,7 @@ final class FindInFilesController: NSWindowController, NSWindowDelegate, NSOutli
         panel.minSize = NSSize(width: 480, height: 300)
         super.init(window: panel)
         panel.delegate = self
+        panel.onKey = { [weak self] event in self?.panelKey(event) ?? false }
         build()
     }
 
@@ -116,11 +118,12 @@ final class FindInFilesController: NSWindowController, NSWindowDelegate, NSOutli
             field.cell?.isScrollable = true
             field.cell?.wraps = false
         }
-        for (button, title, tip) in [(caseButton, "Aa", "Match case"), (wordButton, "W", "Whole words"), (regexButton, ".*", "Regular expression")] {
+        for (button, title, tip, key) in [(caseButton, "Aa", "Match case", "⌥⌘C"), (wordButton, "W", "Whole words", "⌥⌘W"),
+                                          (regexButton, ".*", "Regular expression", "⌥⌘R")] {
             button.setButtonType(.pushOnPushOff)
             button.bezelStyle = .recessed
             button.title = title
-            button.toolTip = tip
+            button.toolTip = "\(tip) (\(key))"
             button.setAccessibilityLabel(tip)
             button.target = self
             button.action = #selector(optionChanged)
@@ -151,6 +154,7 @@ final class FindInFilesController: NSWindowController, NSWindowDelegate, NSOutli
         outline.delegate = self
         outline.target = self
         outline.doubleAction = #selector(openSelected)
+        outline.onOpen = { [weak self] in self?.openSelected() }
         outline.usesAlternatingRowBackgroundColors = false
         let scroll = NSScrollView()
         scroll.documentView = outline
@@ -181,6 +185,7 @@ final class FindInFilesController: NSWindowController, NSWindowDelegate, NSOutli
             maskRow.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24),
             scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24),
         ])
+        PaletteListKeys.watch(queryField) // ⌘↑ and ⌘↓ reach the results from the query, as in the palettes
         queryField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         replaceField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         status.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -400,7 +405,13 @@ final class FindInFilesController: NSWindowController, NSWindowDelegate, NSOutli
     // MARK: opening
 
     @objc private func openSelected() {
-        let row = outline.clickedRow >= 0 ? outline.clickedRow : outline.selectedRow
+        let clicked = NSApp.currentEvent?.type == .leftMouseDown || NSApp.currentEvent?.type == .leftMouseUp
+        open(row: clicked && outline.clickedRow >= 0 ? outline.clickedRow : outline.selectedRow)
+    }
+
+    /// Opens the result on `row`: a match at its line, a file at its first match.
+    private func open(row: Int) {
+        guard row >= 0 else { return }
         let item = outline.item(atRow: row)
         let path: String, line: Int
         if let match = item as? MatchItem {
@@ -411,7 +422,124 @@ final class FindInFilesController: NSWindowController, NSWindowDelegate, NSOutli
             return
         }
         delegate?.findInFiles(self, open: URL(fileURLWithPath: root).appendingPathComponent(path), line: line)
+        // The panel keeps the keyboard, so the next result is one key away (as a double-click leaves it).
+        if let window, window.isVisible, !window.isKeyWindow { window.makeKey() }
     }
+
+    // MARK: keys
+
+    /// The keys a result list has, typed in the query: ↓ ↑ (and the palettes' other list keys) move through the results,
+    /// Return opens the one selected, or the first match when none is.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard control === queryField else { return false }
+        if selector == #selector(NSResponder.insertNewline(_:)) {
+            guard outline.numberOfRows > 0 else { return false }
+            if outline.selectedRow < 0, let first = firstMatchRow { select(row: first) }
+            open(row: outline.selectedRow)
+            return true
+        }
+        return PaletteListKeys.move(selector, in: outline, count: outline.numberOfRows)
+    }
+
+    /// The first match's row (under the first file), if any.
+    private var firstMatchRow: Int? {
+        (0..<outline.numberOfRows).first { outline.item(atRow: $0) is MatchItem }
+    }
+
+    private func select(row: Int) {
+        outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        outline.scrollRowToVisible(row)
+    }
+
+    /// Find Next and Find Previous (⌘G, ⇧⌘G, or their keys in Settings) step through the matches while the panel is key,
+    /// opening each; ⌥⌘C, ⌥⌘W and ⌥⌘R switch Match Case, Whole Words and Regular Expression. The panel's own keys: they
+    /// come before the menus', which would act on the window behind.
+    private func panelKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, let pressed = KeyboardShortcuts.chord(from: event) else { return false }
+        let shortcuts = KeyboardShortcuts.shared
+        if pressed == shortcuts.chord(for: "performFindPanelAction:#\(NSFindPanelAction.next.rawValue)") { return step(1) }
+        if pressed == shortcuts.chord(for: "performFindPanelAction:#\(NSFindPanelAction.previous.rawValue)") { return step(-1) }
+        guard pressed.command, pressed.option, !pressed.shift, !pressed.control else { return false }
+        switch pressed.key {
+        case "c": toggle(caseButton)
+        case "w": toggle(wordButton)
+        case "r": toggle(regexButton)
+        default: return false
+        }
+        return true
+    }
+
+    /// The next (or previous) match after the selected row, round the ends, selected and opened. True: the key is the
+    /// panel's even with no match to go to.
+    @discardableResult
+    func step(_ direction: Int) -> Bool {
+        let rows: [Int] = (0..<outline.numberOfRows).filter { outline.item(atRow: $0) is MatchItem }
+        guard !rows.isEmpty else { NSSound.beep(); return true }
+        let current = outline.selectedRow
+        let target: Int
+        if direction > 0 {
+            target = rows.first { $0 > current } ?? rows[0]
+        } else {
+            target = rows.last { $0 < current || current < 0 } ?? rows[rows.count - 1]
+        }
+        select(row: target)
+        open(row: target)
+        return true
+    }
+
+    private func toggle(_ button: NSButton) {
+        button.state = button.state == .on ? .off : .on
+        optionChanged()
+    }
+
+    // Edit › Find › Match Case, Whole Words and Regular Expression: the panel's switches, while it is in front.
+    @objc func toggleSearchMatchCase(_ sender: Any?) { toggle(caseButton) }
+    @objc func toggleSearchWholeWords(_ sender: Any?) { toggle(wordButton) }
+    @objc func toggleSearchRegularExpression(_ sender: Any?) { toggle(regexButton) }
+
+    /// Out of the responder chain, the switches' menu items are off without being asked again: their checkmarks go too,
+    /// so a disabled ✓ Match Case never shows over the editor.
+    func windowDidResignKey(_ notification: Notification) { clearSwitchMarks() }
+    func windowWillClose(_ notification: Notification) { clearSwitchMarks() }
+
+    private func clearSwitchMarks() {
+        let switches: [Selector] = [#selector(toggleSearchMatchCase(_:)), #selector(toggleSearchWholeWords(_:)),
+                                    #selector(toggleSearchRegularExpression(_:))]
+        for item in NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(Self.allItems) ?? [] where item.action.map(switches.contains) == true {
+            item.state = .off
+        }
+    }
+
+    private static func allItems(_ menu: NSMenu) -> [NSMenuItem] {
+        menu.items.flatMap { item -> [NSMenuItem] in [item] + (item.submenu.map(allItems) ?? []) }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(toggleSearchMatchCase(_:)): item.state = caseButton.state
+        case #selector(toggleSearchWholeWords(_:)): item.state = wordButton.state
+        case #selector(toggleSearchRegularExpression(_:)): item.state = regexButton.state
+        default: return true
+        }
+        return window?.isKeyWindow == true
+    }
+
+    /// For the self-test: the selected result's file and line, nil with none.
+    var selectedResult: (path: String, line: Int)? {
+        let item = outline.item(atRow: outline.selectedRow)
+        if let match = item as? MatchItem { return (match.match.relativePath, match.match.line) }
+        if let file = item as? FileResult { return (file.path, file.matches.first?.line ?? 1) }
+        return nil
+    }
+
+    /// For the self-test: the switches' states (case, word, regex).
+    var options: (matchCase: Bool, wholeWord: Bool, regex: Bool) {
+        (caseButton.state == .on, wordButton.state == .on, regexButton.state == .on)
+    }
+
+    /// For the self-test: the query's field and the results list.
+    var queryControl: NSTextField { queryField }
+    var resultsView: NSOutlineView { outline }
 
     // MARK: outline
 
@@ -546,5 +674,29 @@ final class FindInFilesController: NSWindowController, NSWindowDelegate, NSOutli
             }
         }
         return text
+    }
+}
+
+/// Find in Files' window: its own keys (Find Next and Previous, the switches) come before the menus'.
+final class FindInFilesPanel: NSPanel {
+    var onKey: ((NSEvent) -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if onKey?(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+/// The results: Return (or Enter) opens the selected one, as a double-click does.
+final class ResultsOutlineView: NSOutlineView {
+    var onOpen: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if flags.isEmpty, event.keyCode == 36 || event.keyCode == 76, selectedRow >= 0 {
+            onOpen?()
+            return
+        }
+        super.keyDown(with: event)
     }
 }

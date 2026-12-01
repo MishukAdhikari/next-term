@@ -18,6 +18,7 @@ import Testing
     /// The literals left, each a reviewed exception that is not a colour on screen.
     static let allowedLiterals: [String: Int] = [
         "PlaceMarks.swift": 1, // the stroke of a template image: only its shape is drawn, in the menu's own colour
+        "StandardMenuCommands.swift": 2, // Print… and Export as PDF…: black text on white paper, never on screen
     ]
 
     /// The Mac's named colours (labelColor, systemRed…) used directly. On a themed surface they go through

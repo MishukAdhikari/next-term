@@ -809,6 +809,14 @@ enum SelfTest {
         case "windowTabs": return await windowTabsChecks(c) // a system tab bar over a project window: everything moves below it
         case "dialogKeys": return await dialogKeysChecks(c, proj: proj) // Tab, Return, Space and Escape through dialogs' buttons
         case "projectWidths": return await projectWidthsChecks(c) // a project window's size and widths, kept across a close
+        case "macKeys1": return await macKeys1Checks(c, proj: proj) // Escape: confirms, palettes, find bars, a proposal, the download, a terminal
+        case "macKeys2": return await macKeys2Checks(c, proj: proj) // ⌘F to searches, Settings' keys, palettes' list keys
+        case "macKeys3": return await macKeys3Checks(c, proj: proj) // ⇧⌘E and the tree's Finder keys, Find in Files' keys, ⇧⌘U to approvals
+        case "macKeys4": return await macKeys4Checks() // the chat: composer to conversation and back, ⌘F there
+        case "macKeys5": return await macKeys5Checks(c, proj: proj) // a terminal: prompt jumps, Secure Keyboard Entry, Services, ⌥-click, ⌥⌘O
+        case "macKeys6": return await macKeys6Checks(c, proj: proj) // ⌘Z on a notice and in a terminal, keys in a panel, ⌃Tab by area
+        case "macKeys7": return await macKeys7Checks(c, proj: proj) // Edit's spelling menus, Duplicate, Save As, Revert, Print, ⌃↩, F7, the ⌥ alternates
+        case "macKeys8": return await macKeys8Checks(c, proj: proj) // the shortcut recorder's rules, the commit sheet's ⌘↩, Secrets › Delete…'s keys
         case "database": // the SQLite viewer and the data head view: their cells, the value pane, editing a SQLite file
             await databaseChecks(c, proj: proj)
             await databaseCellChecks(c, proj: proj)

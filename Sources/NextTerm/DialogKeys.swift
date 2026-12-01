@@ -188,15 +188,32 @@ enum DialogKeys {
         announce(segments, in: segments.window)
     }
 
-    /// Escape in a sheet or alert whose Cancel holds Return, or no key at all (so AppKit gives Escape to nothing): Cancel.
+    /// Escape in a sheet, alert or titled panel where no button holds Escape's key (AppKit then gives Escape to nothing):
+    /// a Cancel that holds Return or no key, else the dialog's other safe answer (Not Now, Later, Keep…), else the OK or
+    /// Done of one that just tells (DialogDefaults.escapeButton). Never a button that destroys something, nor a go-ahead.
     private static func escape(in window: NSWindow) -> Bool {
-        guard asks(window), let content = window.contentView else { return false }
+        guard asks(window) || (window is NSPanel && window.styleMask.contains(.titled)), let content = window.contentView else { return false }
+        // A search field with text clears first (its own cancelOperation:); the next Escape answers the dialog (R2).
+        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor, editor.delegate is NSSearchField, !editor.string.isEmpty {
+            return false
+        }
         let buttons: [NSButton] = allViews(in: content).compactMap { $0 as? NSButton }
-            .filter { (button: NSButton) -> Bool in button.isEnabled && !button.isHiddenOrHasHiddenAncestor }
-        guard !buttons.contains(where: { $0.keyEquivalent == "\u{1b}" }),
-              let cancel = buttons.first(where: { $0.title == "Cancel" }) else { return false }
-        cancel.performClick(nil)
+            .filter { (button: NSButton) -> Bool in
+                button.isEnabled && !button.isHiddenOrHasHiddenAncestor && !(button is NSPopUpButton) && isPushButton(button)
+            }
+        let chosen: Int? = DialogDefaults.escapeButton(titles: buttons.map(\.title),
+                                                       holdsEscape: buttons.map { $0.keyEquivalent == "\u{1b}" },
+                                                       destructive: buttons.map(\.hasDestructiveAction))
+        guard let chosen else { return false }
+        buttons[chosen].performClick(nil)
         return true
+    }
+
+    /// A button that answers (a push button, an alert's), never a checkbox or radio button (they show their state by
+    /// their image) nor a disclosure.
+    private static func isPushButton(_ button: NSButton) -> Bool {
+        guard !button.title.isEmpty, let cell = button.cell as? NSButtonCell else { return false }
+        return !cell.showsStateBy.contains(.contentsCellMask) && button.bezelStyle != .disclosure && button.bezelStyle != .pushDisclosure
     }
 
     // MARK: moving
@@ -341,6 +358,12 @@ enum DialogKeys {
                 if window.isKeyWindow { keyedByClick.add(window) }
             }
         }
+    }
+
+    /// A panel the user went to on purpose (Go to Next Agent Needing You): as after a click in it, Tab reaches its buttons and
+    /// a Return with nothing reached presses none of them.
+    static func keyedByUser(_ window: NSWindow) {
+        if window.isKeyWindow { keyedByClick.add(window) }
     }
 
     // MARK: Return's default

@@ -77,7 +77,10 @@ public struct KeyBindings: Equatable, Sendable {
     /// duplicates a line in the editor and splits the terminal elsewhere (`canShareKey`).
     public static let editorCommands: Set<String> = Set([
         "duplicateLine:", "deleteLine:", "moveLineUp:", "moveLineDown:", "copyPathWithLine:",
-    ]).union(markdownCommands)
+    ]).union(markdownCommands).union(diffCommands)
+    /// View › Next Change and Previous Change (F7, ⇧F7): kept to a diff in the editor with the keyboard, as the editor's
+    /// own commands are kept to it, so a terminal program and the code editor keep F7 (DiffPane.performKeyEquivalent).
+    public static let diffCommands: Set<String> = ["nextChange:", "previousChange:"]
     /// Edit › Markdown: the editor's commands that act only in a Markdown file's editor. Like Clear Buffer in a terminal,
     /// each keeps to its place when a command for everywhere has its key too: ⌘B is Bold there and Hide Project Sidebar
     /// everywhere else (the Mac's key for bold where you type, as the menu says), and a Commit… brought over on ⌘K

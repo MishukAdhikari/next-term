@@ -27,6 +27,11 @@ final class NextTermView: LocalProcessTerminalView {
         didSet { hintView?.stringValue = choiceHint }
     }
     private var hintView: NSTextField?
+    /// The prompt ⌘↑ / ⌘↓ last jumped to (TerminalPromptKeys), in scroll-invariant rows, with where the view was then:
+    /// the next jump goes on from it while the view stays there.
+    var promptJump: (row: Int, top: Int)?
+    /// The rows ⇧⌘↑ / ⇧⌘↓ selected so far, in scroll-invariant rows: each press grows it by one prompt.
+    var promptSelection: (from: Int, to: Int)?
 
     /// Its look changed (Settings › General › Appearance, the Mac's under Match System): its palette follows, as it sees
     /// the look itself, in a window in front or behind (a merged window's other tab). ThemeWatch's pass covers the rest.
@@ -150,6 +155,11 @@ final class NextTermView: LocalProcessTerminalView {
     private var waitingNotes: [String] = []
     private var watchEnds = false
 
+    /// Undo and Redo follow TerminalUndo: never the window's undo manager from here.
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        validateUndo(item) ?? validatePromptKeys(item) ?? super.validateUserInterfaceItem(item)
+    }
+
     /// A key Clear Buffer shares with a command for everywhere (⌘K, Commit… under the JetBrains set) is Clear
     /// Buffer's here, before the menus, while this terminal has the keyboard (KeyboardShortcuts.terminalKeys).
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -271,6 +281,9 @@ final class NextTermView: LocalProcessTerminalView {
             return
         }
     }
+
+    /// Edit › Paste and Match Style (⌥⇧⌘V): a terminal pastes plain text anyway, so it pastes as ⌘V does.
+    @objc func pasteAsPlainText(_ sender: Any?) { paste(sender as Any) }
 
     private func pasteText(_ text: String) {
         guard !text.isEmpty else { return }
@@ -802,6 +815,9 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         view.processDelegate = self
         // Off by default: on most non-US layouts Option types # @ | [ ] { } ~ \. Toggle in the File menu.
         view.optionAsMetaKey = Preferences.optionAsMeta
+        // ⌥-click on the line being typed moves the shell's cursor there (the prompt marks' cl=line, ShellIntegration), as
+        // in Terminal.app; a plain click selects, as always.
+        view.getTerminal().semanticPromptClickBehavior = .requireModifier([.option])
 
         view.onOutput = { [weak self] in
             self?.status.output(at: Self.now)

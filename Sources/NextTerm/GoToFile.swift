@@ -225,22 +225,12 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
-        case #selector(NSResponder.moveDown(_:)): move(by: 1)
-        case #selector(NSResponder.moveUp(_:)): move(by: -1)
-        case #selector(NSResponder.pageDown(_:)), #selector(NSResponder.scrollPageDown(_:)): move(by: Self.visibleRows)
-        case #selector(NSResponder.pageUp(_:)), #selector(NSResponder.scrollPageUp(_:)): move(by: -Self.visibleRows)
+        case _ where PaletteListKeys.move(selector, in: table, count: rows.count): break
         case #selector(NSResponder.insertNewline(_:)): openSelected()
         case #selector(NSResponder.cancelOperation(_:)): close()
         default: return false
         }
         return true
-    }
-
-    private func move(by delta: Int) {
-        guard !rows.isEmpty else { return }
-        let row = max(0, min(rows.count - 1, (table.selectedRow < 0 ? 0 : table.selectedRow) + delta))
-        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        table.scrollRowToVisible(row)
     }
 
     @objc private func openSelected() {
@@ -266,6 +256,7 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
     }
     var footerText: String { footer.stringValue }
     var panelWindow: NSWindow { panel }
+    var selectedIndex: Int { table.selectedRow }
     func openFirst() {
         table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         openSelected()
@@ -302,6 +293,7 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
             .font: NSFont.systemFont(ofSize: 16), .foregroundColor: Theme.system(.placeholder),
         ])
         field.delegate = self
+        PaletteListKeys.watch(field)
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.setAccessibilityLabel("Go to file")

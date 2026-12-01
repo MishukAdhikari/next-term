@@ -424,7 +424,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         layoutRectWatch = window.observe(\.contentLayoutRect, options: [.new]) { [weak self] (_, _) in
             MainActor.assumeIsolated { self?.titleBarChanged() }
         }
-        window.onControlTab = { [weak self] backwards in self?.cycleTab(by: backwards ? -1 : 1) }
+        // ⌃Tab / ⌃⇧Tab: the tabs of the area with the keyboard, as ⇧⌘] / ⇧⌘[ (showNextTab): the editor's files in the
+        // editor, the terminal's tabs anywhere else. In order, round from the last to the first.
+        window.onControlTab = { [weak self] backwards in
+            guard let self else { return }
+            self.isEditorFocused ? self.editorArea.cycle(by: backwards ? -1 : 1) : self.cycleTab(by: backwards ? -1 : 1)
+        }
         // Tab completion's list first, then a suggestion's keys.
         window.onTerminalKey = { [weak self] event, view in
             guard let self else { return false }
@@ -433,7 +438,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
                 return true
             }
             if self.ghosts.handle(event, in: view) { return true }
-            return Self.sendTextEditing(event, in: view)
+            // The text-editing keys first: Settings may give one of them a key the prompt jumps use.
+            if Self.sendTextEditing(event, in: view) { return true }
+            if TerminalPromptKeys.handle(event, in: view) { return true }
+            if Self.swallowsOptionCommandO(event) { return true }
+            return TerminalLookUp.handle(event, in: view)
         }
         window.onFirstResponderChange = { [weak self] responder in
             self?.completions.responderChanged()
@@ -1666,6 +1675,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if let valid = validateTabCommand(item) { return valid } // TabMenus.swift
+        if let valid = validateStandardCommand(item) { return valid } // StandardMenuCommands.swift
         let gitActions: [Selector] = [#selector(showBranches(_:)), #selector(showWorktrees(_:)), #selector(gitFetch(_:)), #selector(gitUpdate(_:)), #selector(gitCommit(_:)),
                                       #selector(gitPush(_:)), #selector(gitNewBranch(_:))]
         // Off while a sheet is over the window (the commit sheet, a question one of them asked). Before the sheet is up, a

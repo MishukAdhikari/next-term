@@ -126,6 +126,7 @@ final class AgentSetupWindow: NSWindowController, NSWindowDelegate {
         window.layoutIfNeeded()
         window.center()
         window.orderFront(nil)
+        WaitingApprovals.note(window) // Go to Next Agent Needing You visits it
         if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
     }
 

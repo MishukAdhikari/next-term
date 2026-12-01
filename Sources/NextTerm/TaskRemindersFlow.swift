@@ -223,7 +223,7 @@ extension TaskReminders {
 extension TaskReminders {
     /// "Added to Reminders" with Undo, for as long as the notice shows.
     static func offerUndo(_ id: String, saved: RemindersAccess.Saved, in window: NSWindow?) {
-        GitToast.show("Added to Reminders", in: window, button: "Undo") {
+        GitToast.showUndo("Added to Reminders", in: window, named: "Add to Reminders") {
             MainActor.assumeIsolated { undo(id, saved: saved, in: window) }
         }
     }

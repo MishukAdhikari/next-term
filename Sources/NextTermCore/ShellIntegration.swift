@@ -176,6 +176,8 @@ if [[ -o interactive && -n "${__nextterm_nonce-}" && -z "${__nextterm_hooked-}" 
     __nextterm_jobtext "$line"
     [[ -n $REPLY ]] && line=$REPLY expanded=$REPLY flags+=j
     builtin printf '\033]6973;%s;cmd;%s;%s;%s\007' "$__nextterm_nonce" "$(__nextterm_b64 "$line")" "$(__nextterm_b64 "$expanded")" "$flags"
+    # The standard prompt mark (OSC 133): the command's output starts here.
+    builtin printf '\033]133;C\007'
   }
 
   __nextterm_precmd() {
@@ -188,6 +190,10 @@ if [[ -o interactive && -n "${__nextterm_nonce-}" && -z "${__nextterm_hooked-}" 
     local k
     for k in ${(k)jobstates}; do js+=("${jobtexts[$k]-} (${jobstates[$k]%%:*})"); done
     builtin printf '\033]6973;%s;jobs;%s;%s\007' "$__nextterm_nonce" "${#js}" "$(__nextterm_b64 "${(pj:\n:)js}")"
+    # The standard prompt marks (OSC 133), which other terminals and tmux know too: the command ended, and a prompt
+    # starts here. ⌘↑ and ⌘↓ jump between prompts, and ⌥-click on the line being typed moves the cursor there (cl=line:
+    # arrow keys along that line). The input starts at zle-line-init (history.zsh), after the prompt is drawn.
+    builtin printf '\033]133;D;%s\007\033]133;A;cl=line\007' "$ret"
     # Tab completion's hook, once, now that the user's config and plugins have loaded.
     if [[ -n $__nextterm_completion ]]; then
       typeset -g __nextterm_cstart=$__nextterm_completion

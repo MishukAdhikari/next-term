@@ -17,7 +17,8 @@ import Testing
         for id in ["closeProject:", "copyPathWithLine:", "revealInSidebar:", "toggleSoftWrap:", "equalizePanes:",
                    "closeOtherTabs:", "closeTabsToTheRight:", "revealInFinder:", "copyFilePath:", "copyRelativeFilePath:",
                    "moveTabToNewWindow:", "mergeAllWindows:", "toggleTabBar:", "toggleSidebarSide:", "toggleWindowColumnSide:",
-                   "chooseSidebarSide:left", "chooseSidebarSide:right", "chooseWindowColumnSide:left", "chooseWindowColumnSide:right"] {
+                   "chooseSidebarSide:left", "chooseSidebarSide:right", "chooseWindowColumnSide:left", "chooseWindowColumnSide:right",
+                   "revertDocumentToSaved:"] {
             map[id] = .some(nil)
         }
         return map

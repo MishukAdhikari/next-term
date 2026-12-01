@@ -199,7 +199,7 @@ import Testing
             answer("prompts/list"),
         ]
         let data = try JSONSerialization.data(withJSONObject: answers, options: [.sortedKeys, .withoutEscapingSlashes])
-        #expect(SecretRun.digest(data) == "61c2784f4709471511375e518d34d7757b4b46bee10737b9fe5278b6edfa1644")
+        #expect(SecretRun.digest(data) == "16b8e7e101bf37422bd29e9c5522cdbcfdaa62aac8887694c2fece4f01be2408")
         // And no hub file was read into them: with none, there is nothing.
         #expect(resolved(repo).isEmpty && !FileManager.default.fileExists(atPath: userFile))
     }

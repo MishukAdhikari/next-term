@@ -179,9 +179,34 @@ final class DiffPane: NSView, DiffSelectionHost {
     /// Accept's key (⌘↩, or what Settings gives it), wherever the keyboard is in the window while the proposal shows:
     /// read as the other parts read theirs, so a key with ⇧ works too. A pane in a tab behind is hidden, and never asked.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // View › Next Change / Previous Change (F7 / ⇧F7, or what Settings gives them) while this diff has the keyboard. Their
+        // items hold no key while the menus are closed (KeyBindings.editorCommands), so a terminal or the editor keeps F7.
+        if hasKeyboard, let item = KeyboardShortcuts.shared.editorItem(for: event), let action = item.action,
+           action == #selector(nextChange(_:)) || action == #selector(previousChange(_:)) {
+            if validateMenuItem(item) { NSApp.sendAction(action, to: self, from: item) } else { NSSound.beep() }
+            return true
+        }
         guard proposal != nil, !decided, accept.isEnabled,
               KeyboardShortcuts.shared.partCommand(for: event, in: .diff) == "diff.accept" else { return super.performKeyEquivalent(with: event) }
         accept.performClick(nil)
+        return true
+    }
+
+    /// Escape with one of the diff's sides having the keyboard (a find bar's field keeps its own Escape): one layer a
+    /// press. The find bar open over that side closes first; then a proposal waiting on a decision is rejected, as the
+    /// Reject button does (it asks nothing first). False leaves Escape to the text view.
+    static func escape(from text: NSTextView) -> Bool {
+        if let scroll = text.enclosingScrollView, scroll.isFindBarVisible {
+            let hide = NSMenuItem()
+            hide.tag = NSTextFinder.Action.hideFindInterface.rawValue
+            text.performTextFinderAction(hide)
+            text.window?.makeFirstResponder(text)
+            return true
+        }
+        var view: NSView? = text.superview
+        while let current = view, !(current is DiffPane) { view = current.superview }
+        guard let pane = view as? DiffPane, pane.proposal != nil, !pane.decided, pane.reject.isEnabled else { return false }
+        pane.reject.performClick(nil)
         return true
     }
 
@@ -726,6 +751,9 @@ final class DiffPane: NSView, DiffSelectionHost {
         showCurrentHunk()
     }
 
+    /// View › Next Change / Previous Change: the header's arrows, from the keyboard.
+    func stepChange(forward: Bool) { forward ? nextHunk() : previousHunk() }
+
     @objc private func previousHunk() {
         if currentHunk <= 0, onStepPastEnd?(false) == true { return }
         go(toHunk: currentHunk - 1)
@@ -834,7 +862,7 @@ final class DiffPane: NSView, DiffSelectionHost {
 }
 
 /// One side of the diff: a read-only text view with fixed-height rows, tinted per row, with line numbers.
-final class DiffColumn: NSScrollView {
+final class DiffColumn: FindBarScrollView {
     enum Side { case left, right }
     let side: Side
     let textView: DiffTextView
@@ -982,6 +1010,11 @@ final class DiffColumn: NSScrollView {
 /// has the line, a band for each hunk's start.
 final class DiffTextView: NSTextView {
     weak var column: DiffColumn?
+
+    override func cancelOperation(_ sender: Any?) {
+        if DiffPane.escape(from: self) { return }
+        super.cancelOperation(sender)
+    }
     /// It took the keyboard: its side's selection is the one that counts now.
     var onFocus: (() -> Void)?
 

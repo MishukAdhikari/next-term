@@ -62,6 +62,8 @@ final class KeyboardShortcuts {
     func capture(_ menu: NSMenu) {
         commands = []
         aliases = [:]
+        alternates = []
+        promptKeyItems = []
         walk(menu, path: [])
         commands += Self.partCommands
         apply()
@@ -122,6 +124,7 @@ final class KeyboardShortcuts {
     /// shown on the editor's command only, since that is what it does there; a Markdown command's, only in a
     /// Markdown file's editor (⌘B: Bold there, Hide Project Sidebar in any other).
     func menuBarOpened() {
+        TerminalPromptKeys.showKeys(true, on: promptKeyItems)
         let editor = NSApp.keyWindow?.firstResponder as? CodeTextView
         for (chord, item) in editorKeys {
             if let other = sharedKeys[chord] {
@@ -143,6 +146,7 @@ final class KeyboardShortcuts {
 
     /// The menu bar closed: the editor's and the terminal's items give their keys back.
     func menuBarClosed() {
+        TerminalPromptKeys.showKeys(false, on: promptKeyItems)
         guard showsEditorKeys else { return }
         showsEditorKeys = false
         for item in editorKeys.values { Self.set(nil, on: item) }
@@ -151,8 +155,22 @@ final class KeyboardShortcuts {
         for (chord, other) in terminalSharedKeys { Self.set(chord, on: other) }
     }
 
+    /// The menus' ⌥ alternates (Save As… under Duplicate, Minimize All under Minimize), each with the item it stands in for.
+    /// They are no commands of their own: each keeps its item's key with ⌥ added, whatever key that item is given.
+    private var alternates: [(alternate: NSMenuItem, primary: NSMenuItem)] = []
+    /// Edit › Navigate's items (TerminalPromptKeys.menuEntries): fixed keys, shown only while the menu bar is open.
+    private var promptKeyItems: [NSMenuItem] = []
+
     private func walk(_ menu: NSMenu, path: [String]) {
-        for item in menu.items {
+        for (index, item) in menu.items.enumerated() {
+            if item.isAlternate, index > 0 {
+                alternates.append((item, menu.items[index - 1]))
+                continue
+            }
+            if item.identifier == TerminalPromptKeys.menuIdentifier {
+                promptKeyItems.append(item)
+                continue
+            }
             if let submenu = item.submenu {
                 walk(submenu, path: path + [item.title])
                 continue
@@ -310,11 +328,31 @@ final class KeyboardShortcuts {
         if let alias = goToFileAliasItem, !chords.contains(where: { $0.1 == Self.goToFileKey }) {
             Self.set(Self.goToFileKey, on: alias)
         }
+        followPrimaries(taken: Set(chords.compactMap(\.1)))
         terminalEditingKeys = [:]
         for command in TerminalTextEditing.commands {
             if let chord = chord(for: command.id), terminalEditingKeys[chord] == nil { terminalEditingKeys[chord] = command.id }
         }
         NotificationCenter.default.post(name: Self.changed, object: self)
+    }
+
+    /// Each ⌥ alternate on its item's key with ⌥ added: no key when the item has none. One whose item already takes ⌥
+    /// would share its key, so it hides (its item still works). So does one whose key the user gave a command (`taken`,
+    /// the commands' keys now): ⌥⌘Q recorded for a command runs that command, never Quit and Keep Windows behind it.
+    private func followPrimaries(taken: Set<KeyChord>) {
+        for (alternate, primary) in alternates {
+            let mask = primary.keyEquivalentModifierMask
+            alternate.keyEquivalent = mask.contains(.option) ? "" : primary.keyEquivalent
+            alternate.keyEquivalentModifierMask = mask.union(.option)
+            let clashes = Self.chord(of: alternate).map { taken.contains($0) } ?? false
+            alternate.isHidden = mask.contains(.option) || clashes
+            if clashes { alternate.keyEquivalent = "" }
+        }
+    }
+
+    /// For the self-test: each ⌥ alternate's title, its item's, and the key it has now.
+    var alternateKeys: [(title: String, primary: String, chord: KeyChord?)] {
+        alternates.map { ($0.alternate.title, $0.primary.title, Self.chord(of: $0.alternate)) }
     }
 
     /// Whether ⌘P opens Go to File through the alias now (for the self-test and the import preview).
@@ -660,8 +698,8 @@ final class KeyHintOverlay: NSView {
 /// Settings (⌘,): every command with its shortcut. Click a shortcut and press the new one; ⌫ removes it,
 /// ⎋ cancels.
 final class SettingsWindowController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate,
-                                      NSToolbarDelegate, NSTabViewDelegate {
-    private let table = NSTableView()
+                                      NSToolbarDelegate, NSTabViewDelegate, NSMenuItemValidation {
+    private let table = SettingsListTable()
     private let search = NSSearchField()
     private var rows: [KeyboardShortcuts.Command] = []
 
@@ -696,7 +734,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         // General is first, so it is the tab Settings opens on.
         // The sections laid out top-down (General, Editor, Terminal, Notifications) each sit in a scroll view of their
         // own, which scrolls only when the window is shorter than they are (a small screen, or the user's resize).
-        let tabs = NSTabView()
+        let tabs = SettingsTabView()
         tabs.tabViewType = .noTabsNoBorder
         tabs.delegate = self // set first: each pane is readied as it is selected, General as it is added
         let generalTab = NSTabViewItem(identifier: "general")
@@ -755,6 +793,8 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         NotificationCenter.default.addObserver(self, selector: #selector(presetChanged), name: ImportCoordinator.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(closing), name: NSWindow.willCloseNotification, object: window)
         window.contentView = tabs
+        tabs.onSection = { [weak self] step in self?.showSection(by: step) }
+        tabs.onFind = { [weak self] in self?.focusSearch() ?? false }
         let toolbar = NSToolbar(identifier: "Settings")
         toolbar.delegate = self
         toolbar.displayMode = .iconAndLabel
@@ -802,6 +842,60 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
     }
 
     @objc private func pickSection(_ sender: NSToolbarItem) { showTab(sender.itemIdentifier.rawValue) }
+
+    // MARK: Keys
+
+    /// ⌘[ and ⌘]: the section before or after the one shown, in the toolbar's order, stopping at either end.
+    func showSection(by step: Int) {
+        guard let shown = shownTab, let index = Self.sections.firstIndex(where: { $0.id == shown }) else { return }
+        let next = index + step
+        guard Self.sections.indices.contains(next) else { return NSSound.beep() }
+        showTab(Self.sections[next].id)
+    }
+
+    /// The shown section's search field, if it has one (Keyboard Shortcuts does).
+    var sectionSearch: NSSearchField? { SettingsKeys.searchField(in: tabs?.selectedTabViewItem?.view) }
+
+    /// Find…: the shown section's search, its text selected; false where the section has none.
+    @discardableResult
+    func focusSearch() -> Bool { SettingsKeys.focus(sectionSearch) }
+
+    /// Find… chosen in the menu bar, as its key does.
+    @objc func performFindPanelAction(_ sender: Any?) {
+        if !focusSearch() { NSSound.beep() }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(performFindPanelAction(_:)) else { return true }
+        return item.tag == Int(NSFindPanelAction.showFindPanel.rawValue) && sectionSearch != nil
+    }
+
+    /// ↓ in the shortcuts search: into the list, on its first row unless one is selected. The search keeps the
+    /// keyboard for every other key.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard control === search, selector == #selector(NSResponder.moveDown(_:)), table.numberOfRows > 0 else { return false }
+        if table.selectedRow < 0 { table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false) }
+        window?.makeFirstResponder(table)
+        table.scrollRowToVisible(table.selectedRow)
+        return true
+    }
+
+    #if DEBUG
+    /// For the self-test: the shortcuts list, and the title its row `row`'s shortcut shows.
+    var shortcutsTable: SettingsListTable { table }
+    func shortcutTitle(row: Int) -> String? {
+        guard let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "shortcut" }) else { return nil }
+        return (table.view(atColumn: column, row: row, makeIfNecessary: false) as? NSButton)?.title
+    }
+    #endif
+
+    /// Return on a selected shortcut: recording starts, as a click on it does.
+    private func recordSelected() {
+        let row = table.selectedRow
+        guard row >= 0, let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "shortcut" }),
+              let recorder = table.view(atColumn: column, row: row, makeIfNecessary: true) as? ShortcutRecorder else { return }
+        recorder.performClick(nil)
+    }
 
     func tabView(_ tabView: NSTabView, willSelect tabViewItem: NSTabViewItem?) {
         if let tabViewItem { ready(tabViewItem) }
@@ -944,6 +1038,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
         }
         table.dataSource = self
         table.delegate = self
+        table.onReturn = { [weak self] in self?.recordSelected() }
         table.rowHeight = 30
         table.usesAlternatingRowBackgroundColors = true
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
@@ -1041,6 +1136,11 @@ final class ShortcutRecorder: NSButton {
     var onChange: (() -> Void)?
     private var monitor: Any?
     private var clickMonitor: Any?
+    /// Recording stops when Settings stops being the key window: the keys typed elsewhere are never taken.
+    private var resignObserver: NSObjectProtocol?
+
+    /// Whether it is waiting for a key now (for the self-test).
+    var isRecording: Bool { monitor != nil }
 
     init(commandID: String) {
         self.commandID = commandID
@@ -1065,8 +1165,18 @@ final class ShortcutRecorder: NSButton {
         guard monitor == nil else { return }
         title = "Type shortcut…"
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.record(event)
+            guard let self else { return event }
+            // A key typed in another window (a panel that took the keyboard) is that window's, and recording stops.
+            guard (event.window ?? NSApp.keyWindow) === self.window else {
+                self.stopRecording()
+                return event
+            }
+            self.record(event)
             return nil // the keys belong to the recorder, not to the menus
+        }
+        resignObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window,
+                                                                queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stopRecording() }
         }
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             self?.stopRecording()
@@ -1077,6 +1187,8 @@ final class ShortcutRecorder: NSButton {
     private func record(_ event: NSEvent) {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if event.keyCode == 53 { return stopRecording() } // ⎋
+        // ⌘. is Cancel on a Mac, as ⎋.
+        if let typed = KeyboardShortcuts.chord(from: event), MacKeyConventions.cancels(typed) { return stopRecording() }
         if flags.isEmpty, event.keyCode == 51 || event.keyCode == 117 { // ⌫ or ⌦ alone: no shortcut
             commit(nil)
             return
@@ -1085,7 +1197,27 @@ final class ShortcutRecorder: NSButton {
             NSSound.beep() // needs ⌘ or ⌃ (or a function key), so typing is never swallowed; ↩ will do in the sidebar
             return
         }
+        // macOS keeps it: saved, it would never fire. Said why, and the old shortcut stays.
+        if let reason = MacKeyConventions.systemReason(chord) {
+            stopRecording()
+            let alert = NSAlert()
+            alert.messageText = "\(chord.display) can\u{2019}t be a shortcut in Next Term."
+            alert.informativeText = "macOS keeps it for \(reason), so Next Term never sees it. Choose another shortcut for “\(KeyboardShortcuts.shared.placedTitle(of: commandID))”."
+            alert.addButton(withTitle: "OK")
+            present(alert) { _ in }
+            return
+        }
         commit(chord)
+    }
+
+    /// The last alert it showed (for the self-test).
+    private(set) weak var shownAlert: NSAlert?
+
+    /// An alert as a sheet over Settings (so the keyboard and the self-test reach it), or on its own without a window.
+    private func present(_ alert: NSAlert, then done: @escaping (NSApplication.ModalResponse) -> Void) {
+        shownAlert = alert
+        guard let window else { return done(alert.runModal()) }
+        alert.beginSheetModal(for: window, completionHandler: done)
     }
 
     private func commit(_ chord: KeyChord?) {
@@ -1094,26 +1226,46 @@ final class ShortcutRecorder: NSButton {
         // A key two parts of the window share is no clash (KeyBindings.canShareKey): the editor's command and a
         // terminal command on ⌘D. A command for everywhere on ⌘D clashes with both.
         let owners = chord.map { shortcuts.bindings.owners(of: $0, defaults: shortcuts.defaults, except: commandID) } ?? []
-        if let chord, !owners.isEmpty {
-            let names = owners.map { "“\(shortcuts.placedTitle(of: $0))”" }.joined(separator: " and ")
-            let alert = NSAlert()
-            alert.messageText = "\(chord.display) is used by \(names)."
-            alert.informativeText = "Use it for “\(shortcuts.placedTitle(of: commandID))” instead? \(names) \(owners.count == 1 ? "is" : "are") left without a shortcut."
-            alert.addButton(withTitle: "Use It Here")
-            alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return showCurrent() }
-            for owner in owners { shortcuts.set(nil, for: owner) }
+        // A key every Mac app gives one command (⌘C Copy, ⌘Q Quit): taking it is allowed, after a warning that names what
+        // loses it, whose Return and Escape keep things as they are.
+        let standard = chord.flatMap { MacKeyConventions.standardWarning($0, for: commandID) }
+        guard let chord, !owners.isEmpty || standard != nil else {
+            shortcuts.set(chord, for: commandID)
+            showCurrent()
+            onChange?()
+            return
         }
-        shortcuts.set(chord, for: commandID)
-        showCurrent()
-        onChange?()
+        let names = owners.map { "“\(shortcuts.placedTitle(of: $0))”" }.joined(separator: " and ")
+        let title = shortcuts.placedTitle(of: commandID)
+        let alert = NSAlert()
+        if let standard {
+            alert.messageText = "\(chord.display) is \(standard.name) in every Mac app."
+            let loses = owners.isEmpty ? "" : " \(names) \(owners.count == 1 ? "is" : "are") left without a shortcut."
+            alert.informativeText = "Use it for “\(title)” instead? Pressing \(chord.display) in Next Term then no longer does \(standard.name).\(loses)"
+        } else {
+            alert.messageText = "\(chord.display) is used by \(names)."
+            alert.informativeText = "Use it for “\(title)” instead? \(names) \(owners.count == 1 ? "is" : "are") left without a shortcut."
+        }
+        alert.addButton(withTitle: "Use It Here")
+        alert.addButton(withTitle: "Cancel")
+        if standard != nil { alert.returnCancels() } // the Mac's own key: keeping it is the safe answer
+        present(alert) { [weak self] response in
+            guard let self else { return }
+            guard response == .alertFirstButtonReturn else { return self.showCurrent() }
+            for owner in owners { shortcuts.set(nil, for: owner) }
+            shortcuts.set(chord, for: self.commandID)
+            self.showCurrent()
+            self.onChange?()
+        }
     }
 
     private func stopRecording() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         monitor = nil
         clickMonitor = nil
+        resignObserver = nil
         showCurrent()
     }
 

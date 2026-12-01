@@ -136,7 +136,7 @@ enum TaskWriter {
     static func offerUndo(_ files: [(url: URL, text: String)], madeFolder: URL?, shownFolder: String, in window: NSWindow?) {
         guard !files.isEmpty else { return }
         let text = files.count == 1 ? "Added to \(shownFolder)" : "Added \(files.count) tasks to \(shownFolder)"
-        GitToast.show(text, in: window, button: "Undo") {
+        GitToast.showUndo(text, in: window, named: files.count == 1 ? "Add Task" : "Add Tasks") {
             MainActor.assumeIsolated { undo(files, madeFolder: madeFolder, in: window) }
         }
     }

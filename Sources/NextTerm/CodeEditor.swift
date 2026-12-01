@@ -134,6 +134,10 @@ final class CodeTextView: NSTextView {
 
     // MARK: typing
 
+    /// ⌃↩ is a plain Return here. NSTextView's insertLineBreak: puts U+2028 in the file: an invisible line break that
+    /// JSON and JS parsers reject and diffs hide.
+    override func insertLineBreak(_ sender: Any?) { insertNewline(sender) }
+
     /// Return keeps the indent; after an opening bracket it indents one more, and between a pair of
     /// brackets it puts the closing one on its own line. In a Markdown list or quote it makes the next item.
     override func insertNewline(_ sender: Any?) {
@@ -299,8 +303,9 @@ final class CodeTextView: NSTextView {
     /// while the menus are closed).
     /// A command that is off here (in a read-only editor, say) passes its key on: ⌘D then splits the terminal.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // A diff's Next Change (F7) is one of these keys too, but no command of the editor's: it goes on as any key.
         guard window?.firstResponder === self, let item = KeyboardShortcuts.shared.editorItem(for: event), let action = item.action,
-              validateMenuItem(item) else {
+              responds(to: action), validateMenuItem(item) else {
             return super.performKeyEquivalent(with: event)
         }
         caretPlacedByUser = true
@@ -675,7 +680,7 @@ class LineSpacing: NSObject, NSLayoutManagerDelegate {
 /// A document's editor: the text view in a scroll view with the line-number gutter.
 final class CodeEditorView: NSView, NSTextViewDelegate {
     let document: EditorDocument
-    let scrollView = NSScrollView()
+    let scrollView: NSScrollView = FindBarScrollView()
     let textView: CodeTextView
     private let ruler: LineNumberRuler
     let spacing: LineSpacing
@@ -736,7 +741,8 @@ final class CodeEditorView: NSView, NSTextViewDelegate {
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
-        textView.isContinuousSpellCheckingEnabled = false
+        // On for Markdown and plain text only (ProseFiles); Edit › Spelling and Grammar turns it on or off for this file.
+        textView.isContinuousSpellCheckingEnabled = ProseFiles.checksSpelling(fileName: document.name)
         textView.isGrammarCheckingEnabled = false
         textView.isAutomaticLinkDetectionEnabled = false
         textView.isAutomaticDataDetectionEnabled = false
@@ -1267,5 +1273,30 @@ final class CodeEditorView: NSView, NSTextViewDelegate {
         }
         markdownStyles[key] = made
         return made
+    }
+}
+
+/// A scroll view whose find bar, closed by Escape in its field or by its Done button, gives the keyboard back to the text
+/// it finds in, as every Mac find bar does. AppKit's own close leaves the keyboard to the window's next key view (a
+/// terminal, in a project window) before it hides the bar, so the close is told by the event that caused it.
+class FindBarScrollView: NSScrollView {
+    /// The bar's frame in the window while it shows, read as it hides.
+    private var barFrame: NSRect?
+
+    override var isFindBarVisible: Bool {
+        willSet {
+            barFrame = nil
+            guard !newValue, isFindBarVisible, let bar = findBarView, bar.window != nil else { return }
+            barFrame = bar.convert(bar.bounds, to: nil)
+        }
+        didSet {
+            guard let frame = barFrame, !isFindBarVisible, let text = documentView, let window,
+                  let event = NSApp.currentEvent, event.window === window else { return }
+            barFrame = nil
+            let escape = event.type == .keyDown && event.keyCode == 53
+            let done = ([.leftMouseDown, .leftMouseUp] as [NSEvent.EventType]).contains(event.type) && frame.contains(event.locationInWindow)
+            guard escape || done else { return }
+            window.makeFirstResponder(text)
+        }
     }
 }

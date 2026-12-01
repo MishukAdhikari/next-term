@@ -50,6 +50,8 @@ extension ImportJetBrains {
             "EditorResetFontSize": "resetFontSize:",
             "ToggleFullScreen": "toggleFullScreen:",
             "MinimizeCurrentWindow": "performMiniaturize:",
+            "NextDiff": "nextChange:",
+            "PreviousDiff": "previousChange:",
             "NextTab": "showNextTab:",
             "PreviousTab": "showPreviousTab:",
             "NextSplitter": "selectNextPane:",

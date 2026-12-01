@@ -769,6 +769,7 @@ final class SecretApprovalPanel: NSWindowController, NSWindowDelegate {
         window.layoutIfNeeded()
         window.center()
         window.orderFrontRegardless()
+        WaitingApprovals.note(window) // Go to Next Agent Needing You visits it
         if !NSApp.isActive { NSApp.requestUserAttention(urgent ? .criticalRequest : .informationalRequest) }
     }
 

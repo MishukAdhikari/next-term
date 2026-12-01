@@ -47,6 +47,12 @@ public enum ImportShortcuts {
             "moveLineDown:": "Move Line Down",
             "clearBuffer:": "Clear Buffer",
             "toggleProjectSidebar:": "Hide or Show Project Sidebar",
+            "focusProjectSidebar:": "Focus Project Sidebar",
+            "nextChange:": "Next Change",
+            "previousChange:": "Previous Change",
+            "moveTabLeft:": "Move Tab Left",
+            "moveTabRight:": "Move Tab Right",
+            "revertDocumentToSaved:": "Last Saved",
             "toggleEditorFocus:": "Focus Editor or Terminal",
             "toggleTerminalCollapsed:": "Collapse Terminal",
             "revealInSidebar:": "Show File in Project Sidebar",
@@ -143,6 +149,12 @@ public enum ImportShortcuts {
             KeyChord(key: f5, command: true, option: true): "Accessibility Shortcuts",
             KeyChord(key: f11): "Show Desktop",
             KeyChord(key: f11, shift: true): "Show Desktop",
+            KeyChord(key: space, control: true): "switching input sources",
+            KeyChord(key: space, option: true, control: true): "switching input sources",
+            KeyChord(key: "\u{F700}", control: true): "Mission Control",
+            KeyChord(key: "\u{F701}", control: true): "App Exposé",
+            KeyChord(key: "\u{F702}", control: true): "moving between spaces",
+            KeyChord(key: "\u{F703}", control: true): "moving between spaces",
         ]
         // ⌃F1–⌃F8: moving the keyboard to the menu bar, the Dock, toolbars…
         for scalar in 0xF704...0xF70B {

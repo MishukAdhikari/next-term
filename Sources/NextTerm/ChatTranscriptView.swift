@@ -14,7 +14,7 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate, NSAccessibilityCusto
     /// The room above the first block and below the last.
     private static let endMargin: CGFloat = 16
 
-    let scrollView = NSScrollView()
+    let scrollView: NSScrollView = FindBarScrollView() // Escape or Done in its find bar: the keyboard back to the conversation
     let textView: ChatTextView
     private let jump = NSButton()
 
@@ -43,6 +43,24 @@ final class ChatTranscriptView: NSView, NSTextViewDelegate, NSAccessibilityCusto
 
     /// A link on Next Term's own scheme was clicked (or Space or Return on a row).
     var onLink: ((ChatLink) -> Void)?
+    /// Escape, Tab or Shift-Tab in the conversation: the keyboard back to the composer (the chat sets it).
+    var onLeave: (() -> Void)? {
+        get { textView.onLeave }
+        set { textView.onLeave = newValue }
+    }
+
+    /// The conversation takes the keyboard at its last block (the composer's ⇧⇥, or ⌘↑ in an empty composer); ↑ ↓ then
+    /// move from block to block.
+    @discardableResult
+    func takeKeyboard() -> Bool {
+        guard let window, window.makeFirstResponder(textView) else { return false }
+        let length = textView.textStorage?.length ?? 0
+        if length > 0, let last = block(at: length - 1), let range = range(of: last.id) {
+            textView.setSelectedRange(NSRange(location: range.location, length: 0))
+            textView.scrollRangeToVisible(range)
+        }
+        return true
+    }
 
     init(sizes: ChatTextSizes) {
         renderer = ChatBlockRenderer(sizes: sizes)
@@ -658,6 +676,8 @@ final class ChatTextView: NSTextView {
     var blockAt: ((Int) -> ChatBlock?)?
     var blockRange: ((String) -> NSRange?)?
     var onActivate: ((String) -> Void)?
+    /// Escape (once the find bar is closed), Tab or Shift-Tab: the keyboard leaves for the composer.
+    var onLeave: (() -> Void)?
 
     private var hasKeyboard = false
 
@@ -697,6 +717,16 @@ final class ChatTextView: NSTextView {
             if let block = blockAt?(selectedRange().location) { onActivate?(block.id) }
             return
         }
+        // Escape: the find bar first, when it shows (one press, one layer), then back to the composer; Tab and Shift-Tab too.
+        if flags.isEmpty, event.keyCode == 53, let onLeave {
+            if enclosingScrollView?.isFindBarVisible == true {
+                let hide = NSMenuItem()
+                hide.tag = NSTextFinder.Action.hideFindInterface.rawValue
+                return performTextFinderAction(hide)
+            }
+            return onLeave()
+        }
+        if flags.subtracting(.shift).isEmpty, event.keyCode == 48, let onLeave { return onLeave() }
         super.keyDown(with: event)
     }
 

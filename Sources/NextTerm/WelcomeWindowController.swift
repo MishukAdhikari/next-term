@@ -259,6 +259,7 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate, NSTab
         versionLabel.textColor = Theme.textDim
         search.placeholderString = "Search projects and servers"
         search.delegate = self
+        PaletteListKeys.watch(search)
         search.sendsSearchStringImmediately = true
         search.target = self
         search.action = #selector(searchChanged)
@@ -308,6 +309,7 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate, NSTab
         sessionSearch.placeholderString = "Search sessions"
         sessionSearch.setAccessibilityLabel("Search agent sessions")
         sessionSearch.delegate = self
+        PaletteListKeys.watch(sessionSearch)
         sessionSearch.sendsSearchStringImmediately = true
         sessionSearch.target = self
         sessionSearch.action = #selector(sessionSearchChanged)
@@ -984,6 +986,12 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate, NSTab
     /// empty search with no other window to go back to.
     private func projectsSearchCommand(_ selector: Selector) -> Bool {
         let name: String = NSStringFromSelector(selector)
+        // ⌘↑ and ⌘↓: the first and the last row, as in every palette's list (PaletteListKeys).
+        if let edge = ListMove(command: name), edge == .first || edge == .last {
+            let count: Int = switcher.shown.entries.count
+            perform(.move(edge == .first ? -count : count))
+            return true
+        }
         if let action = escapeOrSearchAction(name) {
             perform(action)
             return true
@@ -1392,8 +1400,7 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate, NSTab
         if control === search { return projectsSearchCommand(selector) }
         guard control === sessionSearch else { return false }
         switch selector {
-        case #selector(NSResponder.moveDown(_:)): moveSessionSelection(by: 1)
-        case #selector(NSResponder.moveUp(_:)): moveSessionSelection(by: -1)
+        case _ where PaletteListKeys.move(selector, in: sessionsTable, count: shownSessions.count): break
         case #selector(NSResponder.insertNewline(_:)): resumeFromSearch()
         case #selector(NSResponder.cancelOperation(_:)):
             guard !textView.string.isEmpty else { return false }
@@ -1403,13 +1410,6 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate, NSTab
         default: return false
         }
         return true
-    }
-
-    private func moveSessionSelection(by step: Int) {
-        guard !shownSessions.isEmpty else { return }
-        let row = max(0, min(shownSessions.count - 1, sessionsTable.selectedRow + step))
-        sessionsTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        sessionsTable.scrollRowToVisible(row)
     }
 
     private func resumeFromSearch() {
@@ -1423,13 +1423,13 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate, NSTab
     }
 
     /// The keys the window takes before its buttons and the menus do: Find… (⌘F) goes to the sessions search while
-    /// a project's sessions show, and Return in that search resumes (the right pane's button holds Return everywhere
+    /// a project's sessions show (else to the projects search), and Return in that search resumes (the right pane's button holds Return everywhere
     /// else). Then the switcher's, while this window has the keyboard: ⌘1 to ⌘9 (Select Tab 1 to 9's keys) and ⌘W
     /// (Close Tab's) anywhere in it; ⌘↩, ⌘⌫ (on an empty search only, and never its repeats) and ⌃N ⌃P in the projects
     /// search or the list.
     private func handleKeyEquivalent(_ event: NSEvent) -> Bool {
         let chord = KeyboardShortcuts.chord(from: event)
-        if let chord, chord == Self.findChord { return focusSessionSearch() }
+        if let chord, chord == Self.findChord { return findSearch() }
         if sessionSearchHasKeyboard, chord == KeyChord(key: "\r") {
             resumeFromSearch()
             return true
@@ -1455,12 +1455,22 @@ final class WelcomeWindowController: NSWindowController, NSWindowDelegate, NSTab
 
     /// Find… chosen in the menu bar, as its key does (`handleKeyEquivalent`).
     @objc func performFindPanelAction(_ sender: Any?) {
-        if !focusSessionSearch() { NSSound.beep() }
+        if !findSearch() { NSSound.beep() }
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard item.action == #selector(performFindPanelAction(_:)) else { return true }
-        return current != nil && item.tag == Int(NSFindPanelAction.showFindPanel.rawValue)
+        return item.tag == Int(NSFindPanelAction.showFindPanel.rawValue)
+    }
+
+    /// Find…: the sessions search while a project's sessions show, else the projects search, its text selected. The
+    /// window has no text to find, so Find goes to its search, as in System Settings and Mail.
+    @discardableResult
+    func findSearch() -> Bool {
+        if focusSessionSearch() { return true }
+        guard window != nil else { return false }
+        focusSearch()
+        return true
     }
 
     /// To the sessions search, its text selected; false with no project's sessions shown.

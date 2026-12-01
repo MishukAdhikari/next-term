@@ -52,6 +52,10 @@ final class SidebarOutlineView: NSOutlineView {
     var onEnclosingFolder: ((_ isRepeat: Bool) -> Void)?
     /// The right-click menu's other commands (Copy Path, New File…), by their ids in KeyBindings.partCommands.
     var onCommand: ((String) -> Void)?
+    /// Space: Quick Look (SidebarKeyboard.swift).
+    var onQuickLook: (() -> Void)?
+    /// Escape, Tab or Shift-Tab: the keyboard back where it came from.
+    var onLeave: (() -> Void)?
     /// The tree whose files the Edit menu's Cut, Copy and Paste act on while this has the keyboard.
     weak var files: ProjectSidebarView?
     /// The row the last click went down on (a click released over another row dragged across rows).
@@ -96,6 +100,12 @@ final class SidebarOutlineView: NSOutlineView {
 
     override func keyDown(with event: NSEvent) {
         if perform(event) { return }
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        // Space (no modifier): Quick Look, as in Finder. Escape, or Tab and Shift-Tab (the next key view, as Full Keyboard
+        // Access has it): the keyboard back to the editor or terminal it came from.
+        if flags.isEmpty, event.charactersIgnoringModifiers == " ", let onQuickLook { return onQuickLook() }
+        if flags.isEmpty, event.keyCode == 53, let onLeave { return onLeave() }
+        if flags.subtracting(.shift).isEmpty, event.keyCode == 48, let onLeave { return onLeave() }
         super.keyDown(with: event)
     }
 
@@ -162,6 +172,8 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
     private let kindRefused = NSHashTable<FileNode>.weakObjects()
     private let scrollView = NSScrollView()
     let outline = SidebarOutlineView()
+    /// Where the keyboard was before View › Focus Project Sidebar gave it to the tree (SidebarKeyboard.swift).
+    let keyboardCameFrom = KeyboardOrigin()
     private var watcher: DirectoryWatcher?
     /// Watches the repository's .git when the tree shows a folder inside it (commits, checkouts).
     private var gitDirWatcher: DirectoryWatcher?
@@ -254,6 +266,8 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         outline.onOpen = { [weak self] in self?.openSelected() }
         outline.onEnclosingFolder = { [weak self] isRepeat in self?.selectEnclosingFolder(isRepeat: isRepeat) }
         outline.onCommand = { [weak self] id in self?.perform(command: id) }
+        outline.onQuickLook = { [weak self] in self?.toggleQuickLook() }
+        outline.onLeave = { [weak self] in self?.giveKeyboardBack() }
         outline.files = self
         let menu = NSMenu()
         menu.delegate = self
@@ -1109,7 +1123,10 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
     // MARK: delegate
 
     /// The breadcrumb bar follows the selection.
-    func outlineViewSelectionDidChange(_ notification: Notification) { refreshBreadcrumbs() }
+    func outlineViewSelectionDidChange(_ notification: Notification) {
+        refreshBreadcrumbs()
+        quickLookFollowSelection()
+    }
 
     // Folder icons open and close with the folder.
     func outlineViewItemDidExpand(_ notification: Notification) { refreshIcon(of: notification) }
@@ -1373,7 +1390,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
 
     // MARK: selection helpers
 
-    private var selectedNodes: [FileNode] {
+    var selectedNodes: [FileNode] {
         outline.selectedRowIndexes.compactMap { outline.item(atRow: $0) as? FileNode }
     }
 

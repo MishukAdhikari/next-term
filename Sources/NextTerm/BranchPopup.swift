@@ -546,10 +546,7 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
-        case #selector(NSResponder.moveDown(_:)): move(by: 1)
-        case #selector(NSResponder.moveUp(_:)): move(by: -1)
-        case #selector(NSResponder.pageDown(_:)), #selector(NSResponder.scrollPageDown(_:)): move(by: 12)
-        case #selector(NSResponder.pageUp(_:)), #selector(NSResponder.scrollPageUp(_:)): move(by: -12)
+        case _ where PaletteListKeys.move(selector, in: table, count: items.count, selectable: { [items] in items[$0].isSelectable }): break
         case #selector(NSResponder.insertNewline(_:)): activate(row: table.selectedRow)
         case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): checkoutAndUpdate(row: table.selectedRow)
         case #selector(NSResponder.insertTab(_:)): showMenu(row: table.selectedRow)
@@ -568,28 +565,14 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
         return true
     }
 
-    private func move(by delta: Int) {
-        guard !items.isEmpty else { return }
-        var row = table.selectedRow < 0 ? -1 : table.selectedRow
-        let step = delta > 0 ? 1 : -1
-        var remaining = abs(delta)
-        var candidate = row
-        while remaining > 0 {
-            candidate += step
-            guard items.indices.contains(candidate) else { break }
-            if items[candidate].isSelectable { row = candidate; remaining -= 1 }
-        }
-        guard items.indices.contains(row) else { return }
-        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        table.scrollRowToVisible(row)
-    }
-
-    /// ⌘R fetch, ⌘C copy the name, ⌘⌫ delete, ⌘↩ new branch from the selected one, or the keys Settings gives them.
+    /// ⌘R fetch, ⌘C copy the name (text selected in the search copies that instead), ⌘⌫ delete, ⌘↩ new branch from the selected one, or the keys Settings gives them.
     fileprivate func keyEquivalent(_ event: NSEvent) -> Bool {
         let item = items[safe: table.selectedRow]
         switch KeyboardShortcuts.shared.partCommand(for: event, in: .branchPopup) {
         case "branchPopup.fetch": perform(.fetch)
         case "branchPopup.copyName":
+            // Text selected in the search: Copy copies it, as anywhere (the row's name only with none selected).
+            if let editor = field.currentEditor(), editor.selectedRange.length > 0 { return false }
             switch item {
             case let .branch(ref, _, _, _)?: copy(ref.name)
             case let .tag(name, _)?: copy(name)
@@ -870,6 +853,7 @@ final class BranchPopupController: NSObject, NSTextFieldDelegate, NSTableViewDat
             .font: NSFont.systemFont(ofSize: 14), .foregroundColor: Theme.system(.placeholder),
         ])
         field.delegate = self
+        PaletteListKeys.watch(field)
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.setAccessibilityLabel("Search branches and actions")

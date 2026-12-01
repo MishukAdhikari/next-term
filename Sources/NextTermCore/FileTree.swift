@@ -237,7 +237,8 @@ public final class FileNode {
         }
         // Where the folder really is, for the links in it: the listing went there already, so the walk goes nowhere new.
         let folder: String = resolved(url.path) { _ in false }.path
-        let nodes = names.filter { !hiddenNames.contains($0) }
+        let keepsAll: Bool = hiding?.revealsAll == true
+        let nodes = names.filter { (name: String) -> Bool in keepsAll || !hiddenNames.contains(name) }
             .map { FileNode(url: url.appendingPathComponent($0), protected: protected, in: folder) }
             .filter { hiding?.hides($0.path, isDirectory: $0.isDirectory) != true }
             .sorted(by: precedes)

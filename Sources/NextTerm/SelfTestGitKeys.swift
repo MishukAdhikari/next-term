@@ -73,7 +73,7 @@ extension SelfTest {
 
     /// Where a pressed key went, for a failed check's detail: the window with the keyboard, what in it has the keyboard,
     /// and whether the command's menu item is on, with its key.
-    private static func keyRoute(_ id: String) -> String {
+    static func keyRoute(_ id: String) -> String {
         let item = KeyboardShortcuts.shared.commands.first { $0.id == id }?.item
         item?.menu?.update()
         var window = "none"

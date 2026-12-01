@@ -33,7 +33,7 @@ final class MCPServersSettingsView: NSView, NSTableViewDataSource, NSTableViewDe
     let intro = NSTextField(wrappingLabelWithString: "")
     let detail = NSTextField(wrappingLabelWithString: "")
     let note = NSTextField(wrappingLabelWithString: "")
-    let table = NSTableView()
+    let table = SettingsListTable()
     let addButton = NSButton(title: "Add Server\u{2026}", target: nil, action: nil)
     let pasteButton = NSButton(title: "Paste a Config\u{2026}", target: nil, action: nil)
     let editButton = NSButton(title: "Edit\u{2026}", target: nil, action: nil)
@@ -141,6 +141,9 @@ final class MCPServersSettingsView: NSView, NSTableViewDataSource, NSTableViewDe
         table.allowsMultipleSelection = false
         table.target = self
         table.doubleAction = #selector(edit)
+        // Return edits the selected server, as a double click does; ⌘⌫ removes it, as Remove does (Undo puts it back).
+        table.onReturn = { [weak self] in self?.edit() }
+        table.onDelete = { [weak self] in self?.remove() }
         table.setAccessibilityLabel("MCP servers")
         scroll.documentView = table
         scroll.hasVerticalScroller = true

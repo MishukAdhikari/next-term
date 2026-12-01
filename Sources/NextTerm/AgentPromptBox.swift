@@ -72,6 +72,10 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
     /// Tab with no "/" menu open: true when the chat took it (an open card takes the keyboard, plan 050 R17), else the
     /// box types a tab as before.
     var onTab: (() -> Bool)?
+    /// Shift-Tab, or ⌘↑ in an empty box: true when the chat moved the keyboard to its conversation (the chat's composer).
+    var onBacktab: (() -> Bool)?
+    /// Find, Find Next and Find Previous: true when the chat searched its conversation instead of the box.
+    var onFind: ((Any?) -> Bool)?
     /// The user's and the project's commands, read off the main thread, and for which agent and folder.
     private var custom: [ChatCommand] = []
     private var customKey = ""
@@ -932,6 +936,8 @@ final class PromptTextView: NSTextView {
         switch selector {
         case #selector(insertTab(_:)) where owner?.onTab?() == true:
             return
+        case #selector(insertBacktab(_:)) where owner?.onBacktab?() == true:
+            return
         case #selector(insertNewline(_:)):
             let flags = NSApp.currentEvent?.modifierFlags ?? []
             if flags.contains(.shift) || flags.contains(.option) { return insertNewlineIgnoringFieldEditor(nil) }
@@ -953,6 +959,32 @@ final class PromptTextView: NSTextView {
         default:
             super.doCommand(by: selector)
         }
+    }
+
+    /// ⌘↑ in an empty box: the chat's conversation, as ⇧⇥ (a ⌘ key comes here before the menus and the text system).
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, string.isEmpty, event.keyCode == 126,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command, owner?.onBacktab?() == true {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    /// In the chat, Find (⌘F), Find Next and Find Previous search the conversation, not the message being typed.
+    override func performFindPanelAction(_ sender: Any?) {
+        if Self.searchesConversation(sender), owner?.onFind?(sender) == true { return }
+        super.performFindPanelAction(sender)
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(performFindPanelAction(_:)), Self.searchesConversation(item), owner?.onFind != nil { return true }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    /// Find, Find Next or Find Previous (not Use Selection for Find, which takes the box's own selection).
+    private static func searchesConversation(_ sender: Any?) -> Bool {
+        let tag: Int = (sender as? NSValidatedUserInterfaceItem)?.tag ?? (sender as? NSControl)?.tag ?? 0
+        return [NSFindPanelAction.showFindPanel, .next, .previous].map { Int($0.rawValue) }.contains(tag)
     }
 
     override func cancelOperation(_ sender: Any?) {

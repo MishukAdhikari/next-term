@@ -28,6 +28,8 @@ final class Updater {
     private var observers: [NSObjectProtocol] = []
     private var checking = false
     private var progress: UpdateProgressWindow?
+    /// The download under way, for its window's Cancel (and Escape) to stop.
+    private var downloadTask: Task<Void, Never>?
     /// A new app staged next to this one, swapped in when Next Term quits, with what the install script
     /// checks it and this app against before either is moved or opened.
     private var staged: (newApp: URL, version: AppVersion, requirement: String, oldRequirement: String)? { didSet { changed() } }
@@ -326,7 +328,7 @@ final class Updater {
         awaitingSignature = nil
         installing = true
         if !quietly { showProgress(release) }
-        Task {
+        downloadTask = Task {
             var signed = false
             do {
                 // The checksum and its signature first: nothing big is downloaded for a release that is not signed yet.
@@ -338,6 +340,9 @@ final class Updater {
                 signed = true
                 if quietly { downloading = true } // the Update button hides, as it does under the progress window
                 let folder = try await fetch(dmgURL)
+                // Cancelled while the last bytes came in: nothing is checked or staged.
+                if Task.isCancelled { folder.remove(); throw CancellationError() }
+                progress?.cancellable = false // from here on it is moments, and a half-staged update is worse than none
                 let app: (url: URL, requirement: String, oldRequirement: String)
                 do {
                     // The folder and the disk image in it go once staging ends, whether it worked or not.
@@ -358,6 +363,8 @@ final class Updater {
                 let beforeDownload = quietly && !signed
                 installing = false
                 hideProgress()
+                // Cancel (or Escape) in the progress window: the user stopped it, nothing to tell.
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
                 if let refusal = error as? ReleaseSignature.Refusal { return refuse(release, Self.text(of: refusal)) }
                 // A quiet try that could not reach GitHub: the next one may.
                 if beforeDownload { return waitForSignature(release, since: waitingSince ?? Date(), quietly: true, unreachable: true) }
@@ -377,6 +384,7 @@ final class Updater {
     private func showProgress(_ release: ReleaseInfo) {
         downloading = true
         progress = UpdateProgressWindow(title: "Downloading Next Term \(release.version)…")
+        progress?.onCancel = { [weak self] in self?.downloadTask?.cancel() }
         progress?.show()
     }
 
@@ -682,9 +690,19 @@ final class UpdateProgressWindow: NSObject, URLSessionTaskDelegate, URLSessionDo
     private let panel: NSPanel
     private let label = NSTextField(labelWithString: "")
     private let bar = NSProgressIndicator()
+    /// Cancel, which Escape presses too (a running operation stops on Escape): the download stops, nothing is installed.
+    private let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
+    /// Called on the main thread when Cancel is pressed.
+    @MainActor var onCancel: (() -> Void)?
+
+    /// Whether Cancel can still stop it: once the download is checked and staged, it can't.
+    @MainActor var cancellable: Bool {
+        get { cancelButton.isEnabled }
+        set { cancelButton.isEnabled = newValue }
+    }
 
     @MainActor init(title: String) {
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 92), styleMask: [.titled], backing: .buffered, defer: false)
+        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 124), styleMask: [.titled], backing: .buffered, defer: false)
         super.init()
         panel.title = "Software Update"
         panel.keepsItsOwnFrame()
@@ -693,14 +711,31 @@ final class UpdateProgressWindow: NSObject, URLSessionTaskDelegate, URLSessionDo
         bar.isIndeterminate = false
         bar.minValue = 0
         bar.maxValue = 1
-        let stack = NSStackView(views: [label, bar])
+        cancelButton.bezelStyle = .rounded
+        cancelButton.keyEquivalent = "\u{1b}"
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelPressed)
+        let buttons = NSStackView(views: [NSView(), cancelButton])
+        let stack = NSStackView(views: [label, bar, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
+        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 14, right: 20)
         bar.widthAnchor.constraint(equalToConstant: 320).isActive = true
+        buttons.widthAnchor.constraint(equalTo: bar.widthAnchor).isActive = true
         panel.contentView = stack
     }
+
+    @MainActor @objc private func cancelPressed() {
+        cancelButton.isEnabled = false
+        message = "Cancelling…"
+        onCancel?()
+    }
+
+    #if DEBUG
+    /// For the self-test: the window, to press Escape in.
+    @MainActor var window: NSWindow { panel }
+    #endif
 
     @MainActor var message: String {
         get { label.stringValue }
