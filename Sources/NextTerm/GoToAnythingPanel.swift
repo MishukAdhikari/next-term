@@ -221,20 +221,12 @@ final class GoToAnythingPanel: NSPanel, NSTableViewDataSource, NSTableViewDelega
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
-        case #selector(NSResponder.moveDown(_:)): move(1)
-        case #selector(NSResponder.moveUp(_:)): move(-1)
+        case _ where PaletteListKeys.move(selector, in: table, count: items.count): break
         case #selector(NSResponder.insertNewline(_:)): choose(table.selectedRow)
         case #selector(NSResponder.cancelOperation(_:)): close()
         default: return false
         }
         return true
-    }
-
-    private func move(_ step: Int) {
-        guard !items.isEmpty else { return }
-        let row: Int = min(max(table.selectedRow + step, 0), items.count - 1)
-        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        table.scrollRowToVisible(row)
     }
 
     // MARK: rows

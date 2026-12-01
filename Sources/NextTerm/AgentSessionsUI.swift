@@ -316,21 +316,13 @@ final class SessionsPanelController: NSObject, NSTextFieldDelegate, NSTableViewD
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
-        case #selector(NSResponder.moveDown(_:)): move(by: 1)
-        case #selector(NSResponder.moveUp(_:)): move(by: -1)
+        case _ where PaletteListKeys.move(selector, in: table, count: rows.count): break
         case #selector(NSResponder.insertNewline(_:)):
             resumeSelected(fork: NSApp.currentEvent?.modifierFlags.contains(.command) == true)
         case #selector(NSResponder.cancelOperation(_:)): close()
         default: return false
         }
         return true
-    }
-
-    private func move(by delta: Int) {
-        guard !rows.isEmpty else { return }
-        let row = max(0, min(rows.count - 1, max(0, table.selectedRow) + delta))
-        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        table.scrollRowToVisible(row)
     }
 
     @objc private func clicked() { resumeSelected(fork: false) }
