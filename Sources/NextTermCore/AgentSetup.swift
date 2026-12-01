@@ -191,7 +191,7 @@ public enum AgentSetup {
         "notification_sound": "Sound with notifications", "notify_commands": "Notify when a command finishes",
         "notify_threshold_seconds": "Notify for finished work after", "agent_spinner": "Agent spinner",
         "agents_offer_tabs": "Agents offer tabs for parallel work", "agents_bring_tabs_forward": "When an agent opens a tab",
-        "open_projects_in": "Open projects in", "at_launch": "At launch", "sidebar_single_click": "Single click opens in the sidebar",
+        "open_projects_in": "Open projects in", "at_launch": "At launch", "sidebar_single_click": "Single click opens in the sidebar", "sidebar_text_size": "Sidebar text size",
         "shortcut_set": "Shortcut set", "terminal_position": "Terminal position", "agents_open_as_chat": "Agents that open as chat", "chat_token_usage": "Token usage in chat",
     ]
 

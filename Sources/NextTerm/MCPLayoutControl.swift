@@ -368,6 +368,7 @@ extension MCPWriteControl {
         case "notification_sound": return .flag(notifications.sound)
         case "notify_commands": return .choice(mcpName(notifications.commands))
         case "agent_spinner": return .choice(AgentSpinner.current.rawValue)
+        case "sidebar_text_size": return .choice(SidebarSizing.scale.rawValue)
         case "agents_offer_tabs": return .flag(app.agentsOfferTabs)
         case "agents_bring_tabs_forward": return .choice(app.agentArrival.rawValue)
         case "open_projects_in": return .choice(app.projectTarget.mcpName)
@@ -427,6 +428,7 @@ extension MCPWriteControl {
                 UserDefaults.standard.set(choice.rawValue, forKey: NotificationSettings.Key.commands)
             }
         case ("agent_spinner", .choice(let name)): if let choice = AgentSpinner(rawValue: name) { AgentSpinner.current = choice }
+        case ("sidebar_text_size", .choice(let name)): if let scale = SidebarTextScale(rawValue: name) { SidebarSizing.scale = scale }
         case ("agents_offer_tabs", .flag(let on)): app.agentsOfferTabs = on
         case ("agents_bring_tabs_forward", .choice(let name)): if let mode = AgentArrival.Mode(rawValue: name) { app.agentArrival = mode }
         case ("open_projects_in", .choice(let name)): if let target = ProjectOpening.Setting(mcpName: name) { app.projectTarget = target }

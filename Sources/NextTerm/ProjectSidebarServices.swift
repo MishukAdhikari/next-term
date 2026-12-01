@@ -4,7 +4,7 @@ import NextTermCore
 /// The Services rows' cells, menu (right-click and ⋯) and what its items do.
 extension ProjectSidebarView {
     func serviceCell(for item: Any) -> NSView {
-        let id = NSUserInterfaceItemIdentifier("service")
+        let id = SidebarSizing.cellID("service")
         let cell = outline.makeView(withIdentifier: id, owner: self) as? ServiceCellView ?? ServiceCellView()
         cell.identifier = id
         if let service = item as? ServiceItem {

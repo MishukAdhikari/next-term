@@ -4,7 +4,7 @@ import NextTermCore
 /// The Run rows' cells, menu (right-click and ⋯), what they do, and the look along PATH for the tools they need.
 extension ProjectSidebarView {
     func runCell(for item: Any) -> NSView {
-        let id = NSUserInterfaceItemIdentifier("run")
+        let id = SidebarSizing.cellID("run")
         let cell = outline.makeView(withIdentifier: id, owner: self) as? RunCellView ?? RunCellView()
         cell.identifier = id
         if let run = item as? RunItem {

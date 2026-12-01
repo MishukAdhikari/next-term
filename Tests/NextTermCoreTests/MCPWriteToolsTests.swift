@@ -101,7 +101,7 @@ import Testing
                                                       "appearance", "light_theme", "dark_theme", "terminal_colours", "terminal_cursor", "terminal_cursor_blink", "terminal_scrollback", "terminal_option_as_meta",
                                                       "new_tab_folder", "terminal_position", "notify_decisions", "notify_agent_finished",
                                                       "notify_program_alerts", "notification_sound", "notify_commands", "notify_threshold_seconds",
-                                                      "agent_spinner", "agents_offer_tabs", "agents_bring_tabs_forward", "open_projects_in",
+                                                      "sidebar_text_size", "agent_spinner", "agents_offer_tabs", "agents_bring_tabs_forward", "open_projects_in",
                                                       "at_launch", "sidebar_single_click", "shortcut_set", "chat_token_usage", "agents_open_as_chat"])
         #expect(MCPSettings.changes(["open_projects_in": "new_tab"]).failureText == nil)
         #expect(MCPSettings.changes(["open_projects_in": "tab"]).failureText?.contains("takes ask, this_window, new_window, new_tab, as_macos") == true)
@@ -111,6 +111,10 @@ import Testing
             Issue.record("agent_spinner and agents_offer_tabs are settings agents may change")
         }
         #expect(MCPSettings.changes(["agent_spinner": "slow"]).failureText?.contains("takes spinning, still, off") == true)
+        let sidebar = try? MCPSettings.changes(["sidebar_text_size": "small"]).get()
+        #expect(sidebar?.map(\.1) == [.choice("small")])
+        #expect(MCPSettings.changes(["sidebar_text_size": "huge"]).failureText?.contains("takes system, small, medium, large") == true)
+        #expect(AgentSetup.keys(ofSetting: "sidebar_text_size").isEmpty, "no import sets it")
         #expect(MCPSettings.changes(["agents_bring_tabs_forward": "steal"]).failureText?.contains("takes focus, show, off") == true)
         // The guards and the switches that reach other programs are never on it, by any spelling.
         for name in ["agent_control", "agentControl", "share_with_claude", "shareWithClaude", "shareWithCopilot", "remote_access",
@@ -190,7 +194,7 @@ import Testing
         let set = try #require(MCPServer.tool(named: "settings_set")).description
         for name in MCPSettings.allowlist.map(\.name) { #expect(set.contains(name), "\(name)") }
         let get = try #require(MCPServer.tool(named: "settings_get")).description
-        for name in ["shortcut_set", "at_launch", "sidebar_single_click", "new_tab_folder"] { #expect(get.contains(name), "\(name)") }
+        for name in ["shortcut_set", "at_launch", "sidebar_single_click", "sidebar_text_size", "new_tab_folder"] { #expect(get.contains(name), "\(name)") }
     }
 
     @Test func layoutChanges() throws {

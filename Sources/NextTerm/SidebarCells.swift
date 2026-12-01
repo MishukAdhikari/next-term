@@ -529,7 +529,6 @@ final class SyncButton: NSButton {
 /// Under the header while the active tab runs on a server: the tree stays on this Mac's files (a remote
 /// tab's folder is on its host), so it says so, with the tab's server mark on the other side.
 final class RemoteFilesNote: NSView {
-    static let height: CGFloat = 28
     private let local = NSImageView()
     private let localText = NSTextField(labelWithString: "Files on this Mac")
     private let mark = RemoteMarkView()
@@ -537,14 +536,11 @@ final class RemoteFilesNote: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        local.image = NSImage(systemSymbolName: "laptopcomputer", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
         local.contentTintColor = Theme.textDim
-        localText.font = .systemFont(ofSize: 11.5)
         localText.textColor = Theme.textDim
         Typography.singleLine(localText, truncation: .byTruncatingTail)
-        host.font = .systemFont(ofSize: 11.5, weight: .medium)
         host.textColor = Theme.text
+        applySizes()
         host.alignment = .right
         Typography.singleLine(host, truncation: .byTruncatingMiddle) // host names keep both ends
         mark.tint = Theme.text
@@ -557,6 +553,19 @@ final class RemoteFilesNote: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Its height at the sidebar's sizes now.
+    static var height: CGFloat { SidebarSizing.current.bar }
+
+    /// Takes the sidebar's sizes now.
+    func applySizes() {
+        let sizes = SidebarSizing.current
+        local.image = NSImage(systemSymbolName: "laptopcomputer", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: sizes.symbolSmall, weight: .medium))
+        localText.font = .systemFont(ofSize: sizes.detail)
+        host.font = .systemFont(ofSize: sizes.detail, weight: .medium)
+        needsLayout = true
+    }
 
     override var isFlipped: Bool { true }
 
@@ -578,7 +587,8 @@ final class RemoteFilesNote: NSView {
         let h = bounds.height - 1
         let textHeight = localText.intrinsicContentSize.height
         let textY = (h - textHeight) / 2
-        local.frame = NSRect(x: 12, y: (h - 16) / 2, width: 18, height: 16)
+        let iconSize = SidebarSizing.current.fileIcon
+        local.frame = NSRect(x: 12, y: (h - iconSize) / 2, width: iconSize + 2, height: iconSize)
         // The host as wide as it is, up to half the row; "Files on this Mac" gives way first.
         let hostWidth = min(ceil(host.cell?.cellSize.width ?? 0) + 1, bounds.width * 0.5)
         host.frame = NSRect(x: bounds.width - 12 - hostWidth, y: textY, width: hostWidth, height: textHeight)
@@ -641,17 +651,18 @@ final class FileCellView: NSTableCellView {
     private lazy var renameWidth = name.trailingAnchor.constraint(equalTo: stats.leadingAnchor, constant: -6)
     /// While the link mark shows, the name gives way to it.
     private lazy var linkRoom = name.trailingAnchor.constraint(lessThanOrEqualTo: linkMark.leadingAnchor, constant: -4)
+    /// The sizes the cell is drawn at (SidebarSizing): a reused cell takes the sizes now as it is configured.
+    private var sizes = SidebarSizing.current
+    private lazy var iconWidth = icon.widthAnchor.constraint(equalToConstant: sizes.fileIcon)
+    private lazy var iconHeight = icon.heightAnchor.constraint(equalToConstant: sizes.fileIcon)
+    private lazy var nameStart = name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: sizes.fileIcon + 5)
 
     init() {
         super.init(frame: .zero)
         icon.imageScaling = .scaleProportionallyUpOrDown
-        name.font = .systemFont(ofSize: 12.5)
         Typography.singleLine(name, truncation: .byTruncatingMiddle)
-        stats.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         stats.alignment = .right
         Typography.singleLine(stats, truncation: .byClipping)
-        linkMark.image = NSImage(systemSymbolName: "link", accessibilityDescription: "linked")?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .regular))
         linkMark.contentTintColor = Theme.textDim
         linkMark.isHidden = true
         [icon, name, stats, linkMark].forEach {
@@ -667,9 +678,9 @@ final class FileCellView: NSTableCellView {
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 16),
-            icon.heightAnchor.constraint(equalToConstant: 16),
-            name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 21),
+            iconWidth,
+            iconHeight,
+            nameStart,
             name.centerYAnchor.constraint(equalTo: centerYAnchor),
             name.trailingAnchor.constraint(lessThanOrEqualTo: stats.leadingAnchor, constant: -6),
             stats.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
@@ -677,15 +688,31 @@ final class FileCellView: NSTableCellView {
             linkMark.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             linkMark.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
+        applySizes(force: true)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Takes the sidebar's sizes now, when they changed since the cell was last drawn.
+    private func applySizes(force: Bool = false) {
+        let now = SidebarSizing.current
+        guard force || now != sizes else { return }
+        sizes = now
+        name.font = .systemFont(ofSize: sizes.name)
+        stats.font = .monospacedDigitSystemFont(ofSize: sizes.small, weight: .regular)
+        linkMark.image = NSImage(systemSymbolName: "link", accessibilityDescription: "linked")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: sizes.symbolMini, weight: .regular))
+        iconWidth.constant = sizes.fileIcon
+        iconHeight.constant = sizes.fileIcon
+        nameStart.constant = sizes.fileIcon + 5
+    }
 
     /// `linkedTo`: where the link the row shows leads, in the main checkout of the linked worktree the tree shows; the
     /// row then has the link mark, and its tooltip says where.
     func configure(node: FileNode, isRoot: Bool, expanded: Bool, change: GitChange?, lines: LineStats?, linkedTo: String? = nil) {
         self.node = node
         guard !isRenaming else { return }
+        applySizes()
         showLinkMark(linkedTo != nil)
         icon.image = FileIcons.image(for: node, expanded: expanded)
         icon.alphaValue = change == .ignored ? 0.55 : 1
@@ -695,11 +722,11 @@ final class FileCellView: NSTableCellView {
             let shown = node.path == home || node.path.hasPrefix(home + "/") ? "~" + node.path.dropFirst(home.count) : node.path
             // The name the user gave the project (Rename Project…), its folder's path beside it.
             let text = NSMutableAttributedString(string: CellText.line(ProjectNames.name(of: node.path) ?? node.name), attributes: [
-                .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: Theme.text,
+                .font: NSFont.systemFont(ofSize: sizes.name, weight: .semibold), .foregroundColor: Theme.text,
             ])
-            text.append(Typography.gap(7, font: .systemFont(ofSize: 12)))
+            text.append(Typography.gap(7, font: .systemFont(ofSize: sizes.body)))
             text.append(NSAttributedString(string: shown, attributes: [
-                .font: NSFont.systemFont(ofSize: 12), .foregroundColor: Theme.textDim,
+                .font: NSFont.systemFont(ofSize: sizes.body), .foregroundColor: Theme.textDim,
             ]))
             // The project name stays whole; its path gives way at the end.
             setName(Typography.truncating(text, .byTruncatingTail))
@@ -707,7 +734,7 @@ final class FileCellView: NSTableCellView {
             // One line whatever the name holds: a line break or a control character shows as its mark (⏎, ␕), as a
             // database cell's does, so a name can never spill over the row below or hide its own end.
             setName(NSAttributedString(string: CellText.line(node.name), attributes: [
-                .font: NSFont.systemFont(ofSize: 12.5), .foregroundColor: color,
+                .font: NSFont.systemFont(ofSize: sizes.name), .foregroundColor: color,
                 .paragraphStyle: Typography.paragraph(.byTruncatingMiddle),
             ]))
         }
@@ -748,7 +775,7 @@ final class FileCellView: NSTableCellView {
                 text.append(NSAttributedString(string: "\(lines.files) file\(lines.files == 1 ? "" : "s")", attributes: [.foregroundColor: Theme.textDim]))
             }
         }
-        text.addAttribute(.font, value: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular), range: NSRange(location: 0, length: text.length))
+        text.addAttribute(.font, value: NSFont.monospacedDigitSystemFont(ofSize: sizes.small, weight: .regular), range: NSRange(location: 0, length: text.length))
         stats.attributedStringValue = Typography.truncating(text, .byClipping, alignment: .right)
     }
 
@@ -756,12 +783,13 @@ final class FileCellView: NSTableCellView {
     func configureDeleted(_ entry: DeletedEntry, expanded: Bool, lines: LineStats?) {
         node = nil
         guard !isRenaming else { return }
+        applySizes()
         showLinkMark(false)
         icon.image = FileIcons.image(forDeleted: entry.name, parent: entry.url.deletingLastPathComponent().lastPathComponent,
                                      isDirectory: entry.isDirectory, expanded: expanded)
         icon.alphaValue = 0.45
         setName(NSAttributedString(string: CellText.line(entry.name), attributes: [
-            .font: NSFont.systemFont(ofSize: 12.5), .foregroundColor: Theme.linesRemoved,
+            .font: NSFont.systemFont(ofSize: sizes.name), .foregroundColor: Theme.linesRemoved,
             .strikethroughStyle: NSUnderlineStyle.single.rawValue,
             .paragraphStyle: Typography.paragraph(.byTruncatingMiddle),
         ]))
@@ -820,12 +848,13 @@ final class FileCellView: NSTableCellView {
 
     func configureHidden(_ entries: HiddenEntries) {
         node = nil
+        applySizes()
         showLinkMark(false)
         icon.image = nil
         stats.stringValue = ""
         let more = "\(entries.count.formatted()) more item\(entries.count == 1 ? "" : "s")"
         setName(NSAttributedString(string: "… " + more, attributes: [
-            .font: NSFont.systemFont(ofSize: 12, weight: .regular), .foregroundColor: Theme.textDim,
+            .font: NSFont.systemFont(ofSize: sizes.body, weight: .regular), .foregroundColor: Theme.textDim,
             .paragraphStyle: Typography.paragraph(.byTruncatingTail),
         ]))
         // Shown by the sidebar like every row's (see ProjectSidebarView.updateToolTips): a tooltip of the

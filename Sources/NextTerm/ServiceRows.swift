@@ -94,7 +94,7 @@ enum ServiceText {
 
     /// The kind's symbol, or a plain one where this macOS lacks it; VoiceOver hears the kind either way.
     static func image(_ kind: ServiceKind) -> NSImage? {
-        let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+        let config = NSImage.SymbolConfiguration(pointSize: SidebarSizing.current.symbol, weight: .regular)
         let image = NSImage(systemSymbolName: symbol(kind), accessibilityDescription: kind.title)
             ?? NSImage(systemSymbolName: "circle.grid.2x2", accessibilityDescription: kind.title)
         return image?.withSymbolConfiguration(config)
@@ -121,7 +121,7 @@ final class ServiceCellView: NSTableCellView {
         super.init(frame: .zero)
         icon.imageScaling = .scaleProportionallyUpOrDown
         more.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Service actions")?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+            .withSymbolConfiguration(.init(pointSize: SidebarSizing.current.symbolSmall, weight: .semibold))
         for view in [icon, line.name, line.detail, badge, more] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
@@ -137,8 +137,8 @@ final class ServiceCellView: NSTableCellView {
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 15),
-            icon.heightAnchor.constraint(equalToConstant: 15),
+            icon.widthAnchor.constraint(equalToConstant: SidebarSizing.current.rowIcon),
+            icon.heightAnchor.constraint(equalToConstant: SidebarSizing.current.rowIcon),
             runningDot.widthAnchor.constraint(equalToConstant: 6),
             runningDot.heightAnchor.constraint(equalToConstant: 6),
             runningDot.trailingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 1),
@@ -163,8 +163,8 @@ final class ServiceCellView: NSTableCellView {
         let row = item.row
         icon.image = ServiceText.image(row.kind)
         icon.contentTintColor = Theme.textDim
-        let nameFont = NSFont.systemFont(ofSize: 12.5)
-        let detailFont = NSFont.systemFont(ofSize: 11.5)
+        let nameFont = NSFont.systemFont(ofSize: SidebarSizing.current.name)
+        let detailFont = NSFont.systemFont(ofSize: SidebarSizing.current.detail)
         let title = NSAttributedString(string: row.name, attributes: [.font: nameFont, .foregroundColor: Theme.text])
         let kindAndFile = NSAttributedString(string: row.detail, attributes: [.font: detailFont, .foregroundColor: Theme.textDim])
         line.show(title, detail: kindAndFile)
@@ -181,10 +181,10 @@ final class ServiceCellView: NSTableCellView {
     func configureGroup(_ group: ServicesGroup) {
         item = nil
         icon.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: "Services")?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+            .withSymbolConfiguration(.init(pointSize: SidebarSizing.current.symbol, weight: .regular))
         icon.contentTintColor = Theme.textDim
-        let titleFont = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-        let countFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        let titleFont = NSFont.systemFont(ofSize: SidebarSizing.current.name, weight: .medium)
+        let countFont = NSFont.monospacedDigitSystemFont(ofSize: SidebarSizing.current.small, weight: .regular)
         let title = NSAttributedString(string: "Services", attributes: [.font: titleFont, .foregroundColor: Theme.text])
         let count = NSAttributedString(string: "\(group.items.count)", attributes: [.font: countFont, .foregroundColor: Theme.textDim])
         line.show(title, detail: count)

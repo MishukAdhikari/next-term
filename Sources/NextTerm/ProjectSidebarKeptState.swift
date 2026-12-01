@@ -170,3 +170,4 @@ extension ProjectSidebarView {
         }
     }
 }
+

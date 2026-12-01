@@ -42,6 +42,8 @@ final class GeneralSettingsView: NSView {
     let lightThemeChoice = NSPopUpButton(frame: .zero, pullsDown: false)
     let darkThemeChoice = NSPopUpButton(frame: .zero, pullsDown: false)
     let appearanceChoice = NSSegmentedControl(labels: AppAppearance.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
+    /// The project sidebar's text size: As macOS, Small, Medium or Large (SidebarSizing); also View › Sidebar Text Size.
+    let sidebarSizeChoice = NSPopUpButton(frame: .zero, pullsDown: false)
     let windowsLabel = NSTextField(labelWithString: "Windows:")
     let projectsLabel = NSTextField(labelWithString: "Projects:")
     let tipsLabel = NSTextField(labelWithString: "Tips:")
@@ -87,6 +89,14 @@ final class GeneralSettingsView: NSView {
         appearanceChoice.action = #selector(appearanceChanged)
         appearanceChoice.selectedSegment = AppAppearance.allCases.firstIndex(of: Preferences.appearance) ?? 2
         appearanceChoice.setAccessibilityLabel("Appearance")
+        sidebarSizeChoice.removeAllItems()
+        for scale in SidebarTextScale.allCases {
+            sidebarSizeChoice.addItem(withTitle: scale.title)
+            sidebarSizeChoice.lastItem?.representedObject = scale.rawValue
+        }
+        sidebarSizeChoice.target = self
+        sidebarSizeChoice.action = #selector(sidebarSizeChanged)
+        sidebarSizeChoice.setAccessibilityLabel("Sidebar text size")
         for (popUp, themes, chosen) in [(lightThemeChoice, ThemePalette.lightThemes, Theme.palettes.light.id),
                                         (darkThemeChoice, ThemePalette.darkThemes, Theme.palettes.dark.id)] {
             popUp.removeAllItems()
@@ -172,6 +182,10 @@ final class GeneralSettingsView: NSView {
             + "Mac\u{2019}s own as it changes.")
         appearanceChoice.setAccessibilityHelp(appearanceNote.stringValue)
         let appearanceNoteRow = row(blank(), [appearanceNote])
+        let sidebarWords = NSTextField(labelWithString: "Sidebar text")
+        sidebarWords.setAccessibilityElement(false)
+        let sidebarSizeRow = row(blank(), [sidebarWords, sidebarSizeChoice])
+        sidebarSizeRow.setCustomSpacing(6, after: sidebarWords)
         let layoutRow = row(layoutLabel, [chooseLayout])
         let layoutNoteRow = row(blank(), [layoutNote])
         let windowsRow = row(windowsLabel, [projectColors])
@@ -188,7 +202,7 @@ final class GeneralSettingsView: NSView {
         let resetRow = row(blank(), [resetTips])
         let tipsNoteRow = row(blank(), [tipsNote])
         let privacyRow = row(privacyLabel, [fullDiskAccess])
-        let rows: [NSView] = [launchRow, opensNoteRow, quitRow, askNoteRow, sessionsRow, scrollbackNoteRow, appearanceRow, themesRow, appearanceNoteRow, layoutRow, layoutNoteRow, windowsRow, colorsNoteRow,
+        let rows: [NSView] = [launchRow, opensNoteRow, quitRow, askNoteRow, sessionsRow, scrollbackNoteRow, appearanceRow, themesRow, appearanceNoteRow, sidebarSizeRow, layoutRow, layoutNoteRow, windowsRow, colorsNoteRow,
                               columnRow, columnNoteRow, projectsRow, projectsNoteRow, tipsRow, resetRow, tipsNoteRow, privacyRow,
                               row(blank(), [privacyNote])]
         let stack = NSStackView(views: rows)
@@ -199,7 +213,7 @@ final class GeneralSettingsView: NSView {
         stack.setCustomSpacing(20, after: askNoteRow)
         stack.setCustomSpacing(20, after: scrollbackNoteRow)
         stack.setCustomSpacing(20, after: layoutNoteRow)
-        stack.setCustomSpacing(20, after: appearanceNoteRow)
+        stack.setCustomSpacing(20, after: sidebarSizeRow)
         stack.setCustomSpacing(12, after: colorsNoteRow)
         stack.setCustomSpacing(20, after: columnNoteRow)
         stack.setCustomSpacing(20, after: projectsNoteRow)
@@ -246,6 +260,7 @@ final class GeneralSettingsView: NSView {
             radio(choice).state = choice == settings.opens ? .on : .off
         }
         askToResume.state = settings.askToReopenOnQuit ? .on : .off
+        sidebarSizeChoice.selectItem(at: SidebarTextScale.allCases.firstIndex(of: SidebarSizing.scale) ?? 0)
         keepScrollback.state = settings.keepScrollback ? .on : .off
         projectColors.state = ProjectColorStore.isShown ? .on : .off
         windowColumn.state = AppDelegate.shared?.showsWindowColumn ?? true ? .on : .off
@@ -287,6 +302,11 @@ final class GeneralSettingsView: NSView {
     @objc private func themeChanged(_ sender: NSPopUpButton) {
         guard let id = sender.selectedItem?.representedObject as? String else { return }
         if sender === lightThemeChoice { Preferences.lightTheme = id } else { Preferences.darkTheme = id }
+    }
+
+    @objc private func sidebarSizeChanged() {
+        guard let raw = sidebarSizeChoice.selectedItem?.representedObject as? String, let scale = SidebarTextScale(rawValue: raw) else { return }
+        SidebarSizing.scale = scale
     }
 
     @objc private func appearanceChanged() {

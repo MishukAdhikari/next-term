@@ -251,7 +251,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         outline.headerView = nil
         outline.style = .sourceList
         outline.backgroundColor = Theme.bar
-        outline.rowHeight = 24
+        outline.rowHeight = SidebarSizing.current.row
         outline.indentationPerLevel = 14
         outline.autoresizesOutlineColumn = false
         outline.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
@@ -309,6 +309,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         // stay live for rows scrolled out of sight, so hovering the header showed some hidden row's path.
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(gitActivityChanged), name: GitWriter.activityChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(applyTextSize), name: SidebarSizing.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(fetchedInBackground(_:)), name: BackgroundFetcher.fetched, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(updateToolTips), name: NSView.boundsDidChangeNotification,
                                                object: scrollView.contentView)
@@ -763,6 +764,26 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         }
     }
 
+    /// The sidebar at the text size now (SidebarSizing): its rows drawn again at the new sizes, every group and folder left
+    /// open or closed as it was.
+    @objc func applyTextSize() {
+        let expanded: [Any] = (0..<outline.numberOfRows).compactMap { (row: Int) -> Any? in
+            guard let item = outline.item(atRow: row), outline.isItemExpanded(item) else { return nil }
+            return item
+        }
+        let scroll = scrollView.contentView.bounds.origin
+        outline.rowHeight = SidebarSizing.current.row
+        rowCache.removeAll()
+        outline.reloadData()
+        expanded.forEach { expandForSidebar($0) }
+        outline.scroll(scroll)
+        remoteNote.applySizes()
+        projectOffer.applySizes()
+        breadcrumbs.applySizes()
+        noProject.applySizes()
+        needsLayout = true
+    }
+
     /// `load` for the kept state's restore.
     func loadFolder(_ node: FileNode, then completion: @escaping () -> Void) { load(node, then: completion) }
 
@@ -1163,7 +1184,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         if item is DatabasesGroup || item is DatabaseItem {
-            let id = NSUserInterfaceItemIdentifier("database")
+            let id = SidebarSizing.cellID("database")
             let cell = outlineView.makeView(withIdentifier: id, owner: self) as? DatabaseCellView ?? DatabaseCellView()
             cell.identifier = id
             if let database = item as? DatabaseItem {
@@ -1184,13 +1205,13 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         if ServicesGroup.holds(item) { return serviceCell(for: item) }
         if RunGroup.holds(item) { return runCell(for: item) }
         if let entry = item as? DeniedFolderEntry {
-            let id = NSUserInterfaceItemIdentifier("denied")
+            let id = SidebarSizing.cellID("denied")
             let cell = outlineView.makeView(withIdentifier: id, owner: self) as? DeniedFolderCellView ?? DeniedFolderCellView()
             cell.identifier = id
             cell.configure(entry)
             return cell
         }
-        let id = NSUserInterfaceItemIdentifier("cell")
+        let id = SidebarSizing.cellID("cell")
         let cell = outlineView.makeView(withIdentifier: id, owner: self) as? FileCellView ?? FileCellView()
         cell.identifier = id
         if let hidden = item as? HiddenEntries {
@@ -1216,7 +1237,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         return target
     }
 
-    func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat { 24 }
+    func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat { SidebarSizing.current.row }
 
     func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
         item is FileNode || item is DeletedEntry || item is DatabaseItem || item is SessionItem || item is MoreSessionsItem

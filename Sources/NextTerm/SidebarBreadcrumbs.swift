@@ -9,7 +9,8 @@ import NextTermCore
 /// disk. Short of room, the folders after Home fold into "…", a menu of them, then Home shows its symbol alone, then the
 /// last folder's name is cut in the middle (Breadcrumbs.fit). Drawn as the notes above it are.
 final class BreadcrumbBar: NSView {
-    static let height: CGFloat = 28
+    /// Its height at the sidebar's sizes now (SidebarSizing).
+    static var height: CGFloat { SidebarSizing.current.bar }
     /// A chevron between two buttons, with the room around it.
     private static let separatorWidth: CGFloat = 12
 
@@ -63,8 +64,7 @@ final class BreadcrumbBar: NSView {
         // One between each two shown: "…" shows only in place of at least one folder.
         while separators.count < path.count - 1 {
             let chevron = NSImageView()
-            chevron.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 8, weight: .regular))
+            chevron.image = Self.separatorImage
             chevron.contentTintColor = Theme.textDim
             // Silent to VoiceOver, its cell too: the view opting out leaves the cell heard, as the symbol's "Forward".
             chevron.setAccessibilityElement(false)
@@ -86,9 +86,21 @@ final class BreadcrumbBar: NSView {
         needsLayout = true
     }
 
+    private static var separatorImage: NSImage? {
+        NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: SidebarSizing.current.chevron, weight: .regular))
+    }
+
+    /// Takes the sidebar's sizes now: every button and chevron draws again at them.
+    func applySizes() {
+        separators.forEach { $0.image = Self.separatorImage }
+        (buttons + [backButton, moreButton]).forEach { $0.applySizes() }
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
-        let height: CGFloat = 22
+        let height: CGFloat = SidebarSizing.current.barButton
         let y: CGFloat = ((bounds.height - 1 - height) / 2).rounded(.down)
         backButton.frame = NSRect(x: 8, y: y, width: 22, height: height)
         let start: CGFloat = backButton.frame.maxX + 4, end: CGFloat = bounds.width - 8
@@ -179,19 +191,21 @@ final class BreadcrumbButton: FillButton {
     private static let padding: CGFloat = 6
     private static let gap: CGFloat = 4
     private let icon: NSImageView?
+    private let symbol: String?
+    /// A symbol shown alone from the start (Back) is medium weight; one beside a name, regular.
+    private let symbolWeight: NSFont.Weight
+    private var isLast = false
     private let label = NSTextField(labelWithString: "")
     /// The name shows beside the symbol (Home's goes when the bar is short of room).
     var showsTitle: Bool { didSet { if showsTitle != oldValue { label.isHidden = !showsTitle; needsLayout = true } } }
 
     init(title name: String, symbol: String? = nil, showsTitle: Bool = true) {
         self.showsTitle = showsTitle
-        icon = symbol.map { (symbol: String) -> NSImageView in
-            let view = NSImageView()
-            view.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 11, weight: showsTitle ? .regular : .medium))
-            return view
-        }
+        self.symbol = symbol
+        symbolWeight = showsTitle ? .regular : .medium
+        icon = symbol.map { (_: String) -> NSImageView in NSImageView() }
         super.init(title: name)
+        applySizes()
         Typography.singleLine(label, truncation: .byTruncatingMiddle)
         label.isHidden = !showsTitle
         show(name, isLast: false)
@@ -208,12 +222,23 @@ final class BreadcrumbButton: FillButton {
     /// Its name, and whether it is the path's last folder.
     func show(_ name: String, isLast: Bool) {
         title = name
+        self.isLast = isLast
         setAccessibilityLabel(name)
         let color: NSColor = isLast ? Theme.text : Theme.textDim
         icon?.contentTintColor = color
         label.stringValue = name
-        label.font = .systemFont(ofSize: 11.5, weight: isLast ? .medium : .regular)
+        label.font = .systemFont(ofSize: SidebarSizing.current.detail, weight: isLast ? .medium : .regular)
         label.textColor = color
+        needsLayout = true
+    }
+
+    /// Takes the sidebar's sizes now.
+    func applySizes() {
+        if let icon, let symbol {
+            icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: SidebarSizing.current.symbolSmall, weight: symbolWeight))
+        }
+        label.font = .systemFont(ofSize: SidebarSizing.current.detail, weight: isLast ? .medium : .regular)
         needsLayout = true
     }
 
