@@ -256,7 +256,11 @@ import Testing
         for words in ["Escape gives the safe answer", "never a button that deletes or goes ahead", "Go to Next Agent Needing You brings the panels",
                       "⌘↑ and ⌘↓ jump to the previous and next prompt", "they scroll a page", "Edit › Navigate", "⌥-click", "These keys are fixed",
                       "once that notice has gone, so has its undo", "Focus Project Sidebar", "Secure Keyboard Entry", "not for one asked on a server",
-                      "Next Change and Previous Change", "Save As… under ⌥", "Move Tab Left and Right", "a key macOS keeps", "⌘. cancels the recording"] {
+                      "Next Change and Previous Change", "Save As… under ⌥", "Move Tab Left and Right", "a key macOS keeps", "⌘. cancels the recording",
+                      // Lists, Find in Files, find bars, Settings, the chat view, a panel's File and Window keys, the ⌥ alternates.
+                      "⌘↑ and ⌘↓ to the first and last row", "⌥⌘C, ⌥⌘W and ⌥⌘R", "back to the text it searched", "⌘[ and ⌘]",
+                      "⌘⌫ deletes it", "⌘↑ in an empty composer", "never opening or switching a tab in the window behind",
+                      "⌃Return is a plain new line", "Look Up (⌃⌘D)", "give it up to a command the user records"] {
             #expect(text.contains(words), "\(words)")
         }
     }
