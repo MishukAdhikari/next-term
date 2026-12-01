@@ -158,14 +158,22 @@ extension SelfTest {
         let saved = Preferences.secureKeyboardEntry
         Preferences.secureKeyboardEntry = false
         defer { Preferences.secureKeyboardEntry = saved; SecureKeyboard.update() }
+        // Secure input is on only while Next Term is the app in front: without that, these checks would prove nothing.
+        NSApp.activate(ignoringOtherApps: true)
+        _ = await bringToFront(window)
+        let active = await wait(3) { NSApp.isActive }
         window.makeFirstResponder(view)
         view.send(txt: "read -s nt_secret; echo read-done\r")
         let asked = await wait(5) { SecureKeyboard.asksForPassword(view) }
         SecureKeyboard.update()
         let on = SecureKeyboard.isOn && SecureKeyboard.isAutomatic && IsSecureEventInputEnabled()
-        check(asked && (on || !NSApp.isActive), "mac keys R19: at `read -s`, Secure Keyboard Entry is on by itself",
-              "asks \(asked), on \(SecureKeyboard.isOn), active \(NSApp.isActive)")
-        if !NSApp.isActive { note("mac keys R19: Next Term was not the active app, so secure input stayed off as it should") }
+        if active && NSApp.isActive {
+            check(asked && on, "mac keys R19: at `read -s`, Secure Keyboard Entry is on by itself",
+                  "asks \(asked), on \(SecureKeyboard.isOn)")
+        } else {
+            check(asked && !SecureKeyboard.isOn, "mac keys R19: at `read -s` with Next Term behind another app, secure input stays off")
+            note("mac keys R19: SKIPPED the automatic-on check: Next Term could not become the active app (the user is typing elsewhere?); re-run")
+        }
         view.send(txt: "x\r")
         let ended = await wait(5) { !SecureKeyboard.asksForPassword(view) && tab.screenTail(4).contains { $0.contains("read-done") } }
         SecureKeyboard.update()
@@ -173,11 +181,15 @@ extension SelfTest {
         // The toggle: on while Next Term is in front, the menu checked.
         Preferences.secureKeyboardEntry = true
         SecureKeyboard.update()
-        let toggled = SecureKeyboard.isOn || !NSApp.isActive
         let item = NSApp.mainMenu?.items.first?.submenu?.items.first { $0.action == #selector(AppDelegate.toggleSecureKeyboardEntry(_:)) }
         _ = item.map { AppDelegate.shared.validateMenuItem($0) }
-        check(toggled && item?.state == .on, "mac keys R19: Next Term › Secure Keyboard Entry turns it on, checked in the menu",
-              "on \(SecureKeyboard.isOn), item \(item?.title ?? "missing")")
+        if NSApp.isActive {
+            check(SecureKeyboard.isOn && item?.state == .on, "mac keys R19: Next Term › Secure Keyboard Entry turns it on, checked in the menu",
+                  "on \(SecureKeyboard.isOn), item \(item?.title ?? "missing")")
+        } else {
+            check(item?.state == .on, "mac keys R19: Next Term › Secure Keyboard Entry is checked in the menu")
+            note("mac keys R19: SKIPPED the toggle's secure-input check: Next Term is not the active app; re-run")
+        }
     }
 
     // MARK: R20
@@ -208,8 +220,17 @@ extension SelfTest {
     private static func macKeysOptionCommandOChecks(_ c: TerminalWindowController, tab: TerminalTab, window: NSWindow) async {
         let meta = tab.view.optionAsMetaKey
         window.makeFirstResponder(tab.view)
+        // With no menu item on ⌥⌘O, so the key reaches the terminal itself (where SwiftTerm would flip Option as Meta):
+        // Resume Agent Session…'s key comes off for the press, and goes back after.
+        let menuItems: [NSMenuItem] = NSApp.mainMenu.map { menu in
+            func all(_ m: NSMenu) -> [NSMenuItem] { m.items.flatMap { [$0] + ($0.submenu.map(all) ?? []) } }
+            return all(menu).filter { $0.keyEquivalent.lowercased() == "o" && $0.keyEquivalentModifierMask.intersection([.command, .option, .control, .shift]) == [.command, .option] }
+        } ?? []
+        let savedKeys: [(NSMenuItem, String)] = menuItems.map { ($0, $0.keyEquivalent) }
+        for item in menuItems { item.keyEquivalent = "" }
         pressKey(window, code: 31, [.command, .option]) // ⌥⌘O
         await pause(0.4)
+        for (item, key) in savedKeys { item.keyEquivalent = key }
         let kept = tab.view.optionAsMetaKey == meta && meta == Preferences.optionAsMeta
         // Resume Agent Session… may have opened (sessions to resume on this Mac): put it away.
         if let key = NSApp.keyWindow, key !== window { key.performClose(nil); escapeKey(key) }

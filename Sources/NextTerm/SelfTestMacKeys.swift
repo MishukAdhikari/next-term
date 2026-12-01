@@ -340,6 +340,18 @@ extension SelfTest {
         pressKey(window, code: 51, .command)
         table.onDelete = nil
         check(deleted.count == 1, "mac keys R10: ⌘⌫ on a selected row runs its Delete")
+        // And the real lists have the wiring: Secrets', Skills' and MCP Servers' Return and ⌘⌫ (nothing is pressed on a
+        // real entry here; macKeys8 presses Secrets › Delete…'s confirm).
+        for section in ["secrets", "skills", "mcp"] {
+            settings.showTab(section)
+            await pause(0.2)
+            func lists(_ view: NSView) -> [SettingsListTable] {
+                ((view as? SettingsListTable).map { [$0] } ?? []) + view.subviews.flatMap(lists)
+            }
+            let shown: [SettingsListTable] = window.contentView.map(lists)?.filter { !$0.isHiddenOrHasHiddenAncestor } ?? []
+            check(!shown.isEmpty && shown.allSatisfy { $0.onReturn != nil && $0.onDelete != nil },
+                  "mac keys R10: Settings › \(section)'s list answers Return and ⌘⌫", "\(shown.count) lists")
+        }
         settings.window?.close()
     }
 
