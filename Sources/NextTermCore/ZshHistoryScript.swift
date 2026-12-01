@@ -74,6 +74,8 @@ __nextterm_hready() {
   for km in ${keymaps:#.safe}; do builtin bindkey -M $km $__nextterm_hkey __nextterm_hkeywidget 2>/dev/null; done
   __nextterm_hline= __nextterm_hnamed=
   builtin printf '\033]6973;%s;hist;1\007' "$__nextterm_nonce"
+  # The standard prompt mark (OSC 133 B): the prompt is drawn and the line being typed starts here (ShellIntegration).
+  builtin printf '\033]133;B\007'
   return 0
 }
 

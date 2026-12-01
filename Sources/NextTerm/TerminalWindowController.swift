@@ -424,7 +424,12 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         layoutRectWatch = window.observe(\.contentLayoutRect, options: [.new]) { [weak self] (_, _) in
             MainActor.assumeIsolated { self?.titleBarChanged() }
         }
-        window.onControlTab = { [weak self] backwards in self?.cycleTab(by: backwards ? -1 : 1) }
+        // ⌃Tab / ⌃⇧Tab: the tabs of the area with the keyboard, as ⇧⌘] / ⇧⌘[ (showNextTab): the editor's files in the
+        // editor, the terminal's tabs anywhere else. In order, round from the last to the first.
+        window.onControlTab = { [weak self] backwards in
+            guard let self else { return }
+            self.isEditorFocused ? self.editorArea.cycle(by: backwards ? -1 : 1) : self.cycleTab(by: backwards ? -1 : 1)
+        }
         // Tab completion's list first, then a suggestion's keys.
         window.onTerminalKey = { [weak self] event, view in
             guard let self else { return false }
@@ -433,6 +438,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
                 return true
             }
             if self.ghosts.handle(event, in: view) { return true }
+            if TerminalPromptKeys.handle(event, in: view) { return true }
+            if Self.swallowsOptionCommandO(event) { return true }
             return Self.sendTextEditing(event, in: view)
         }
         window.onFirstResponderChange = { [weak self] responder in
