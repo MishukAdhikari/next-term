@@ -637,6 +637,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         // Tab and Return through every dialog's buttons, with Keyboard navigation off as it is by default (DialogKeys).
         MainActor.assumeIsolated { DialogKeys.install() }
+        MainActor.assumeIsolated { PanelWindowKeys.install() } // File and Window keys in a panel never reach the project behind
         RemotePoller.shared.start() // status of remote tabs, from their hosts
         followAgentSpinner()
         // Claude Code's IDE link, before the first tab so every tab can use it.
