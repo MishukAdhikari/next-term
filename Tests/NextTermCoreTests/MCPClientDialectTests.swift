@@ -289,4 +289,19 @@ import Testing
         #expect(header(Dialect.httpHeaders(message: message, era: modern, mirrored: headers), "mcp-param-f")
                 == MCPWire.encodeHeaderValue("Zürich"))
     }
+
+    // MARK: list life
+
+    @Test func ttlMsIsReadAndHeldToTheFloor() {
+        #expect(Dialect.ttl([:]) == nil)
+        #expect(Dialect.ttl(["ttlMs": 1500]) == 1.5)
+        #expect(Dialect.ttl(["ttlMs": -5]) == 0)
+        #expect(Dialect.ttl(["ttlMs": "60000"]) == nil)
+        #expect(Dialect.ttl(["ttlMs": true]) == nil)
+        #expect(Dialect.listLife(ttl: nil, standard: 300) == 300)
+        #expect(Dialect.listLife(ttl: 0, standard: 300) == Dialect.ttlFloor)
+        #expect(Dialect.listLife(ttl: 1, standard: 300) == 10)
+        #expect(Dialect.listLife(ttl: 60, standard: 300) == 60)
+        #expect(Dialect.listLife(ttl: 3600, standard: 300) == 300)
+    }
 }

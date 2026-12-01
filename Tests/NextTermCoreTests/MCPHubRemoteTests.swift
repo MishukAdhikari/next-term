@@ -1059,6 +1059,51 @@ import Testing
         #expect(fake.seen.allSatisfy { !$0.headers.keys.contains { $0.hasPrefix("mcp-param-") } })
     }
 
+    // MARK: list life
+
+    /// A 2026-07-28 list that says 1000 ms is kept for the ten-second floor, and asked for again after it.
+    @Test func aShortTTLIsHeldToTheFloor() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        fake.listTTL = 1000
+        let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+        let lists = { fake.seen.filter { $0.method == "tools/list" }.count }
+        _ = try remote.tools(endpoint(fake), until: soon()).get()
+        remote.ageList(by: 2)
+        _ = try remote.tools(endpoint(fake), until: soon()).get()
+        #expect(lists() == 1)
+        remote.ageList(by: 9)
+        _ = try remote.tools(endpoint(fake), until: soon()).get()
+        #expect(lists() == 2)
+    }
+
+    /// A list that says 0 (as Next Term's own door does) costs one tools/list for a burst of calls, not one each.
+    @Test func aZeroTTLCostsOneListForABurst() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        fake.listTTL = 0
+        let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+        for _ in 0..<5 {
+            #expect(text(try remote.call("echo", arguments: [:], endpoint: endpoint(fake), until: soon()).get()) == "hello from remote")
+        }
+        #expect(fake.seen.filter { $0.method == "tools/list" }.count == 1)
+        #expect(fake.seen.filter { $0.method == "tools/call" }.count == 5)
+    }
+
+    /// The earlier era keeps its five minutes, whatever time has passed under the floor or past it.
+    @Test func aLegacyListKeepsItsFiveMinutes() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.sessions = true
+        let remote = MCPHubRemote(name: "linear", clientVersion: "1.0")
+        _ = try remote.tools(endpoint(fake), until: soon()).get()
+        remote.ageList(by: 60)
+        _ = try remote.tools(endpoint(fake), until: soon()).get()
+        #expect(fake.seen.filter { $0.method == "tools/list" }.count == 1)
+        remote.ageList(by: MCPHubRemote.listLife)
+        _ = try remote.tools(endpoint(fake), until: soon()).get()
+        #expect(fake.seen.filter { $0.method == "tools/list" }.count == 2)
+    }
+
     final class Asked: @unchecked Sendable {
         private let lock = NSLock()
         private var list: [[String: Any]] = []

@@ -22,6 +22,9 @@ import Foundation
 ///   Next Term doesn't pass that on. A tool parameter marked `x-mcp-header` goes as an `Mcp-Param-*` header too, and a
 ///   tool whose marks break MCP's rules is left out of the list. The earlier era and local servers ignore the marks,
 ///   as MCP allows.
+///   Its tool list is kept as long as its `ttlMs` says, up to the five minutes any list is, but never under ten
+///   seconds: MCP asks a client to keep to `ttlMs`, and the floor softens that on purpose, so a server that says 0
+///   doesn't cost a tools/list on every call.
 /// - **Versions.** Next Term offers its newest MCP version and speaks the one the server answers, if it knows it,
 ///   sending it as MCP-Protocol-Version from then on; one it doesn't know ends the start (MCP's lifecycle).
 /// - **Limits.** As a local server's (MCPHubUpstream.Limits): 30 seconds to start, 50 for a call, 32 MB an answer.
@@ -110,6 +113,8 @@ public final class MCPHubRemote: @unchecked Sendable {
     private var listedAt = Date.distantPast
     /// The parameters each listed tool wants mirrored as headers (2026-07-28 only), by tool name.
     private var mirrors: [String: [MCPClientDialect.HeaderParam]] = [:]
+    /// How long the list may be kept, as a 2026-07-28 server's `ttlMs` said; nil for `listLife`.
+    private var listTTL: TimeInterval?
     private var lastFailure: String?
     private var nextID = 1
 
@@ -217,6 +222,7 @@ public final class MCPHubRemote: @unchecked Sendable {
             listed = listing.tools
             listedAt = Date()
             mirrors = listing.mirrors
+            listTTL = listing.ttl
             lastFailure = nil
         case .failure(let failure):
             lastFailure = failure == Self.expired ? "\(name) ended Next Term's session twice in a row." : failure.text
@@ -303,11 +309,21 @@ public final class MCPHubRemote: @unchecked Sendable {
 
     // MARK: starting
 
+    /// The tool list while it is fresh: for `listLife`, or as long as a 2026-07-28 server's `ttlMs` says but never
+    /// under MCPClientDialect.ttlFloor.
     private func freshList() -> [[String: Any]]? {
         lock.lock()
         defer { lock.unlock() }
-        guard started, let listed, Date().timeIntervalSince(listedAt) < Self.listLife else { return nil }
+        let life = MCPClientDialect.listLife(ttl: era?.isModern == true ? listTTL : nil, standard: Self.listLife)
+        guard started, let listed, Date().timeIntervalSince(listedAt) < life else { return nil }
         return listed
+    }
+
+    /// Makes the tool list `seconds` older, as if that time had passed: for the tests.
+    func ageList(by seconds: TimeInterval) {
+        lock.lock()
+        listedAt = listedAt.addingTimeInterval(-seconds)
+        lock.unlock()
     }
 
     private func reset() {
@@ -317,6 +333,7 @@ public final class MCPHubRemote: @unchecked Sendable {
         era = nil
         listed = nil
         mirrors = [:]
+        listTTL = nil
         lock.unlock()
     }
 
@@ -336,10 +353,12 @@ public final class MCPHubRemote: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// A tool list as it is kept: the tools, and the parameters each wants mirrored as headers.
+    /// A tool list as it is kept: the tools, the parameters each wants mirrored as headers, and how long it may be
+    /// kept (the shortest `ttlMs` of its pages, 2026-07-28 only).
     private struct Listing {
         var tools: [[String: Any]]
         var mirrors: [String: [MCPClientDialect.HeaderParam]] = [:]
+        var ttl: TimeInterval?
     }
 
     /// A start (`start`) when there is none, then every page of its tool list. From a 2026-07-28 server, a tool whose
@@ -351,6 +370,7 @@ public final class MCPHubRemote: @unchecked Sendable {
         lock.unlock()
         if !isStarted, case .failure(let failure) = start(endpoint, until: deadline) { return .failure(failure) }
         var tools: [[String: Any]] = []
+        var ttl: TimeInterval?
         var cursor: String?
         for _ in 0..<50 {
             var params: [String: Any] = [:]
@@ -364,11 +384,12 @@ public final class MCPHubRemote: @unchecked Sendable {
                 return .failure(Failure("\(name) was reached, and its tool list isn't one MCP has."))
             }
             tools += found.filter { $0["name"] is String }
+            if let said = MCPClientDialect.ttl(result) { ttl = min(ttl ?? said, said) }
             cursor = result["nextCursor"] as? String
             if cursor == nil || tools.count >= 2_000 { break }
         }
         guard isModern else { return .success(Listing(tools: tools)) }
-        var listing = Listing(tools: [])
+        var listing = Listing(tools: [], ttl: ttl)
         for tool in tools {
             let named = tool["name"] as? String ?? ""
             switch MCPClientDialect.headerParams(schema: tool["inputSchema"]) {

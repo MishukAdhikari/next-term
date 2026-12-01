@@ -21,6 +21,7 @@ import Foundation
 ///   (`requestState` alone) is, up to three times.
 /// - **Parameters as headers** (2026-07-28 over HTTP). A parameter marked `x-mcp-header` goes as `Mcp-Param-<name>` too;
 ///   a tool whose marks break MCP's rules is left out, as MCP says.
+/// - **List life.** A 2026-07-28 tool list is kept as long as its `ttlMs` says, but never under ten seconds.
 public enum MCPClientDialect {
     /// The era a server is spoken to in, and the version.
     public enum Era: Equatable, Sendable {
@@ -325,6 +326,25 @@ public enum MCPClientDialect {
         let most = 9_007_199_254_740_991.0
         guard double.rounded() == double, abs(double) <= most else { return nil }
         return String(Int64(double))
+    }
+
+    // MARK: list life
+
+    /// The shortest a 2026-07-28 tool list is kept, whatever its `ttlMs` says.
+    public static let ttlFloor: TimeInterval = 10
+
+    /// How long a list result says it may be kept (`ttlMs`), in seconds: nil when it doesn't say, 0 for less than 0.
+    public static func ttl(_ result: [String: Any]) -> TimeInterval? {
+        guard let number = result["ttlMs"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return max(0, number.doubleValue) / 1000
+    }
+
+    /// How long a tool list is used before it is asked for again: `standard`, or less when a 2026-07-28 server's
+    /// `ttlMs` says so, but never under `ttlFloor`. MCP asks a client to keep to `ttlMs`; the floor softens that on
+    /// purpose, so a server that says 0 (as Next Term's own door does) doesn't cost a tools/list on every call.
+    public static func listLife(ttl: TimeInterval?, standard: TimeInterval) -> TimeInterval {
+        guard let ttl else { return standard }
+        return min(standard, max(ttl, ttlFloor))
     }
 
     // MARK: sentences
