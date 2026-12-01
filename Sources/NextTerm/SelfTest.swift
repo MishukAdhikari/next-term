@@ -815,6 +815,8 @@ enum SelfTest {
         case "macKeys4": return await macKeys4Checks() // the chat: composer to conversation and back, ⌘F there
         case "macKeys5": return await macKeys5Checks(c, proj: proj) // a terminal: prompt jumps, Secure Keyboard Entry, Services, ⌥-click, ⌥⌘O
         case "macKeys6": return await macKeys6Checks(c, proj: proj) // ⌘Z on a notice and in a terminal, keys in a panel, ⌃Tab by area
+        case "macKeys7": return await macKeys7Checks(c, proj: proj) // Edit's spelling menus, Duplicate, Save As, Revert, Print, ⌃↩, F7, the ⌥ alternates
+        case "macKeys8": return await macKeys8Checks(c, proj: proj) // the shortcut recorder's rules, the commit sheet's ⌘↩, Secrets › Delete…'s keys
         case "database": // the SQLite viewer and the data head view: their cells, the value pane, editing a SQLite file
             await databaseChecks(c, proj: proj)
             await databaseCellChecks(c, proj: proj)
