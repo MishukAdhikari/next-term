@@ -811,6 +811,8 @@ enum SelfTest {
         case "projectWidths": return await projectWidthsChecks(c) // a project window's size and widths, kept across a close
         case "macKeys1": return await macKeys1Checks(c, proj: proj) // Escape: confirms, palettes, find bars, a proposal, the download, a terminal
         case "macKeys2": return await macKeys2Checks(c, proj: proj) // ⌘F to searches, Settings' keys, palettes' list keys
+        case "macKeys3": return await macKeys3Checks(c, proj: proj) // ⇧⌘E and the tree's Finder keys, Find in Files' keys, ⇧⌘U to approvals
+        case "macKeys4": return await macKeys4Checks() // the chat: composer to conversation and back, ⌘F there
         case "database": // the SQLite viewer and the data head view: their cells, the value pane, editing a SQLite file
             await databaseChecks(c, proj: proj)
             await databaseCellChecks(c, proj: proj)
