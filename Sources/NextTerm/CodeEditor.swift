@@ -675,7 +675,7 @@ class LineSpacing: NSObject, NSLayoutManagerDelegate {
 /// A document's editor: the text view in a scroll view with the line-number gutter.
 final class CodeEditorView: NSView, NSTextViewDelegate {
     let document: EditorDocument
-    let scrollView = NSScrollView()
+    let scrollView: NSScrollView = FindBarScrollView()
     let textView: CodeTextView
     private let ruler: LineNumberRuler
     let spacing: LineSpacing
@@ -1267,5 +1267,30 @@ final class CodeEditorView: NSView, NSTextViewDelegate {
         }
         markdownStyles[key] = made
         return made
+    }
+}
+
+/// A scroll view whose find bar, closed by Escape in its field or by its Done button, gives the keyboard back to the text
+/// it finds in, as every Mac find bar does. AppKit's own close leaves the keyboard to the window's next key view (a
+/// terminal, in a project window) before it hides the bar, so the close is told by the event that caused it.
+class FindBarScrollView: NSScrollView {
+    /// The bar's frame in the window while it shows, read as it hides.
+    private var barFrame: NSRect?
+
+    override var isFindBarVisible: Bool {
+        willSet {
+            barFrame = nil
+            guard !newValue, isFindBarVisible, let bar = findBarView, bar.window != nil else { return }
+            barFrame = bar.convert(bar.bounds, to: nil)
+        }
+        didSet {
+            guard let frame = barFrame, !isFindBarVisible, let text = documentView, let window,
+                  let event = NSApp.currentEvent, event.window === window else { return }
+            barFrame = nil
+            let escape = event.type == .keyDown && event.keyCode == 53
+            let done = [.leftMouseDown, .leftMouseUp].contains(event.type) && frame.contains(event.locationInWindow)
+            guard escape || done else { return }
+            window.makeFirstResponder(text)
+        }
     }
 }

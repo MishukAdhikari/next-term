@@ -852,7 +852,7 @@ final class DiffPane: NSView, DiffSelectionHost {
 }
 
 /// One side of the diff: a read-only text view with fixed-height rows, tinted per row, with line numbers.
-final class DiffColumn: NSScrollView {
+final class DiffColumn: FindBarScrollView {
     enum Side { case left, right }
     let side: Side
     let textView: DiffTextView

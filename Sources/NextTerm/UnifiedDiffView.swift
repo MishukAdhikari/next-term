@@ -40,7 +40,7 @@ final class DiffLayoutMenu: NSObject, NSMenuItemValidation {
 /// click. Read-only text, syntax-coloured, the changed words marked. Rows have one height, so a row is
 /// found from its place. In a diff tab it scrolls both ways; on the All files page it scrolls sideways
 /// only and is as tall as its rows, the page scrolling it.
-final class UnifiedColumn: NSScrollView {
+final class UnifiedColumn: FindBarScrollView {
     let textView: UnifiedTextView
     let scrollsVertically: Bool
     private let spacing = LineSpacing()
