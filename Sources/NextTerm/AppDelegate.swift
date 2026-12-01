@@ -1221,6 +1221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         MCPRestoredTabs.drainAtQuit(update: restart)
         ClaudeIDEServer.shared.stop() // removes the lock file
         MainActor.assumeIsolated { AttentionMetrics.shared.save() } // the attention metrics' last counts (plan 050 R23)
+        controllers.forEach { $0.saveProjectFrame() } // each project's window at the size it quits at (ProjectLayoutStore)
         GeminiIDEServer.shared.stop()
         CopilotIDEServer.shared.stop()
         // The quit's last save (KTD18): the update's, under its consent, or what Settings › General says now, with the quit's
@@ -1290,6 +1291,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: previous.frame.minX, y: previous.frame.maxY)))
         } else {
             controller.window?.center()
+        }
+        // A project opened before comes back at the size it had, wherever it is opened from (ProjectLayoutStore); off a
+        // window of the same project already there, by a cascade.
+        if tabInto == nil, let window = controller.window, let frame = ProjectLayoutStore.frame(for: controller.project) {
+            window.setFrame(frame, display: false)
+            let taken: Bool = controllers.contains { (other: TerminalWindowController) -> Bool in
+                guard let shown = other.window, shown.isVisible else { return false }
+                return abs(shown.frame.minX - frame.minX) < 1 && abs(shown.frame.maxY - frame.maxY) < 1
+            }
+            if taken { window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: frame.minX, y: frame.maxY))) }
         }
         controllers.append(controller)
         indexed(controller) // in every window's column, before it shows
