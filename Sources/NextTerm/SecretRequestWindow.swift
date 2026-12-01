@@ -78,6 +78,7 @@ final class SecretRequestWindow: NSWindowController, NSWindowDelegate, NSTextFie
                               backing: .buffered, defer: false)
         window.title = SecretApprovalPanel.sanitized(content.title, limit: 200)
         window.keepsItsOwnFrame()
+        DialogKeys.join(window) // Tab and Return through its buttons
         window.titleVisibility = .hidden // the heading says it once; the title stays for VoiceOver and the Window menu
         window.isReleasedWhenClosed = false
         super.init(window: window)

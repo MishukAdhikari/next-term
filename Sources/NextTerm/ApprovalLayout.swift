@@ -203,6 +203,13 @@ final class PrimaryButton: NSButton {
 
     override var wantsUpdateLayer: Bool { true }
 
+    /// The ring Tab draws around it (DialogKeys) follows its fill.
+    override var focusRingMaskBounds: NSRect { bounds }
+
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+    }
+
     override func updateLayer() {
         let fill: NSColor = look == .accent ? .controlAccentColor : .systemRed
         let shown = isHighlighted ? fill.blended(withFraction: 0.25, of: .shadowColor) ?? fill : fill
@@ -228,6 +235,7 @@ final class DisclosureRow: NSStackView {
         super.init(frame: .zero)
         triangle.setButtonType(.pushOnPushOff)
         triangle.bezelStyle = .disclosure
+        triangle.identifier = DialogKeys.skipIdentifier // Tab stops at its words, which open it too
         triangle.state = .off
         triangle.target = self
         triangle.action = #selector(toggled)

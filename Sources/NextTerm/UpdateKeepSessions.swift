@@ -623,6 +623,7 @@ final class UpdateSheetController: NSWindowController, NSWindowDelegate {
                               backing: .buffered, defer: false)
         window.title = "Software Update"
         window.keepsItsOwnFrame()
+        DialogKeys.join(window) // Tab and Return through its buttons
         window.isReleasedWhenClosed = false
         window.animationBehavior = .alertPanel
         super.init(window: window)

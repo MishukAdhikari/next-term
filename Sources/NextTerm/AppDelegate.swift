@@ -633,6 +633,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             UserKeys.pressed()
             return event
         }
+        // Tab and Return through every dialog's buttons, with Keyboard navigation off as it is by default (DialogKeys).
+        MainActor.assumeIsolated { DialogKeys.install() }
         RemotePoller.shared.start() // status of remote tabs, from their hosts
         followAgentSpinner()
         // Claude Code's IDE link, before the first tab so every tab can use it.
@@ -1205,6 +1207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         quit.keyEquivalent = ""
         quit.hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels() // Return keeps everything running; Tab reaches Quit (DialogKeys)
         return alert
     }
 
@@ -1670,8 +1673,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             alert.alertStyle = .warning
             alert.messageText = target.project == nil ? "Replace the tabs in this window?" : "Replace the project in this window?"
             alert.informativeText = TerminalWindowController.stopText("This stops", busy)
-            alert.addButton(withTitle: "Replace")
+            alert.addButton(withTitle: "Replace").hasDestructiveAction = true
             alert.addButton(withTitle: "Cancel")
+            alert.returnCancels() // replacing stops what runs: Return keeps it
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
         target.adoptProject(path)

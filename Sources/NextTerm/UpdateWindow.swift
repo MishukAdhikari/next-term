@@ -27,6 +27,7 @@ final class UpdateWindowController: NSWindowController, NSWindowDelegate {
                              backing: .buffered, defer: false)
         window.title = "Software Update"
         window.keepsItsOwnFrame()
+        DialogKeys.join(window) // Tab and Return through its buttons
         window.minSize = NSSize(width: 460, height: 340)
         window.isReleasedWhenClosed = false
         window.animationBehavior = .alertPanel

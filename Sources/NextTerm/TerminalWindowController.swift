@@ -3141,6 +3141,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         alert.informativeText = closeStops
         alert.addButton(withTitle: "Close Window").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels() // what runs keeps running unless Close Window is clicked or reached with Tab
         alert.beginSheetModal(for: sender) { [weak self] response in
             guard let self else { return }
             guard response == .alertFirstButtonReturn else { return self.opensWelcome = false }
@@ -3394,6 +3395,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         alert.informativeText = [busy.isEmpty ? "" : Self.stopText("Closing it stops", busy), kept].filter { !$0.isEmpty }.joined(separator: "\n\n")
         alert.addButton(withTitle: "Close Tab").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        alert.returnCancels()
         alert.beginSheetModal(for: window) { [weak self] response in
             if response == .alertFirstButtonReturn { group.panes.forEach { self?.remove($0) } }
         }

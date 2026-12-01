@@ -415,6 +415,7 @@ final class ImportWindowController: NSWindowController, NSWindowDelegate {
                               backing: .buffered, defer: false)
         window.title = "Import Settings and Shortcuts"
         window.keepsItsOwnFrame()
+        DialogKeys.join(window) // Tab and Return through its buttons
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
