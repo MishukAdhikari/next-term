@@ -176,6 +176,16 @@ public struct TabStatus {
         return unseen ?? .idle
     }
 
+    /// Seconds since its terminal last printed (a keystroke's echo aside), on the clock passed as `now`.
+    public func sinceOutput(at now: TimeInterval) -> TimeInterval { now - lastOutputAt }
+
+    /// Whether the windows' beat counts this tab as running something (TickerPace.counts): an agent quiet at its prompt
+    /// does not.
+    public func keepsPace(at now: TimeInterval) -> Bool {
+        TickerPace.counts(running: running, agent: kind == .agent, state: state,
+                          settling: busy || lastStop != nil || heldWords != nil || pendingNotice != nil, sinceOutput: now - lastOutputAt)
+    }
+
     // MARK: events from the shell integration
 
     /// `typed` is the line as entered; `expanded` has aliases expanded (zsh's preexec $3), which is how

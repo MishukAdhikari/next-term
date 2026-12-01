@@ -2,11 +2,12 @@ import AppKit
 import NextTermCore
 
 /// Where each local agent tab's agent works: its checkout and branch, for the one mark a tab gets when that is
-/// not what its window shows or its branch was switched under it. Once a second while an agent runs in a local
-/// tab: each agent's own folder (its process's, or the one its session record names after a move the process
-/// didn't make) and what its session record says it wrote since, git's worktree list for its repository (read
-/// again only when a HEAD or a git folder changed), then WorktreeLifecycle, the one record of where each agent
-/// works. The reads run off the main thread; remote tabs get nothing.
+/// not what its window shows or its branch was switched under it. Once a second while an agent in a local tab may
+/// be moving, every 5 s while all of them wait at their prompts, not at all with none running (AgentPlacesPace):
+/// each agent's own folder (its process's, or the one its session record names after a move the process didn't
+/// make) and what its session record says it wrote since, git's worktree list for its repository (read again only
+/// when a HEAD, its reflog or a git folder changed, or after AgentPlacesPace.refresh), then WorktreeLifecycle, the
+/// one record of where each agent works. The reads run off the main thread; remote tabs get nothing.
 /// Design: claudedocs/2026-10-09-brainstorm-branch-aware-agents (R1–R10, R30).
 final class AgentPlaces {
     static let shared = AgentPlaces()
@@ -31,7 +32,13 @@ final class AgentPlaces {
     private var shellCommands: [PlaceSighting.ShellCommand] = []
     private var commandsSeen: [String: Int] = [:]
     private var reading = false
+    /// The next look, once; nil while no agent runs (`wake` starts them again).
     private var timer: Timer?
+    private var timerInterval: TimeInterval = 0
+    /// When a look last saw an agent's place or folder change: the busy pace holds a while after.
+    private var lastChange = Date.distantPast
+    /// The local agent tabs running at the last beat: one gone brings the next look forward, as one started does.
+    private var runningAgents: Set<UUID> = []
 
     // Read and written on `queue` only.
     private let queue = DispatchQueue(label: "nextterm.places", qos: .utility)
@@ -42,7 +49,7 @@ final class AgentPlaces {
     private var startRepositories: [String: (startedAt: Date, repository: String?)] = [:]
     private var repositoryCache: [String: (found: (commonDir: String, root: String)?, at: Date)] = [:]
     private var roots: [String: String] = [:]
-    private var checkoutCache: [String: (signature: String, checkouts: [Checkout])] = [:]
+    private var checkoutCache: [String: (signature: String, checkouts: [Checkout], read: Date)] = [:]
     /// Claude Code transcripts by session id, and when one was last looked for and not found.
     private var transcripts: [String: String] = [:]
     /// The agents' session records, followed as they grow.
@@ -62,10 +69,6 @@ final class AgentPlaces {
     }()
 
     private init() {
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
-        timer.tolerance = 0.2 // its wakeups may join the system's others
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
         agentsEnded = { [weak self] ended in
             guard let history = self?.history else { return }
             MainActor.assumeIsolated { WorktreeEndOffer.agentsEnded(ended, history: history) }
@@ -237,7 +240,53 @@ final class AgentPlaces {
         controller.project ?? controller.sidebar.root?.path
     }
 
-    // MARK: once a second
+    // MARK: the looks
+
+    /// The next look in `seconds`, in place of any due.
+    private func schedule(_ seconds: TimeInterval) {
+        timer?.invalidate()
+        let timer = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
+            self?.timer = nil
+            self?.tick()
+        }
+        timer.tolerance = seconds / 5 // its wakeups may join the system's others
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        timerInterval = seconds
+    }
+
+    /// Every beat of the windows' clock (WindowTicker): an agent started with no look due, or one waiting at its
+    /// prompt started working or printing, brings the next look forward. Only reads the tabs' states.
+    func wake() {
+        guard let app = AppDelegate.shared else { return }
+        let agents: [UUID: AgentPlacesPace.Agent] = Self.paceAgents(app.controllers)
+        let running: Set<UUID> = Set(agents.keys)
+        let ended: Bool = AgentPlacesPace.agentEnded(before: runningAgents, now: running)
+        runningAgents = running
+        // An agent gone: the look that drops its place, and tells WorktreeLifecycle, comes now, not at the quiet pace.
+        if ended { schedule(0.05) }
+        guard let wanted = AgentPlacesPace.interval(Array(agents.values), sinceChange: Date().timeIntervalSince(lastChange)) else {
+            commandsSeen = [:] // no agent to credit a switch to: what shells ran meanwhile is never counted later
+            return
+        }
+        noteShellCommands(app.controllers, at: Date()) // each beat, as quick shell commands come and go between looks
+        if timer == nil, !reading { return schedule(0.05) }
+        if wanted < timerInterval, let due = timer?.fireDate, due.timeIntervalSinceNow > wanted { schedule(wanted) }
+    }
+
+    /// The agents that count for the pace: the local ones running.
+    private static func paceAgents(_ controllers: [TerminalWindowController]) -> [UUID: AgentPlacesPace.Agent] {
+        let now: TimeInterval = TerminalTab.now
+        var agents: [UUID: AgentPlacesPace.Agent] = [:]
+        for tab in controllers.flatMap(\.tabs) {
+            let status = tab.status
+            guard tab.remote == nil, status.running, status.kind == .agent, let since = status.runningSince else { continue }
+            agents[tab.id] = AgentPlacesPace.Agent(working: status.state == .working, sinceStart: now - since, sinceOutput: status.sinceOutput(at: now))
+        }
+        return agents
+    }
+
+    // MARK: each look
 
     /// One agent tab, as read on the main thread.
     private struct Probe {
@@ -272,6 +321,10 @@ final class AgentPlaces {
                                     named: agent == .opencode ? tab.shownSessionID ?? tab.localAgent?.resumedID(in: status.command) : nil))
             }
         }
+        // The next look, by how likely an agent is to be moving; none with no agent (the windows' beat wakes it).
+        if let next = AgentPlacesPace.interval(Array(Self.paceAgents(app.controllers).values), sinceChange: now.timeIntervalSince(lastChange)) {
+            schedule(next)
+        }
         guard !probes.isEmpty else {
             AgentSessionClaims.shared.keep(only: [])
             if !places.isEmpty || !folders.isEmpty {
@@ -291,6 +344,9 @@ final class AgentPlaces {
         }
         guard !reading, let git = GitWriter.git else { return }
         reading = true
+        #if DEBUG
+        PowerCounts.placeLooks += 1
+        #endif
         ownSwitches = ownSwitches.filter { now.timeIntervalSince($0.value) < 60 }
         ownTargets = ownTargets.filter { ownSwitches[$0.key] != nil }
         shellCommands.removeAll { now.timeIntervalSince($0.at) > 60 }
@@ -303,6 +359,10 @@ final class AgentPlaces {
             let read = self.read(probes, windows: windows, sighting: sighting, git: git, home: home, at: now)
             DispatchQueue.main.async { [self] in
                 reading = false
+                if read.places != places || read.folders.mapValues(\.folder) != folders.mapValues(\.folder) {
+                    lastChange = Date()
+                    wake() // a move seen: the next look comes at the busy pace
+                }
                 places = read.places
                 folders = read.folders
                 shown = read.shown
@@ -507,15 +567,20 @@ final class AgentPlaces {
         return found
     }
 
-    /// A repository's checkouts: `git worktree list` again only when a HEAD or a git folder changed, and
-    /// every 30 s (a branch's own commits move no HEAD file).
+    /// A repository's checkouts: `git worktree list` again only when a HEAD, its reflog (a branch's own commits) or a
+    /// git folder changed, or once AgentPlacesPace.refresh has passed.
     private func checkouts(of repository: String, git: String, at now: Date) -> [Checkout] {
-        let signature = AgentLocation.signature(commonDir: repository) + "\n" + String(Int(now.timeIntervalSince1970 / 30))
+        let signature = AgentLocation.signature(commonDir: repository)
         let cached = checkoutCache[repository]
-        if let cached, cached.signature == signature { return cached.checkouts }
+        if let cached, !AgentPlacesPace.rereads(signature: signature, cached: cached.signature, sinceRead: now.timeIntervalSince(cached.read)) {
+            return cached.checkouts
+        }
         let root = cached?.checkouts.first(where: \.isMain)?.path ?? roots[repository] ?? repository
         guard let fresh = AgentLocation.checkouts(in: root, git: git) else { return cached?.checkouts ?? [] }
-        checkoutCache[repository] = (signature, fresh)
+        #if DEBUG
+        PowerCounts.worktreeLists += 1 // off the main thread, one look at a time: a count, not a race worth a lock
+        #endif
+        checkoutCache[repository] = (signature, fresh, now)
         return fresh
     }
 }

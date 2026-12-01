@@ -10,8 +10,9 @@ import NextTermCore
 ///   they did with a ticker per window.
 /// - `background`, once a second: something runs, but in a window no one is looking at, or with another app in use.
 ///   Notices and the Dock badge still come within a second.
-/// - `idle`, every 2 seconds: nothing runs anywhere. Output in any tab (a command starting where the shell reports
-///   nothing) brings the pace back at once (`noteOutput`).
+/// - `idle`, every 2 seconds: nothing runs anywhere, or only agents quiet at their prompts (TabStatus.keepsPace).
+///   Output in any tab (a command starting where the shell reports nothing, an agent's next turn) brings the pace
+///   back at once (`noteOutput`).
 ///
 /// Each beat has a quarter of its length as tolerance, so macOS can fold it in with other wakeups.
 final class WindowTicker {
@@ -76,7 +77,11 @@ final class WindowTicker {
     /// last look was.
     private func fire(prompted: Bool = false) {
         let interval = pace?.rawValue ?? Pace.watching.rawValue
+        #if DEBUG
+        PowerCounts.beats += 1
+        #endif
         for controller in AppDelegate.shared.controllers { controller.tick(interval: interval, prompted: prompted) }
+        AgentPlaces.shared.wake() // where agents work: looked at again soon after one starts or starts working
         retune()
     }
 }

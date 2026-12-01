@@ -281,6 +281,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
     /// A question about closing, asked while this project was merged behind another's tab: it waits for its tab to come
     /// to the front (TerminalWindowTabs), and the tab is marked meanwhile.
     var heldQuestion: (() -> Void)?
+    /// How many times in a row the tab in front could not be read when its tabs changed; the change is looked at again
+    /// a moment later, until AppKit answers (TerminalWindowTabs).
+    var frontUnknownRetries: Int = 0
+    var frontRetryPending = false
     /// File › Close Window asked once about what stops in every project of a merged window: this one closes without
     /// asking that again (MergedWindowClose).
     var stopConfirmed = false
@@ -1165,8 +1169,18 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
     /// Something someone can look at: not minimised, hidden or covered (NSWindow.canBeSeen).
     var canBeSeen: Bool { window?.canBeSeen != false }
 
-    /// A command or an agent runs in one of this window's tabs: the beat watches it (WindowTicker).
-    var runsSomething: Bool { tabs.contains { $0.status.running } }
+    /// A command or an agent runs in one of this window's tabs: the beat watches it (WindowTicker). An agent quiet at its
+    /// prompt does not count (TabStatus.keepsPace): its next turn prints first, and output brings the beat back at once.
+    /// Unless its state can change without output in its terminal: herdr's agents, and an agent session, report theirs
+    /// another way.
+    var runsSomething: Bool {
+        let now: TimeInterval = TerminalTab.now
+        return tabs.contains { (tab: TerminalTab) -> Bool in
+            guard tab.status.running else { return false }
+            if tab.followsHerdr || tab.status.program == CommandClassifier.agentSessionProgram { return true }
+            return tab.status.keepsPace(at: now)
+        }
+    }
 
     /// One beat of the shared clock (WindowTicker), `interval` seconds after the last; `prompted` by output while
     /// idle, it looks at each tab's foreground process at once (a command may have started there).

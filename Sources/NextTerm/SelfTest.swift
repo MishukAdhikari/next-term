@@ -743,6 +743,7 @@ enum SelfTest {
         case "reviewComments": return await reviewCommentsChecks() // review comments in a diff, sent to the agent as one prompt
         case "sessionPreview": return await sessionPreviewChecks() // ⌥⌘O: the selected session’s last turns beside the list
         case "places": return await placeChecks(c) // where agents work: the place mark, list_tabs, writes in a sibling worktree
+        case "idlePower": return await idlePowerChecks(c) // idle agents: the clock's beats and the looks where agents work, for top
         case "held": return await heldWorktreeChecks(c)
         case "closeWorktree": return await closeWorktreeChecks()
         case "moveTab": return await moveTabChecks() // a tab moved live into another window: same process, output, scrollback, draft
