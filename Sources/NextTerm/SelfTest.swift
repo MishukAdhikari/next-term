@@ -805,6 +805,8 @@ enum SelfTest {
         case "themes": return await themeGalleryChecks(c) // every theme shipped, one by one: its colours, chosen live, screenshots
         case "layoutPicker": return await layoutPickerChecks(c, proj: proj) // "How do you like to work?": its sheet, Skip, each card's layout
         case "windowTabs": return await windowTabsChecks(c) // a system tab bar over a project window: everything moves below it
+        case "dialogKeys": return await dialogKeysChecks(c, proj: proj) // Tab, Return, Space and Escape through dialogs' buttons
+        case "projectWidths": return await projectWidthsChecks(c) // a project window's size and widths, kept across a close
         case "database": // the SQLite viewer and the data head view: their cells, the value pane, editing a SQLite file
             await databaseChecks(c, proj: proj)
             await databaseCellChecks(c, proj: proj)
@@ -3842,7 +3844,7 @@ enum SelfTest {
 
     /// A press at `from`, moved to `to` in `steps` and released there (window coordinates): real mouse events
     /// through the app's event queue, as a hand makes them.
-    private static func drag(in window: NSWindow, from: NSPoint, to: NSPoint, steps: Int = 1) async {
+    static func drag(in window: NSWindow, from: NSPoint, to: NSPoint, steps: Int = 1) async {
         func event(_ type: NSEvent.EventType, at point: NSPoint) -> NSEvent? {
             NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
