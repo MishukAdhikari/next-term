@@ -1124,6 +1124,11 @@ final class ShortcutRecorder: NSButton {
     var onChange: (() -> Void)?
     private var monitor: Any?
     private var clickMonitor: Any?
+    /// Recording stops when Settings stops being the key window: the keys typed elsewhere are never taken.
+    private var resignObserver: NSObjectProtocol?
+
+    /// Whether it is waiting for a key now (for the self-test).
+    var isRecording: Bool { monitor != nil }
 
     init(commandID: String) {
         self.commandID = commandID
@@ -1148,8 +1153,18 @@ final class ShortcutRecorder: NSButton {
         guard monitor == nil else { return }
         title = "Type shortcut…"
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.record(event)
+            guard let self else { return event }
+            // A key typed in another window (a panel that took the keyboard) is that window's, and recording stops.
+            guard event.window === self.window else {
+                self.stopRecording()
+                return event
+            }
+            self.record(event)
             return nil // the keys belong to the recorder, not to the menus
+        }
+        resignObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window,
+                                                                queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stopRecording() }
         }
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             self?.stopRecording()
@@ -1160,6 +1175,8 @@ final class ShortcutRecorder: NSButton {
     private func record(_ event: NSEvent) {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if event.keyCode == 53 { return stopRecording() } // ⎋
+        // ⌘. is Cancel on a Mac, as ⎋.
+        if let typed = KeyboardShortcuts.chord(from: event), MacKeyConventions.cancels(typed) { return stopRecording() }
         if flags.isEmpty, event.keyCode == 51 || event.keyCode == 117 { // ⌫ or ⌦ alone: no shortcut
             commit(nil)
             return
@@ -1168,7 +1185,27 @@ final class ShortcutRecorder: NSButton {
             NSSound.beep() // needs ⌘ or ⌃ (or a function key), so typing is never swallowed; ↩ will do in the sidebar
             return
         }
+        // macOS keeps it: saved, it would never fire. Said why, and the old shortcut stays.
+        if let reason = MacKeyConventions.systemReason(chord) {
+            stopRecording()
+            let alert = NSAlert()
+            alert.messageText = "\(chord.display) can\u{2019}t be a shortcut in Next Term."
+            alert.informativeText = "macOS keeps it for \(reason), so Next Term never sees it. Choose another shortcut for “\(KeyboardShortcuts.shared.placedTitle(of: commandID))”."
+            alert.addButton(withTitle: "OK")
+            present(alert) { _ in }
+            return
+        }
         commit(chord)
+    }
+
+    /// The last alert it showed (for the self-test).
+    private(set) weak var shownAlert: NSAlert?
+
+    /// An alert as a sheet over Settings (so the keyboard and the self-test reach it), or on its own without a window.
+    private func present(_ alert: NSAlert, then done: @escaping (NSApplication.ModalResponse) -> Void) {
+        shownAlert = alert
+        guard let window else { return done(alert.runModal()) }
+        alert.beginSheetModal(for: window, completionHandler: done)
     }
 
     private func commit(_ chord: KeyChord?) {
@@ -1177,26 +1214,46 @@ final class ShortcutRecorder: NSButton {
         // A key two parts of the window share is no clash (KeyBindings.canShareKey): the editor's command and a
         // terminal command on ⌘D. A command for everywhere on ⌘D clashes with both.
         let owners = chord.map { shortcuts.bindings.owners(of: $0, defaults: shortcuts.defaults, except: commandID) } ?? []
-        if let chord, !owners.isEmpty {
-            let names = owners.map { "“\(shortcuts.placedTitle(of: $0))”" }.joined(separator: " and ")
-            let alert = NSAlert()
-            alert.messageText = "\(chord.display) is used by \(names)."
-            alert.informativeText = "Use it for “\(shortcuts.placedTitle(of: commandID))” instead? \(names) \(owners.count == 1 ? "is" : "are") left without a shortcut."
-            alert.addButton(withTitle: "Use It Here")
-            alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return showCurrent() }
-            for owner in owners { shortcuts.set(nil, for: owner) }
+        // A key every Mac app gives one command (⌘C Copy, ⌘Q Quit): taking it is allowed, after a warning that names what
+        // loses it, whose Return and Escape keep things as they are.
+        let standard = chord.flatMap { MacKeyConventions.standardWarning($0, for: commandID) }
+        guard let chord, !owners.isEmpty || standard != nil else {
+            shortcuts.set(chord, for: commandID)
+            showCurrent()
+            onChange?()
+            return
         }
-        shortcuts.set(chord, for: commandID)
-        showCurrent()
-        onChange?()
+        let names = owners.map { "“\(shortcuts.placedTitle(of: $0))”" }.joined(separator: " and ")
+        let title = shortcuts.placedTitle(of: commandID)
+        let alert = NSAlert()
+        if let standard {
+            alert.messageText = "\(chord.display) is \(standard.name) in every Mac app."
+            let loses = owners.isEmpty ? "" : " \(names) \(owners.count == 1 ? "is" : "are") left without a shortcut."
+            alert.informativeText = "Use it for “\(title)” instead? Pressing \(chord.display) in Next Term then no longer does \(standard.name).\(loses)"
+        } else {
+            alert.messageText = "\(chord.display) is used by \(names)."
+            alert.informativeText = "Use it for “\(title)” instead? \(names) \(owners.count == 1 ? "is" : "are") left without a shortcut."
+        }
+        alert.addButton(withTitle: "Use It Here")
+        alert.addButton(withTitle: "Cancel")
+        if standard != nil { alert.returnCancels() } // the Mac's own key: keeping it is the safe answer
+        present(alert) { [weak self] response in
+            guard let self else { return }
+            guard response == .alertFirstButtonReturn else { return self.showCurrent() }
+            for owner in owners { shortcuts.set(nil, for: owner) }
+            shortcuts.set(chord, for: self.commandID)
+            self.showCurrent()
+            self.onChange?()
+        }
     }
 
     private func stopRecording() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         monitor = nil
         clickMonitor = nil
+        resignObserver = nil
         showCurrent()
     }
 
