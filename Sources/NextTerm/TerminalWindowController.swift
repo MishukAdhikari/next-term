@@ -440,6 +440,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
             if self.ghosts.handle(event, in: view) { return true }
             if TerminalPromptKeys.handle(event, in: view) { return true }
             if Self.swallowsOptionCommandO(event) { return true }
+            if TerminalLookUp.handle(event, in: view) { return true }
             return Self.sendTextEditing(event, in: view)
         }
         window.onFirstResponderChange = { [weak self] responder in

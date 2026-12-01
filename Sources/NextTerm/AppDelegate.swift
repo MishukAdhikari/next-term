@@ -621,6 +621,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if !SelfTest.isRequested { layoutPickerDue = LayoutPicker.isDue(in: .standard) }
         MainActor.assumeIsolated { ThemeWatch.start() } // the app's look, before any window opens (plan 049)
         MainActor.assumeIsolated { CommandW.start() } // every popover shown is known, for ⌘W to close it first
+        MainActor.assumeIsolated { SecureKeyboard.start() } // Secure Keyboard Entry: the toggle, and on at a password
         UsersWindow.watchCloses() // a key panel's close leaves the keyboard in the tab in front (plan 032)
         // Secrets' marks first, with no crypto, so the first MCP answer and IDE message are already masked; then the
         // load check, off the main thread.
@@ -1973,6 +1974,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if item.action == #selector(closeTab(_:)) { return MainActor.assumeIsolated { CommandW.target(project: nil) != nil } }
         if item.action == #selector(reopenClosedTab(_:)) { return !ClosedTabs.isEmpty }
         if item.action == #selector(toggleOptionAsMeta(_:)) { item.state = Preferences.optionAsMeta ? .on : .off }
+        if item.action == #selector(toggleSecureKeyboardEntry(_:)) {
+            // Mixed: on just now by itself, for a password, with the toggle off.
+            item.state = Preferences.secureKeyboardEntry ? .on : MainActor.assumeIsolated { SecureKeyboard.isAutomatic } ? .mixed : .off
+        }
         if item.action == #selector(setTerminalPosition(_:)) {
             item.state = item.representedObject as? String == terminalPosition.rawValue ? .on : .off
         }
@@ -2652,6 +2657,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         item(app, "Check for Updates Automatically", #selector(toggleAutomaticUpdates(_:)), "", target: self)
         item(app, "Install Command Line Tool (nxtrm)…", #selector(installCommandLineTool(_:)), "", target: self)
         item(app, "Import Settings and Shortcuts…", #selector(showImport(_:)), "", target: self)
+        // As in Terminal.app: no other app can read the keys typed while Next Term is in front. On by itself at a password.
+        item(app, "Secure Keyboard Entry", #selector(toggleSecureKeyboardEntry(_:)), "", target: self)
         // Shown while an agent's setup (apply_setup) can be undone, across relaunches.
         undoAgentSetupItem = item(app, "Undo Agent Setup…", #selector(undoAgentSetup(_:)), "", target: self)
         agentSetupChanged(nil)
@@ -2662,6 +2669,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let services = NSMenu()
         app.addItem(withTitle: "Services", action: nil, keyEquivalent: "").submenu = services
         NSApp.servicesMenu = services
+        // A terminal's selection goes to Services as text (TerminalServices).
+        NSApp.registerServicesMenuSendTypes([.string], returnTypes: [])
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Next Term", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         item(app, "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
