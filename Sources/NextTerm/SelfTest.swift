@@ -809,6 +809,8 @@ enum SelfTest {
         case "windowTabs": return await windowTabsChecks(c) // a system tab bar over a project window: everything moves below it
         case "dialogKeys": return await dialogKeysChecks(c, proj: proj) // Tab, Return, Space and Escape through dialogs' buttons
         case "projectWidths": return await projectWidthsChecks(c) // a project window's size and widths, kept across a close
+        case "sidebarKeptState": return await sidebarKeptStateChecks(c) // the sidebar's groups and folders as the person left them
+        case "sidebarTextSize": return await sidebarTextSizeChecks(c) // the sidebar at Small, Medium and Large
         case "macKeys1": return await macKeys1Checks(c, proj: proj) // Escape: confirms, palettes, find bars, a proposal, the download, a terminal
         case "macKeys2": return await macKeys2Checks(c, proj: proj) // ⌘F to searches, Settings' keys, palettes' list keys
         case "macKeys3": return await macKeys3Checks(c, proj: proj) // ⇧⌘E and the tree's Finder keys, Find in Files' keys, ⇧⌘U to approvals
