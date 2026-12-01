@@ -34,6 +34,60 @@ import Testing
     done
     """#
 
+    /// A fake MCP server that speaks only 2026-07-28: `initialize` gets a -32601 (with MODERN_INIT=-32022, an
+    /// `UnsupportedProtocolVersionError` naming 2026-07-28), `server/discover` a DiscoverResult (with
+    /// MODERN_DISCOVER=refuse, a -32601 too: it refuses both eras), and a request without the version in `_meta` a
+    /// -32602. Its tools: `echo`; `again` (asks to be asked again with its `requestState` once); `ask` (asks for the
+    /// user's input); `stray` (sends a ping of its own before its answer); `slow` (never answers). Each line's method
+    /// (`(answer)` for an answer) goes to the file MODERN_LOG, and the line itself to MODERN_LINES, when they're set.
+    static let modern = #"""
+    #!/bin/sh
+    while IFS= read -r line; do
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+      [ -n "$MODERN_LOG" ] && printf '%s\n' "${method:-(answer)}" >> "$MODERN_LOG"
+      [ -n "$MODERN_LINES" ] && printf '%s\n' "$line" >> "$MODERN_LINES"
+      [ -n "$method" ] && [ -n "$id" ] || continue
+      if [ "$method" = initialize ]; then
+        if [ "$MODERN_INIT" = "-32022" ]; then
+          printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28"]}}}\n' "$id"
+        else
+          printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found: initialize"}}\n' "$id"
+        fi
+        continue
+      fi
+      case "$line" in
+        *'"io.modelcontextprotocol'*'protocolVersion":"2026-07-28"'*) ;;
+        *) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"No protocol version in _meta"}}\n' "$id"; continue ;;
+      esac
+      case "$method" in
+        server/discover)
+          if [ "$MODERN_DISCOVER" = refuse ]; then
+            printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found: server/discover"}}\n' "$id"
+          else
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"serverInfo":{"name":"modern","version":"1"}}}\n' "$id"
+          fi ;;
+        tools/list)
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","ttlMs":0,"tools":[{"name":"echo","description":"Says hello back","inputSchema":{"type":"object"}},{"name":"again","description":"Asks to be asked again","inputSchema":{"type":"object"}},{"name":"ask","description":"Asks the user","inputSchema":{"type":"object"}},{"name":"stray","description":"Pings first","inputSchema":{"type":"object"}},{"name":"slow","description":"Never answers","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+        tools/call)
+          case "$line" in
+            *'"name":"echo"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","content":[{"type":"text","text":"hello from modern"}]}}\n' "$id" ;;
+            *'"name":"again"'*)
+              case "$line" in
+                *'"requestState":"round-1"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","content":[{"type":"text","text":"done after 1"}]}}\n' "$id" ;;
+                *) printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"input_required","requestState":"round-1"}}\n' "$id" ;;
+              esac ;;
+            *'"name":"ask"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"input_required","requestState":"asked","inputRequests":{"confirm":{"method":"elicitation/create","params":{"message":"Go on?","requestedSchema":{"type":"object"}}}}}}\n' "$id" ;;
+            *'"name":"stray"'*)
+              printf '{"jsonrpc":"2.0","id":"server-1","method":"ping"}\n'
+              printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","content":[{"type":"text","text":"after a ping"}]}}\n' "$id" ;;
+            *'"name":"slow"'*) sleep 5 ;;
+          esac ;;
+        *) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$id" ;;
+      esac
+    done
+    """#
+
     init() throws {
         let made = FileManager.default.temporaryDirectory.appendingPathComponent("nt-mcphub-session-\(UUID().uuidString)").path
         try FileManager.default.createDirectory(atPath: made + "/work", withIntermediateDirectories: true)
@@ -424,6 +478,89 @@ import Testing
             answers.unlock()
         }
         #expect(said == Array(repeating: "hello from fake", count: 6))
+    }
+
+    // MARK: the 2026-07-28 fixture
+
+    /// Runs the modern fake with these lines on its input and these variables, and gives back its answers, one a line.
+    func modernAnswers(_ lines: [[String: Any]], env: [String: String] = [:]) throws -> [[String: Any]] {
+        let file = (script as NSString).deletingLastPathComponent + "/modern-server.sh"
+        try Self.modern.write(toFile: file, atomically: true, encoding: .utf8)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [file]
+        process.environment = ["PATH": "/usr/bin:/bin"].merging(env) { $1 }
+        let input = Pipe(), output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        try process.run()
+        for line in lines {
+            var data = try JSONSerialization.data(withJSONObject: line, options: [.withoutEscapingSlashes])
+            data.append(0x0A)
+            input.fileHandleForWriting.write(data)
+        }
+        try input.fileHandleForWriting.close()
+        let out = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: out, as: UTF8.self).split(separator: "\n").compactMap {
+            (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
+        }
+    }
+
+    func code(_ answer: [String: Any]) -> Int? { (answer["error"] as? [String: Any])?["code"] as? Int }
+
+    /// The modern stdio fake refuses `initialize` and a line with no version, answers `server/discover` and its tools
+    /// for a request built as 2026-07-28, and logs each method.
+    @Test func theModernStdioFixtureSpeaksOnly2026() throws {
+        let era = MCPClientDialect.Era.modern(version: "2026-07-28")
+        func modern(_ method: String, _ params: [String: Any] = [:], id: Int) -> [String: Any] {
+            MCPClientDialect.request(method: method, params: params, id: id, era: era, clientVersion: "0")
+        }
+        let initialize: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                         "params": ["protocolVersion": MCPServer.supportedVersions[1], "capabilities": [String: Any](),
+                                                    "clientInfo": ["name": "t", "version": "0"]]]
+        let log = (script as NSString).deletingLastPathComponent + "/modern.log"
+        let answers = try modernAnswers([
+            initialize,
+            modern("server/discover", id: 2),
+            ["jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": [String: Any]()],
+            modern("tools/list", id: 4),
+            modern("tools/call", ["name": "again", "arguments": [String: Any]()], id: 5),
+            modern("tools/call", ["name": "again", "arguments": [String: Any](), "requestState": "round-1"], id: 6),
+            modern("tools/call", ["name": "ask", "arguments": [String: Any]()], id: 7),
+        ], env: ["MODERN_LOG": log])
+        #expect(answers.count == 7)
+        guard answers.count == 7 else { return }
+        #expect(code(answers[0]) == -32601)
+        #expect(MCPClientDialect.afterInitialize(.message(answers[0])) == .tryModern)
+        #expect(MCPClientDialect.afterDiscover(.message(answers[1]), name: "modern") == .modern(version: "2026-07-28"))
+        #expect(code(answers[2]) == -32602)
+        #expect(((answers[3]["result"] as? [String: Any])?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
+            == ["echo", "again", "ask", "stray", "slow"])
+        guard case .inputRequired(let asks, let state) = MCPClientDialect.read(answer: answers[4]) else {
+            Issue.record("again didn't ask to be asked again"); return
+        }
+        #expect(asks.isEmpty && state as? String == "round-1")
+        guard case .complete = MCPClientDialect.read(answer: answers[5]) else { Issue.record("again didn't finish"); return }
+        guard case .inputRequired(let wanted, _) = MCPClientDialect.read(answer: answers[6]) else {
+            Issue.record("ask didn't ask"); return
+        }
+        #expect(wanted == ["elicitation/create"])
+        let methods = try String(contentsOfFile: log, encoding: .utf8).split(separator: "\n").map(String.init)
+        #expect(methods == ["initialize", "server/discover", "tools/list", "tools/list", "tools/call", "tools/call", "tools/call"])
+    }
+
+    /// Its variants: `initialize` refused with the versions it speaks, and both eras refused.
+    @Test func theModernStdioFixtureVariants() throws {
+        let initialize: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["protocolVersion": "2025-06-18"]]
+        let discover = MCPClientDialect.request(method: "server/discover", params: [:], id: 2, era: .modern(version: "2026-07-28"),
+                                                clientVersion: "0")
+        let named = try modernAnswers([initialize, discover], env: ["MODERN_INIT": "-32022"])
+        #expect(named.count == 2 && code(named[0]) == -32022)
+        #expect(((named.first?["error"] as? [String: Any])?["data"] as? [String: Any])?["supported"] as? [String] == ["2026-07-28"])
+        let both = try modernAnswers([initialize, discover], env: ["MODERN_DISCOVER": "refuse"])
+        #expect(both.count == 2 && both.map(code) == [-32601, -32601])
+        #expect(both.count == 2 && MCPClientDialect.afterDiscover(.message(both[1]), name: "x") == .fail(sentence: nil))
     }
 
     final class Box: @unchecked Sendable {

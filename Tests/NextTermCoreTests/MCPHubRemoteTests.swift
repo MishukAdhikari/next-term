@@ -558,6 +558,190 @@ import Testing
         #expect(text(failed).contains("Next Term didn't answer for linear") && failed["isError"] as? Bool == true)
     }
 
+    // MARK: the 2026-07-28 fixture
+
+    /// One POST (or another verb) to the fake, by hand: its status, body and content type.
+    func exchange(_ fake: MCPHubFakeRemote, _ message: [String: Any]?, headers: [String: String] = [:], verb: String = "POST")
+        -> (status: Int, body: Data, type: String?) {
+        var request = URLRequest(url: fake.url, timeoutInterval: 10)
+        request.httpMethod = verb
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        if let message { request.httpBody = try? JSONSerialization.data(withJSONObject: message, options: [.withoutEscapingSlashes]) }
+        final class Got: @unchecked Sendable { var status = 0, body = Data(), type: String? }
+        let got = Got(), done = DispatchSemaphore(value: 0)
+        let session = URLSession(configuration: .ephemeral)
+        session.dataTask(with: request) { data, response, _ in
+            got.status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            got.type = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
+            got.body = data ?? Data()
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 15)
+        session.invalidateAndCancel()
+        return (got.status, got.body, got.type)
+    }
+
+    let initialize: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                     "params": ["protocolVersion": MCPServer.supportedVersions[0], "capabilities": [String: Any](),
+                                                "clientInfo": ["name": "t", "version": "0"]]]
+
+    /// A 2026-07-28 request built by the dialect, with its body and headers.
+    func modern(_ method: String, _ params: [String: Any] = [:], id: Int = 2) -> (message: [String: Any], headers: [String: String]) {
+        let era = MCPClientDialect.Era.modern(version: "2026-07-28")
+        let message = MCPClientDialect.request(method: method, params: params, id: id, era: era, clientVersion: "0")
+        return (message, MCPClientDialect.httpHeaders(message: message, era: era))
+    }
+
+    func object(_ data: Data) -> [String: Any] { (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:] }
+    func code(_ data: Data) -> Int? { (object(data)["error"] as? [String: Any])?["code"] as? Int }
+
+    /// A `.modernOnly` fake refuses a legacy `initialize` the way it is set to, and answers a 2026-07-28
+    /// `server/discover` with Next Term's own door's DiscoverResult.
+    @Test func theModernOnlyFakeRefusesInitializeAndAnswersDiscover() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        let empty = exchange(fake, initialize)
+        #expect(empty.status == 400 && empty.body.isEmpty)
+        #expect(MCPClientDialect.afterInitialize(.status(empty.status, body: empty.body)) == .tryModern)
+        fake.refuseInitialize = .unsupportedVersion
+        let named = exchange(fake, initialize)
+        #expect(named.status == 400 && code(named.body) == MCPWire.unsupportedVersion)
+        #expect(MCPClientDialect.afterDiscover(.status(named.status, body: named.body), name: "x") == .modern(version: "2026-07-28"))
+        fake.refuseInitialize = .methodNotFound
+        let missing = exchange(fake, initialize)
+        #expect(missing.status == 404 && code(missing.body) == MCPWire.methodNotFound)
+
+        let (message, headers) = modern("server/discover")
+        #expect(RemoteAccessModern.era(try JSONSerialization.data(withJSONObject: message), version: headers["MCP-Protocol-Version"],
+                                       method: headers["Mcp-Method"], name: nil) == .modern(method: "server/discover"))
+        let discovered = exchange(fake, message, headers: headers)
+        #expect(discovered.status == 200)
+        #expect(MCPClientDialect.afterDiscover(.message(object(discovered.body)), name: "x") == .modern(version: "2026-07-28"))
+        #expect(fake.seen.map(\.method) == ["initialize", "initialize", "initialize", "server/discover"])
+        #expect(fake.seen.allSatisfy { $0.headers["mcp-session-id"] == nil })
+    }
+
+    /// The `.modernOnly` fake's checks: no version in `_meta`, a header that disagrees, a missing header, a session, a
+    /// body with no method, a notification, GET and DELETE, and a method it doesn't have.
+    @Test func theModernOnlyFakeIsStrict() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        let (list, headers) = modern("tools/list")
+        var bare = list
+        bare["params"] = [String: Any]()
+        #expect(code(exchange(fake, bare, headers: headers).body) == -32602)
+        var wrong = headers
+        wrong["Mcp-Method"] = "tools/call"
+        let mismatch = exchange(fake, list, headers: wrong)
+        #expect(mismatch.status == 400 && code(mismatch.body) == MCPWire.headerMismatch)
+        var noMethod = headers
+        noMethod["Mcp-Method"] = nil
+        #expect(code(exchange(fake, list, headers: noMethod).body) == MCPWire.headerMismatch)
+        var withSession = headers
+        withSession["Mcp-Session-Id"] = "abc"
+        #expect(exchange(fake, list, headers: withSession).status == 400)
+        #expect(exchange(fake, ["jsonrpc": "2.0", "id": "server-1", "result": [String: Any]()], headers: headers).status == 400)
+        var note = list
+        note["id"] = nil
+        #expect(exchange(fake, note, headers: headers).status == 400)
+        #expect(exchange(fake, nil, verb: "GET").status == 405 && exchange(fake, nil, verb: "DELETE").status == 405)
+        let (other, otherHeaders) = modern("prompts/list")
+        let unknown = exchange(fake, other, headers: otherHeaders)
+        #expect(unknown.status == 404 && code(unknown.body) == MCPWire.methodNotFound)
+        // A version only of the earlier era: the versions it speaks.
+        var old = list
+        var oldHeaders = headers
+        oldHeaders["MCP-Protocol-Version"] = "2025-06-18"
+        old["params"] = ["_meta": [MCPWire.protocolVersionKey: "2025-06-18", MCPWire.clientCapabilitiesKey: [String: Any]()]]
+        #expect(code(exchange(fake, old, headers: oldHeaders).body) == MCPWire.unsupportedVersion)
+
+        let listed = exchange(fake, list, headers: headers)
+        #expect(listed.status == 200)
+        let result = try #require(object(listed.body)["result"] as? [String: Any])
+        #expect(result["resultType"] as? String == "complete" && result["ttlMs"] as? Int == 0)
+        #expect((result["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
+            == ["echo", "big", "slow", "again", "ask", "region", "badheader", "héllo"])
+    }
+
+    /// The `.modernOnly` fake's tools: `again` until its state comes back, `ask`, `region` with its header right and
+    /// wrong, `héllo` by its encoded name, and a stream with progress, and a ping only when asked.
+    @Test func theModernOnlyFakesTools() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        func call(_ name: String, _ params: [String: Any] = [:], mirrored: [String: String] = [:]) -> (status: Int, body: Data, type: String?) {
+            var all = params
+            all["name"] = name
+            all["arguments"] = all["arguments"] ?? [String: Any]()
+            let era = MCPClientDialect.Era.modern(version: "2026-07-28")
+            let message = MCPClientDialect.request(method: "tools/call", params: all, id: 3, era: era, clientVersion: "0")
+            return exchange(fake, message, headers: MCPClientDialect.httpHeaders(message: message, era: era, mirrored: mirrored))
+        }
+        guard case .inputRequired(let none, let state) = MCPClientDialect.read(answer: object(call("again").body)) else {
+            Issue.record("again didn't ask to be asked again"); return
+        }
+        #expect(none.isEmpty && state as? String == "round-1")
+        guard case .complete(let done) = MCPClientDialect.read(answer: object(call("again", ["requestState": "round-1"]).body)) else {
+            Issue.record("again didn't finish"); return
+        }
+        #expect(text(done) == "done after 1")
+        guard case .inputRequired(let asks, _) = MCPClientDialect.read(answer: object(call("ask").body)) else {
+            Issue.record("ask didn't ask"); return
+        }
+        #expect(asks == ["elicitation/create"])
+        let region = ["arguments": ["region": "Zürich"]]
+        guard case .complete(let there) = MCPClientDialect.read(answer: object(call("region", region, mirrored: ["Region": "Zürich"]).body)) else {
+            Issue.record("region refused its header"); return
+        }
+        #expect(text(there) == "in Zürich")
+        #expect(fake.seen.last?.headers["mcp-param-region"] == MCPWire.encodeHeaderValue("Zürich"))
+        #expect(code(call("region", region).body) == MCPWire.headerMismatch)
+        fake.regionHeader = "Zone"
+        #expect(code(call("region", region, mirrored: ["Region": "Zürich"]).body) == MCPWire.headerMismatch)
+        guard case .complete(let bonjour) = MCPClientDialect.read(answer: object(call("héllo").body)) else {
+            Issue.record("héllo wasn't reached"); return
+        }
+        #expect(text(bonjour) == "bonjour" && fake.seen.last?.headers["mcp-name"] == MCPWire.encodeHeaderValue("héllo"))
+
+        fake.stream = true
+        let quiet = call("echo")
+        #expect(quiet.type == "text/event-stream")
+        let events = String(decoding: quiet.body, as: UTF8.self)
+        #expect(events.contains("notifications/progress") && !events.contains(#""method":"ping""#) && events.contains("hello from remote"))
+        fake.strayPing = true
+        #expect(String(decoding: call("echo").body, as: UTF8.self).contains(#""method":"ping""#))
+    }
+
+    /// A `.dualEra` fake starts as before and answers `server/discover` too; a `.legacy` one answers it each way an
+    /// earlier server might (`discoverAsLegacy`), and refuses `initialize` when set to.
+    @Test func dualEraAndLegacyFakesAnswerDiscover() throws {
+        let dual = try MCPHubFakeRemote()
+        dual.era = .dualEra
+        dual.sessions = true
+        let started = exchange(dual, initialize)
+        #expect(started.status == 200)
+        #expect(MCPClientDialect.afterInitialize(.message(object(started.body))) == .legacy(version: MCPServer.supportedVersions[0]))
+        let (message, headers) = modern("server/discover")
+        let discovered = exchange(dual, message, headers: headers)
+        #expect(MCPClientDialect.afterDiscover(.message(object(discovered.body)), name: "x") == .modern(version: "2026-07-28"))
+
+        let legacy = try MCPHubFakeRemote()
+        legacy.slowSeconds = 1
+        legacy.refuseInitialize = .badRequestHTML
+        let refused = exchange(legacy, initialize)
+        #expect(refused.status == 400 && refused.type == "text/html")
+        let ways: [(MCPHubFakeRemote.LegacyDiscover, Int)] = [(.methodNotFound, 200), (.badRequestText, 400), (.noSession, 400),
+                                                             (.notFound, 404), (.serverError, 500), (.hang, 0)]
+        for (way, status) in ways {
+            legacy.discoverAsLegacy = way
+            let answer = exchange(legacy, message, headers: headers)
+            #expect(answer.status == status, "\(way)")
+            #expect(MCPClientDialect.afterDiscover(answer.status == 200 ? .message(object(answer.body)) : .status(answer.status, body: answer.body),
+                                                   name: "x") == .fail(sentence: nil), "\(way)")
+        }
+    }
+
     final class Asked: @unchecked Sendable {
         private let lock = NSLock()
         private var list: [[String: Any]] = []
