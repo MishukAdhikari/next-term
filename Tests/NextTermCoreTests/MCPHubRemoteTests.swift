@@ -993,6 +993,43 @@ import Testing
         #expect(fake.seen.map(\.method) == ["initialize", "server/discover", "tools/list", "tools/call", "tools/call"])
     }
 
+    /// A 2026-07-28 server's -32602 to a call is its own refusal in that era: said in its words, with no new start and
+    /// the call not sent again.
+    @Test func modernInvalidParamsIsNotAStaleEra() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.era = .modernOnly
+        let remote = MCPHubRemote(name: "modern", clientVersion: "1.0")
+        guard let refused = failure(remote.call("invalid", arguments: [:], endpoint: endpoint(fake), until: soon()), "invalid was answered") else {
+            return
+        }
+        #expect(refused.text == "modern refused Next Term's call: Invalid params: invalid takes no arguments")
+        #expect(fake.seen.map(\.method) == ["initialize", "server/discover", "tools/list", "tools/call"])
+    }
+
+    /// An earlier-era server's -32021 is an error of its own, not 2026-07-28's capability: its refusal is said as before.
+    @Test func legacyMissingCapabilityCodeKeepsItsSentence() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.sessions = true
+        fake.legacyCallRefusal = MCPWire.error(id: 2, code: MCPWire.missingCapability, message: "quota exceeded")
+        let remote = MCPHubRemote(name: "old", clientVersion: "1.0")
+        guard let refused = failure(remote.call("echo", arguments: [:], endpoint: endpoint(fake), until: soon()), "echo was answered") else { return }
+        #expect(refused.text.hasPrefix("old answered Next Term's call with HTTP 400: ") && refused.text.contains("quota exceeded"))
+        #expect(fake.seen.filter { $0.method == "tools/call" }.count == 1)
+    }
+
+    /// An earlier-era server's result is the tool's result, whatever it carries: no `resultType` reading, no MRTR, the
+    /// call never sent again.
+    @Test func legacyResultIsNeverReadAsMRTR() throws {
+        let fake = try MCPHubFakeRemote()
+        fake.legacyCallResult = ["content": [["type": "text", "text": "as it is"]], "resultType": "input_required", "requestState": "x"]
+        let remote = MCPHubRemote(name: "old", clientVersion: "1.0")
+        let result = try remote.call("echo", arguments: [:], endpoint: endpoint(fake), until: soon()).get()
+        #expect(text(result) == "as it is" && result["resultType"] as? String == "input_required")
+        fake.legacyCallResult = ["content": [["type": "text", "text": "odd"]], "resultType": "task"]
+        #expect(text(try remote.call("echo", arguments: [:], endpoint: endpoint(fake), until: soon()).get()) == "odd")
+        #expect(fake.seen.filter { $0.method == "tools/call" }.count == 2)
+    }
+
     /// A slow 2026-07-28 call ends at its deadline (its stream closed, which is its cancel), slow rather than out of reach.
     @Test func slowModernCallEndsAtItsDeadline() throws {
         let fake = try MCPHubFakeRemote()

@@ -252,44 +252,33 @@ public final class MCPHubRemote: @unchecked Sendable {
         while true {
             if case .failure(let failure) = tools(endpoint, until: deadline) { return .failure(failure) }
             lock.lock()
-            let mirrored = era?.isModern == true ? MCPClientDialect.mirror(arguments: arguments, params: mirrors[tool] ?? []) : [:]
+            let spoken = era
+            let mirrored = spoken?.isModern == true ? MCPClientDialect.mirror(arguments: arguments, params: mirrors[tool] ?? []) : [:]
             lock.unlock()
             let answer: [String: Any]
             switch exchange("tools/call", params, endpoint: endpoint, until: deadline, mirrored: mirrored) {
             case .failure(let failure):
                 // The server ended the session, or no longer speaks 2026-07-28: a new start, and the call once more.
                 if failure.isRestart, !restarted { restarted = true; reset(); continue }
-                if isModern, !relisted, let refusal = failure.refusal, refusal.status == 400,
-                   case .error(MCPWire.headerMismatch, _, _) = MCPClientDialect.read(answer: Self.object(refusal.body)) {
+                if !relisted, let refusal = failure.refusal,
+                   MCPClientDialect.wantsRelist(status: refusal.status, body: refusal.body, era: spoken) {
                     relisted = true
                     expireList()
                     continue
                 }
                 if failure == Self.expired { return .failure(Failure("\(name) ended Next Term's session twice in a row.")) }
                 if case .unauthorized = failure.kind { remember(failure) }
-                if let refusal = failure.refusal,
-                   case .error(MCPWire.missingCapability, let message, _) = MCPClientDialect.read(answer: Self.object(refusal.body)) {
-                    return .failure(Failure(MCPClientDialect.capabilitySentence(name: name, tool: tool, message: message)))
+                if let refusal = failure.refusal, let sentence = MCPClientDialect.callRefusal(status: refusal.status, body: refusal.body,
+                                                                                              era: spoken, name: name, tool: tool) {
+                    return .failure(Failure(sentence))
                 }
                 return .failure(failure)
             case .success(let found): answer = found
             }
-            switch MCPClientDialect.read(answer: answer) {
-            case .complete(let result): return .success(result)
-            case .error(let code, let message, _):
-                if code == MCPWire.missingCapability, isModern {
-                    return .failure(Failure(MCPClientDialect.capabilitySentence(name: name, tool: tool, message: message)))
-                }
-                return .failure(Failure("\(name) answered \(tool) with an error: \(message)"))
-            case .notMCP:
-                return .failure(Failure("\(name) answered \(tool) with something that isn't a tool's result."))
-            case .other(let type):
-                return .failure(Failure(MCPClientDialect.unknownTypeSentence(name: name, tool: tool, type: type)))
-            case .inputRequired(let asks, let state):
-                guard let again = MCPClientDialect.mrtrRetry(params: params, asks: asks, state: state, round: round) else {
-                    return .failure(Failure(asks.isEmpty ? MCPClientDialect.roundsSentence(name: name, tool: tool)
-                                                         : MCPClientDialect.inputSentence(name: name, tool: tool, asks: asks)))
-                }
+            switch MCPClientDialect.outcome(of: answer, era: spoken, name: name, tool: tool, params: params, round: round) {
+            case .done(let result): return .success(result)
+            case .failed(let sentence): return .failure(Failure(sentence))
+            case .again(let again):
                 params = again
                 round += 1
             }

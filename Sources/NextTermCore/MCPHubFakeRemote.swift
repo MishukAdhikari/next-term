@@ -29,6 +29,8 @@ import Darwin
 ///   as `.modernOnly` does.
 /// - `refuseInitialize`: how `initialize` is refused, in any era (`.modernOnly` refuses with an empty 400 when it's nil).
 /// - `discoverAsLegacy`: how a `.legacy` fake answers `server/discover`, each the way a server of the earlier era might.
+/// - `legacyCallResult`, `legacyCallRefusal`: a `.legacy` fake's `tools/call` answered with this result, or refused with
+///   a 400 and this body, whatever the tool.
 ///
 /// `seen` keeps each request's method and headers (names lowercased), for the tests to look at.
 public final class MCPHubFakeRemote: @unchecked Sendable {
@@ -93,6 +95,8 @@ public final class MCPHubFakeRemote: @unchecked Sendable {
     public var era: Era = .legacy
     public var refuseInitialize: Refusal?
     public var discoverAsLegacy: LegacyDiscover?
+    public var legacyCallResult: [String: Any]?
+    public var legacyCallRefusal: Data?
     /// A modern stream carries a ping of the server's own, which a 2026-07-28 client must not answer.
     public var strayPing = false
     /// The header `region`'s `region` argument is mirrored as (`Mcp-Param-<this>`); changed mid-run, the list says so
@@ -275,7 +279,8 @@ public final class MCPHubFakeRemote: @unchecked Sendable {
                 ["name": "slow", "description": "Answers late", "inputSchema": ["type": "object"]],
             ]]
         case "tools/call":
-            result = call(params["name"] as? String, arguments: params["arguments"] as? [String: Any] ?? [:])
+            if let legacyCallRefusal { return sendJSON(fd, status: "400 Bad Request", legacyCallRefusal) }
+            result = legacyCallResult ?? call(params["name"] as? String, arguments: params["arguments"] as? [String: Any] ?? [:])
         default:
             return answer(fd, ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "no \(method)"]], extra: extra)
         }
@@ -311,7 +316,7 @@ public final class MCPHubFakeRemote: @unchecked Sendable {
     /// times), `ask` (asks for the user's input, `elicitation/create`), `region` (its `region` argument mirrored as a
     /// header, `regionHeader`), `badheader` (a mirrored header on a number, which a client must leave out) and `héllo`
     /// (a name that isn't ASCII). A call to `needs`, which isn't listed, is refused with a -32021 (a client capability
-    /// Next Term doesn't declare).
+    /// Next Term doesn't declare), and one to `invalid` with a -32602 (bad params).
     public var modernTools: [[String: Any]] {
         [
             ["name": "again", "description": "Asks to be asked again", "inputSchema": ["type": "object"]],
@@ -408,6 +413,8 @@ public final class MCPHubFakeRemote: @unchecked Sendable {
                 result = ["content": [["type": "text", "text": "in \(wanted)"]]]
             case "needs":
                 return refused(MCPWire.missingCapability, "Missing required client capability: sampling")
+            case "invalid":
+                return refused(-32602, "Invalid params: invalid takes no arguments")
             case "badheader": result = ["content": [["type": "text", "text": "counted"]]]
             case "héllo": result = ["content": [["type": "text", "text": "bonjour"]]]
             default: result = call(name, arguments: arguments)

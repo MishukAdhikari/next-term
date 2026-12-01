@@ -129,10 +129,17 @@ import Testing
         let mismatch = MCPWire.error(id: 1, code: -32022, message: "Unsupported protocol version",
                                      data: ["supported": ["2099-01-01", "2026-07-28"], "requested": "x"])
         #expect(Dialect.afterDiscover(.status(400, body: mismatch), name: "linear") == .modern(version: "2026-07-28"))
+        let unknown = MCPWire.error(id: 1, code: -32022, message: "Unsupported protocol version",
+                                    data: ["supported": ["2024-10-07", "2099-01-01"]])
+        #expect(Dialect.afterDiscover(.status(400, body: unknown), name: "linear")
+                == .fail(sentence: "linear speaks MCP 2024-10-07, 2099-01-01, and Next Term speaks "
+                         + MCPWire.allVersions.joined(separator: ", ") + "."))
+        // A version Next Term speaks isn't a mismatch to tell: the start keeps its own failure.
         let legacyOnly = MCPWire.error(id: 1, code: -32022, message: "Unsupported protocol version",
                                        data: ["supported": ["2025-03-26"]])
-        #expect(Dialect.afterDiscover(.status(400, body: legacyOnly), name: "linear")
-                == .fail(sentence: "linear speaks MCP 2025-03-26, and Next Term speaks " + MCPWire.allVersions.joined(separator: ", ") + "."))
+        #expect(Dialect.afterDiscover(.status(400, body: legacyOnly), name: "linear") == .fail(sentence: nil))
+        let discoveredLegacy = Dialect.Reply.message(json(#"{"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2025-06-18","2099-01-01"]}}"#))
+        #expect(Dialect.afterDiscover(discoveredLegacy, name: "linear") == .fail(sentence: nil))
         let notProof: [Dialect.Reply] = [
             .status(400, body: MCPWire.error(id: 1, code: -32020, message: "Header mismatch")),
             .status(400, body: MCPWire.error(id: 1, code: -32021, message: "Missing capability")),
@@ -152,6 +159,15 @@ import Testing
         for code in [-32020, -32021, -32022, -32601] {
             #expect(!Dialect.staleModern(status: 400, body: MCPWire.error(id: 1, code: code, message: "m")), "\(code)")
         }
+        // A JSON-RPC error a 2026-07-28 server gives a request it refuses is no sign of the earlier era.
+        for code in [-32602, -32603, -32700, -31000] {
+            #expect(!Dialect.staleModern(status: 400, body: MCPWire.error(id: 1, code: code, message: "m")), "\(code)")
+        }
+        // The earlier era's no-session refusals: -32600, and a code of its own from -32000 to -32099.
+        for code in [-32600, -32001, -32099] {
+            #expect(Dialect.staleModern(status: 400, body: MCPWire.error(id: nil, code: code, message: "Bad Request: Missing session ID")), "\(code)")
+        }
+        #expect(Dialect.staleModern(status: 400, body: Data(#"{"error":{"code":-32602,"message":"not JSON-RPC"}}"#.utf8)))
         #expect(!Dialect.staleModern(status: 404, body: MCPWire.error(id: 1, code: -32601, message: "Method not found")))
         #expect(!Dialect.staleModern(status: 500, body: Data()) && !Dialect.staleModern(status: 401, body: Data()))
     }
@@ -204,6 +220,38 @@ import Testing
         let object: [String: Any] = ["step": 2, "token": "t"]
         let again = try #require(Dialect.mrtrRetry(params: [:], asks: [], state: object, round: 0))
         #expect(NSDictionary(dictionary: again["requestState"] as? [String: Any] ?? [:]).isEqual(to: object))
+    }
+
+    /// The earlier era's call answers are read as they always were; only 2026-07-28's by resultType.
+    @Test func callOutcomeReadsTheEarlierEraAsBefore() {
+        let legacy = Dialect.Era.legacy(version: "2025-11-25")
+        let modern = Dialect.Era.modern(version: "2026-07-28")
+        let asking: [String: Any] = ["id": 1, "result": ["resultType": "input_required", "requestState": "x", "content": []]]
+        for era in [legacy, nil] as [Dialect.Era?] {
+            guard case .done(let result) = Dialect.outcome(of: asking, era: era, name: "s", tool: "t", params: [:], round: 0) else {
+                Issue.record("legacy input_required wasn't the tool's result"); continue
+            }
+            #expect(result["requestState"] as? String == "x")
+            guard case .done = Dialect.outcome(of: ["id": 1, "result": ["resultType": "task"]], era: era, name: "s", tool: "t",
+                                               params: [:], round: 0) else { Issue.record("legacy task wasn't done"); continue }
+            guard case .failed(let said) = Dialect.outcome(of: json(#"{"id":1,"error":{"code":-32021,"message":"quota"}}"#), era: era,
+                                                           name: "s", tool: "t", params: [:], round: 0) else { Issue.record("no error"); continue }
+            #expect(said == "s answered t with an error: quota")
+        }
+        guard case .again(let again) = Dialect.outcome(of: asking, era: modern, name: "s", tool: "t", params: ["name": "t"], round: 0) else {
+            Issue.record("modern state-only wasn't asked again"); return
+        }
+        #expect(again["requestState"] as? String == "x")
+        guard case .failed(let said) = Dialect.outcome(of: json(#"{"id":1,"error":{"code":-32021,"message":"needs roots"}}"#), era: modern,
+                                                       name: "s", tool: "t", params: [:], round: 0) else { Issue.record("no error"); return }
+        #expect(said == Dialect.capabilitySentence(name: "s", tool: "t", message: "needs roots"))
+        let refusal = MCPWire.error(id: 1, code: -32021, message: "quota")
+        #expect(Dialect.callRefusal(status: 400, body: refusal, era: legacy, name: "s", tool: "t") == nil)
+        #expect(Dialect.callRefusal(status: 400, body: refusal, era: modern, name: "s", tool: "t")
+                == Dialect.capabilitySentence(name: "s", tool: "t", message: "quota"))
+        let mismatch = MCPWire.error(id: 1, code: -32020, message: "Header mismatch")
+        #expect(Dialect.wantsRelist(status: 400, body: mismatch, era: modern))
+        #expect(!Dialect.wantsRelist(status: 400, body: mismatch, era: legacy) && !Dialect.wantsRelist(status: 404, body: mismatch, era: modern))
     }
 
     @Test func theSentencesNameTheServerAndTheTool() {

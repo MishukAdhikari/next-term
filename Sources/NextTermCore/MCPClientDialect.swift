@@ -171,19 +171,25 @@ public enum MCPClientDialect {
             return .fail(sentence: nil)
         }
         if let version = MCPWire.modernVersions.first(where: named.contains) { return .modern(version: version) }
-        return .fail(sentence: named.isEmpty ? nil : versionSentence(name: name, theirs: named))
+        // Only versions Next Term doesn't speak are a mismatch to tell; one it does speak isn't, and keeps the start's own
+        // failure.
+        guard !named.isEmpty, !named.contains(where: MCPWire.allVersions.contains) else { return .fail(sentence: nil) }
+        return .fail(sentence: versionSentence(name: name, theirs: named))
     }
 
     /// Whether a refusal to a modern request looks like a server that speaks only the earlier era now: a 400 with no
-    /// 2026-07-28 error in it, or a 404 that isn't "no such method". The connection is then started again from
-    /// `initialize`, once.
+    /// JSON-RPC error in it, or with one an earlier-era server gives a request with no session (-32600, or a code of
+    /// its own from -32000 to -32099 that isn't one of 2026-07-28's), or a 404 that isn't "no such method". The
+    /// connection is then started again from `initialize`, once. Any other JSON-RPC error (bad params, say) is the
+    /// server refusing the request itself, in the era it was asked in.
     public static func staleModern(status: Int, body: Data) -> Bool {
-        let code = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])
-            .flatMap { $0["error"] as? [String: Any] }?["code"] as? Int
+        let message = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        let code = message?["jsonrpc"] as? String == "2.0" ? (message?["error"] as? [String: Any])?["code"] as? Int : nil
         switch status {
         case 400:
-            let modern = [MCPWire.headerMismatch, MCPWire.missingCapability, MCPWire.unsupportedVersion, MCPWire.methodNotFound]
-            return !(code.map(modern.contains) ?? false)
+            guard let code else { return true }
+            let modern = [MCPWire.headerMismatch, MCPWire.missingCapability, MCPWire.unsupportedVersion]
+            return code == -32600 || ((-32099)...(-32000)).contains(code) && !modern.contains(code)
         case 404: return code != MCPWire.methodNotFound
         default: return false
         }
@@ -202,6 +208,63 @@ public enum MCPClientDialect {
         case "input_required": return .inputRequired(asks: asks(result["inputRequests"]), state: result["requestState"])
         case let type: return .other(type: type)
         }
+    }
+
+    /// What a `tools/call` answer comes to.
+    public enum Outcome {
+        /// The tool's result, complete.
+        case done([String: Any])
+        /// Send the call again with these params (a 2026-07-28 server asked only to be asked again).
+        case again([String: Any])
+        /// A sentence for the agent.
+        case failed(String)
+    }
+
+    /// What a `tools/call` answer comes to, for `name`'s `tool`, sent with `params` after `round` times asked again. The
+    /// earlier era's answers are read as they always were: an error is said, and any result is the tool's. Only a
+    /// 2026-07-28 server's are read by `resultType`, with MRTR and the -32021 sentence.
+    public static func outcome(of answer: [String: Any], era: Era?, name: String, tool: String,
+                               params: [String: Any], round: Int) -> Outcome {
+        guard era?.isModern == true else {
+            if let error = answer["error"] as? [String: Any] {
+                return .failed("\(name) answered \(tool) with an error: \(error["message"] as? String ?? "no message")")
+            }
+            guard let result = answer["result"] as? [String: Any] else { return .failed(notResultSentence(name: name, tool: tool)) }
+            return .done(result)
+        }
+        switch read(answer: answer) {
+        case .complete(let result): return .done(result)
+        case .error(let code, let message, _):
+            if code == MCPWire.missingCapability { return .failed(capabilitySentence(name: name, tool: tool, message: message)) }
+            return .failed("\(name) answered \(tool) with an error: \(message)")
+        case .notMCP: return .failed(notResultSentence(name: name, tool: tool))
+        case .other(let type): return .failed(unknownTypeSentence(name: name, tool: tool, type: type))
+        case .inputRequired(let asks, let state):
+            if let again = mrtrRetry(params: params, asks: asks, state: state, round: round) { return .again(again) }
+            return .failed(asks.isEmpty ? roundsSentence(name: name, tool: tool) : inputSentence(name: name, tool: tool, asks: asks))
+        }
+    }
+
+    /// What an HTTP refusal of a `tools/call` is said as instead of the transport's own sentence: a 2026-07-28 server's
+    /// -32021 as the capability sentence; nil for everything else, and for every refusal in the earlier era (whose
+    /// servers use that code for their own errors).
+    public static func callRefusal(status: Int, body: Data, era: Era?, name: String, tool: String) -> String? {
+        guard era?.isModern == true,
+              case .error(MCPWire.missingCapability, let message, _) = read(answer: object(body)) else { return nil }
+        return capabilitySentence(name: name, tool: tool, message: message)
+    }
+
+    /// Whether an HTTP refusal of a `tools/call` is a 2026-07-28 server's -32020 (its `Mcp-Param-*` headers don't match
+    /// the arguments, as when its tool list changed): the list is asked for again and the call sent once more.
+    public static func wantsRelist(status: Int, body: Data, era: Era?) -> Bool {
+        guard era?.isModern == true, status == 400, case .error(MCPWire.headerMismatch, _, _) = read(answer: object(body)) else {
+            return false
+        }
+        return true
+    }
+
+    static func object(_ data: Data) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
 
     /// The methods an `inputRequests` asks for, sorted: a map of requests by key, or a list.
@@ -368,6 +431,11 @@ public enum MCPClientDialect {
     /// A `resultType` Next Term doesn't know.
     public static func unknownTypeSentence(name: String, tool: String, type: String) -> String {
         "\(name) answered \(tool) with a kind of result Next Term doesn't know (\(type))."
+    }
+
+    /// An answer with neither a result nor an error.
+    public static func notResultSentence(name: String, tool: String) -> String {
+        "\(name) answered \(tool) with something that isn't a tool's result."
     }
 
     /// A server that asked to be asked again more than `mrtrRounds` times.

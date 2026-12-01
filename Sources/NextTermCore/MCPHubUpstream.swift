@@ -197,42 +197,26 @@ public final class MCPHubUpstream: @unchecked Sendable {
         var params: [String: Any] = ["name": tool, "arguments": arguments]
         var round = 0
         while true {
+            lock.lock()
+            let spoken = era
+            lock.unlock()
             let answer: [String: Any]
             switch request("tools/call", params, until: deadline) {
             case .failure(let failure): return .failure(failure)
             case .success(let found): answer = found
             }
-            switch MCPClientDialect.read(answer: answer) {
-            case .complete(let result):
+            switch MCPClientDialect.outcome(of: answer, era: spoken, name: name, tool: tool, params: params, round: round) {
+            case .done(let result):
                 lock.lock()
                 cleared()
                 lock.unlock()
                 return .success(result)
-            case .error(let code, let message, _):
-                if code == MCPWire.missingCapability, isModern {
-                    return .failure(Failure(MCPClientDialect.capabilitySentence(name: name, tool: tool, message: message)))
-                }
-                return .failure(Failure("\(name) answered \(tool) with an error: \(message)"))
-            case .notMCP:
-                return .failure(Failure("\(name) answered \(tool) with something that isn't a tool's result."))
-            case .other(let type):
-                return .failure(Failure(MCPClientDialect.unknownTypeSentence(name: name, tool: tool, type: type)))
-            case .inputRequired(let asks, let state):
-                guard let again = MCPClientDialect.mrtrRetry(params: params, asks: asks, state: state, round: round) else {
-                    return .failure(Failure(asks.isEmpty ? MCPClientDialect.roundsSentence(name: name, tool: tool)
-                                                         : MCPClientDialect.inputSentence(name: name, tool: tool, asks: asks)))
-                }
+            case .failed(let sentence): return .failure(Failure(sentence))
+            case .again(let again):
                 params = again
                 round += 1
             }
         }
-    }
-
-    /// Whether it is spoken to in 2026-07-28 now.
-    private var isModern: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return era?.isModern == true
     }
 
     /// Ends it: its stdin closes, which ends a well-behaved server; one still running a moment later is terminated, then
