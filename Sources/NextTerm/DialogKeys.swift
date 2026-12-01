@@ -356,6 +356,12 @@ enum DialogKeys {
         }
     }
 
+    /// A panel the user went to on purpose (Go to Next Agent Needing You): as after a click in it, Tab reaches its buttons and
+    /// a Return with nothing reached presses none of them.
+    static func keyedByUser(_ window: NSWindow) {
+        if window.isKeyWindow { keyedByClick.add(window) }
+    }
+
     // MARK: Return's default
 
     /// Return never presses a button that destroys or loses something: it goes to Cancel (DialogDefaults). An alert made

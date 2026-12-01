@@ -2087,10 +2087,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    /// Agents › Go to Next Agent Needing You: the terminal or herdr agent that has waited longest for you (a decision, then
-    /// a failure, then a finished agent or command), its window brought forward and its tab or pane selected, herdr's view
-    /// moved to the agent's pane; pressed again there, the next one, round to the first. With none, a notice says so and
-    /// nothing beeps.
+    /// Agents › Go to Next Agent Needing You: an approval panel that waits (oldest first, given the keyboard: Tab reaches its
+    /// buttons, Return presses none until then), then the terminal or herdr agent that has waited longest for you (a
+    /// decision, then a failure, then a finished agent or command), its window brought forward and its tab or pane
+    /// selected, herdr's view moved to the agent's pane; pressed again there, the next one, round to the first
+    /// (NeedingYouCycle). With none, a notice says so and nothing beeps.
     @objc func goToNextAgentNeedingYou(_ sender: Any?) {
         refreshWindowIndex()
         // Used, by the menu, its key or the Dock: the hint on it is never needed again.
@@ -2102,12 +2103,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let front: TerminalTab? = key?.activeTab.flatMap { (tab: TerminalTab) -> TerminalTab? in
             key?.isOnScreen(tab) == true ? tab : nil
         }
-        guard let next = windowIndex.next(from: front?.id) else {
+        let panels: [NSWindow] = MainActor.assumeIsolated { WaitingApprovals.waiting }
+        let terminals: [WindowIndex.Waiting] = windowIndex.waiting
+        let keyPanel: Int? = NSApp.keyWindow.flatMap { (window: NSWindow) -> Int? in panels.firstIndex { $0 === window } }
+        let frontTerminal: Int? = front.flatMap { (tab: TerminalTab) -> Int? in
+            terminals.firstIndex { $0.tab == tab.id && $0.agent == nil }
+        }
+        switch NeedingYouCycle.step(panels: panels.count, keyPanel: keyPanel, frontTerminal: frontTerminal, terminals: terminals.count) {
+        case .panel(let index):
+            let panel: NSWindow = panels[index]
+            MainActor.assumeIsolated { WaitingApprovals.go(to: panel) }
+        case .firstTerminal:
+            if let next = windowIndex.next(from: nil) { go(to: next) }
+        case .terminals:
+            if let next = windowIndex.next(from: front?.id) { go(to: next) }
+        case .nothing:
             let shown: NSWindow? = NSApp.keyWindow ?? TerminalWindow.front
             GitToast.show(WindowIndex.nothingWaiting, in: shown)
-            return
         }
-        go(to: next)
     }
 
     /// The Dock menu's item for a window waiting for you (its `tag`, the window's id): its terminal that needs you most;
