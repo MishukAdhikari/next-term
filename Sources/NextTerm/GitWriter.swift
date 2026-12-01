@@ -377,6 +377,8 @@ final class GitToast {
     private static var current: NSPanel?
     private static var shown: GitNotice.Shown?
     private static var action: (() -> Void)?
+    /// The undo the notice up offers, when it is also on ⌘Z (showUndo).
+    private static var offeredUndo: ToastUndo?
     private static var otherAction: (() -> Void)?
     private static var gone: (() -> Void)?
     private static var hide: DispatchWorkItem?
@@ -400,6 +402,32 @@ final class GitToast {
         present(text, in: window, button: button, isError: isError, begun: begun, action: action, other: nil, otherAction: nil)
     }
 
+    /// A notice whose Undo is also the window's ⌘Z, named in Edit › Undo ("Undo Delete Branch"): whichever comes first
+    /// undoes it, once (R14). After the notice has gone, Edit › Undo still offers it while the window's keyboard is
+    /// outside a terminal and nothing newer was done.
+    static func showUndo(_ text: String, in window: NSWindow?, named name: String, begun: Int? = nil, undo: @escaping () -> Void) {
+        let once = ToastUndo(name: name, action: undo)
+        once.register(in: window?.undoManager)
+        present(text, in: window, button: "Undo", isError: false, begun: begun, action: { once.run(fromUndoManager: false) },
+                other: nil, otherAction: nil, undo: once)
+    }
+
+    /// The notice up in `window` offers Undo: ⌘Z in a terminal there presses it (R15), and nothing else.
+    static func offersUndo(in window: NSWindow?) -> Bool {
+        guard let current, let window, current.parent === window else { return false }
+        return buttonTitles.first == "Undo"
+    }
+
+    /// The name Edit › Undo gives the notice's Undo: "Undo Delete Branch", or "Undo" for one without a name.
+    static var offeredUndoTitle: String { offeredUndo.map { "Undo \($0.name)" } ?? "Undo" }
+
+    /// ⌘Z in a terminal while `window`'s notice offers Undo: its Undo, as if pressed. False when there is none.
+    static func pressUndo(in window: NSWindow?) -> Bool {
+        guard offersUndo(in: window) else { return false }
+        pressed()
+        return true
+    }
+
     /// A notice that offers something: its button, then `other` after it ("Don’t Ask Again"). `primary`: the button is
     /// the offer's one primary, in the accent colour (the MCP hub's new-server offer). `skip`: a last button that only
     /// puts the notice away, this time. `stays`: it stays up until a button is pressed (or another notice takes its
@@ -413,14 +441,14 @@ final class GitToast {
 
     private static func present(_ text: String, in window: NSWindow?, button: String?, isError: Bool, begun: Int?,
                                 action: (() -> Void)?, other: String?, otherAction: (() -> Void)?, primary: Bool = false,
-                                skip: String? = nil, stays: Bool = false, gone: (() -> Void)? = nil) {
+                                skip: String? = nil, stays: Bool = false, gone: (() -> Void)? = nil, undo: ToastUndo? = nil) {
         guard let window else { return }
         // For a project merged behind another's tab (plan 032): it waits for that tab to come to the front, and never
         // pushes away the notice of the project in use.
         if window.isBackgroundTab {
             return hold(for: window) { [weak window] in
                 present(text, in: window, button: button, isError: isError, begun: begun, action: action, other: other, otherAction: otherAction,
-                        primary: primary, skip: skip, stays: stays, gone: gone)
+                        primary: primary, skip: skip, stays: stays, gone: gone, undo: undo)
             }
         }
         guard GitNotice.replaces(shown, hasButton: button != nil, isError: isError, begun: begun) else { return }
@@ -489,6 +517,7 @@ final class GitToast {
         self.action = action
         self.otherAction = otherAction
         self.gone = gone
+        offeredUndo = undo
         NSAccessibility.post(element: panel, notification: .announcementRequested,
                              userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         guard !stays else { return }
@@ -521,6 +550,7 @@ final class GitToast {
         current = nil
         shown = nil
         action = nil
+        offeredUndo = nil
         otherAction = nil
         let wasGone = gone
         gone = nil
@@ -546,12 +576,60 @@ final class GitToast {
         run?()
     }
 
+    /// Whether the notice up offers `undo`.
+    static func isOffering(_ undo: ToastUndo) -> Bool { offeredUndo === undo }
+
     /// The current notice's text, for the self-test.
     static var text: String? { (current?.contentView?.subviews.first as? NSStackView)?.views.compactMap { ($0 as? NSTextField)?.stringValue }.first }
     static func pressButtonForTest() { pressed() }
     static func pressOtherButtonForTest() { pressedOther() }
     /// The buttons' titles of the notice up, in order, for the self-test.
     static var buttonTitles: [String] { (current?.contentView?.subviews.first as? NSStackView)?.views.compactMap { ($0 as? NSButton)?.title } ?? [] }
+}
+
+/// What a notice offers to undo, also on its window's undo manager under `name` (GitToast.showUndo): the first of the
+/// notice's Undo and ⌘Z runs it, and the other then does nothing (the notice goes, the undo manager forgets it).
+final class ToastUndo: NSObject {
+    let name: String
+    private var action: (() -> Void)?
+    private weak var undoManager: UndoManager?
+    /// The undo manager does not keep its targets: these stay until they have run or their window has gone.
+    private static var live: [ToastUndo] = []
+
+    init(name: String, action: @escaping () -> Void) {
+        self.name = name
+        self.action = action
+    }
+
+    /// On `manager` as a step of its own, named. A group of its own, closed at once: left to the group the undo manager
+    /// opens by event, a step registered from a git command's completion stays in an open group until the run loop next
+    /// waits (SQLiteViewerEditing.registerStep has the story).
+    func register(in manager: UndoManager?) {
+        guard let manager else { return }
+        Self.live.removeAll { $0.action == nil || $0.undoManager == nil }
+        Self.live.append(self)
+        undoManager = manager
+        let ownGroup: Bool = manager.groupingLevel == 0 && manager.groupsByEvent && !manager.isUndoing && !manager.isRedoing
+        if ownGroup {
+            manager.groupsByEvent = false
+            manager.beginUndoGrouping()
+        }
+        manager.registerUndo(withTarget: self) { $0.run(fromUndoManager: true) }
+        manager.setActionName(name)
+        if ownGroup {
+            manager.endUndoGrouping()
+            manager.groupsByEvent = true
+        }
+    }
+
+    /// Undoes it, once. From the notice's button the undo manager forgets the step; from ⌘Z the notice goes.
+    func run(fromUndoManager: Bool) {
+        guard let action else { return }
+        self.action = nil
+        if !fromUndoManager { undoManager?.removeAllActions(withTarget: self) }
+        if fromUndoManager, GitToast.isOffering(self) { GitToast.dismiss() }
+        action()
+    }
 }
 
 private final class GitToastTarget: NSObject {

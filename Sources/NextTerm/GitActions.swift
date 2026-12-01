@@ -284,7 +284,7 @@ struct GitActions {
         let go = {
             run("Unlock \(folder)", [BranchCommand.unlock(worktree: worktree.path)]) { result in
                 guard result.ok else { return failed("Could not unlock “\(folder)”", result, retry: nil) }
-                GitToast.show("Unlocked \(folder)", in: window, button: "Undo") {
+                GitToast.showUndo("Unlocked \(folder)", in: window, named: "Unlock Worktree") {
                     run("Lock \(folder)", [BranchCommand.lock(worktree: worktree.path, reason: reason)]) { locked in
                         locked.ok ? toast("Locked \(folder) again") : failed("Could not lock “\(folder)”", locked, retry: nil)
                     }
@@ -471,7 +471,7 @@ struct GitActions {
                             return undoRollback(backup, quietly: true)
                         }
                         backup.noteAfter()
-                        GitToast.show(Rollback.done(plan.files), in: window, button: "Undo") { undoRollback(backup, quietly: false) }
+                        GitToast.showUndo(Rollback.done(plan.files), in: window, named: "Rollback") { undoRollback(backup, quietly: false) }
                     }
                 }
             }
@@ -505,7 +505,7 @@ struct GitActions {
 
     /// "Deleted feat/x (was abc1234)", with Undo: the branch comes back at that commit, tracking what it tracked.
     private func deleted(_ ref: BranchRef) {
-        GitToast.show("Deleted \(ref.name) (was \(ref.shortSHA))", in: window, button: "Undo") {
+        GitToast.showUndo("Deleted \(ref.name) (was \(ref.shortSHA))", in: window, named: "Delete Branch") {
             var steps = [["branch", ref.name, ref.sha]]
             if let upstream = ref.upstream, !ref.upstreamGone { steps.append(["branch", "--set-upstream-to=" + upstream, ref.name]) }
             run("Restore \(ref.name)", steps) { result in
@@ -557,7 +557,7 @@ struct GitActions {
             run("Delete \(ref.name)", [args], activity: .pushing) { result in
                 if result.failure == .leaseFailed { return deleteOnRemoteChanged(branch, on: remote) }
                 guard result.ok else { return failed("Could not delete \(branch) on \(remote)", result, retry: args) }
-                GitToast.show("Deleted \(ref.name) (was \(ref.shortSHA))", in: window, button: "Undo") {
+                GitToast.showUndo("Deleted \(ref.name) (was \(ref.shortSHA))", in: window, named: "Delete Branch") {
                     run("Restore \(ref.name)", [BranchCommand.restoreOnRemote(remote: remote, branch: branch, sha: ref.sha)], activity: .pushing) { restored in
                         restored.ok ? toast("Restored \(ref.name)") : failed("Could not restore \(branch) on \(remote)", restored, retry: nil)
                     }
@@ -887,7 +887,7 @@ struct GitActions {
                 let point = BranchModel.headAndPrevious(at: root, git: git).flatMap { $0.head.hasPrefix(sha) ? $0 : nil }
                 DispatchQueue.main.async {
                     guard let point else { return toast(notice) }
-                    GitToast.show(notice, in: window, button: "Undo") { undoCommit(point.head, back: point.previous) }
+                    GitToast.showUndo(notice, in: window, named: "Commit") { undoCommit(point.head, back: point.previous) }
                 }
             }
         }

@@ -155,6 +155,11 @@ final class NextTermView: LocalProcessTerminalView {
     private var waitingNotes: [String] = []
     private var watchEnds = false
 
+    /// Undo and Redo follow TerminalUndo: never the window's undo manager from here.
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        validateUndo(item) ?? super.validateUserInterfaceItem(item)
+    }
+
     /// A key Clear Buffer shares with a command for everywhere (⌘K, Commit… under the JetBrains set) is Clear
     /// Buffer's here, before the menus, while this terminal has the keyboard (KeyboardShortcuts.terminalKeys).
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
