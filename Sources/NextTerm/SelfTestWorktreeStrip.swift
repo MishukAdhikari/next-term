@@ -150,7 +150,8 @@ extension SelfTest {
         if let into = app.controllers.first(where: { $0.project == canonicalPath(second) }) {
             check(await wait(3) { into.activeTab === agent && into.window?.isKeyWindow == true },
                   "worktree strip: the worktree's window comes to the front with the moved tab selected",
-                  "key: \(into.window?.isKeyWindow == true), active: \(into.activeTab?.title ?? "none")")
+                  "key: \(into.window?.isKeyWindow == true), active: \(into.activeTab?.title ?? "none"), app active \(NSApp.isActive), "
+                      + "key window \(NSApp.keyWindow?.title ?? "none")")
         }
         if let shell {
             check(holder.activeTab === shell, "worktree strip: the window it left selects the tab beside it", holder.activeTab?.title ?? "none")
