@@ -813,6 +813,8 @@ enum SelfTest {
         case "macKeys2": return await macKeys2Checks(c, proj: proj) // ⌘F to searches, Settings' keys, palettes' list keys
         case "macKeys3": return await macKeys3Checks(c, proj: proj) // ⇧⌘E and the tree's Finder keys, Find in Files' keys, ⇧⌘U to approvals
         case "macKeys4": return await macKeys4Checks() // the chat: composer to conversation and back, ⌘F there
+        case "macKeys5": return await macKeys5Checks(c, proj: proj) // a terminal: prompt jumps, Secure Keyboard Entry, Services, ⌥-click, ⌥⌘O
+        case "macKeys6": return await macKeys6Checks(c, proj: proj) // ⌘Z on a notice and in a terminal, keys in a panel, ⌃Tab by area
         case "database": // the SQLite viewer and the data head view: their cells, the value pane, editing a SQLite file
             await databaseChecks(c, proj: proj)
             await databaseCellChecks(c, proj: proj)
