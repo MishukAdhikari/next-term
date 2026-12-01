@@ -357,9 +357,12 @@ extension SelfTest {
         pressKey(window, code: 47, .command) // ⌘.
         check(!recorder.isRecording && shortcuts.chord(for: id) == before, "mac keys R28: ⌘. cancels recording, as Escape does")
 
+        _ = await bringToFront(window) // the keys are its own only while it is key
         recorder.performClick(nil)
         pressKey(window, code: 8, .command) // ⌘C
-        if await wait(3, { window.attachedSheet?.isKeyWindow == true }), let sheet = window.attachedSheet {
+        if await wait(3, { window.attachedSheet != nil }), let sheet = window.attachedSheet {
+            sheet.makeKey()
+            _ = await wait(2) { sheet.isKeyWindow }
             check(sheetText(window).contains("Copy in every Mac app"), "mac keys R28: taking ⌘C warns that it is Copy in every Mac app", sheetText(window))
             pressKey(sheet, code: 36, []) // ↩
             check(await wait(3) { window.attachedSheet == nil } && shortcuts.chord(for: id) == before
@@ -370,6 +373,7 @@ extension SelfTest {
         }
         await endSheets(over: window, with: .alertSecondButtonReturn)
 
+        _ = await bringToFront(window)
         recorder.performClick(nil)
         check(recorder.isRecording, "mac keys R28: the recorder records on a click")
         _ = await bringToFront(projectWindow)
