@@ -192,7 +192,8 @@ public enum MCPServer {
     private static let hostRef = #""host": {"type": "string", "description": "A host's id or name from list_hosts."}"#
     private static let keepSchema = #""keep": {"type": "string", "enum": ["off", "tmux", "herdr"], "description": "off (a plain ssh shell; stops when the connection drops), tmux (keeps running on the host; needs tmux there) or herdr (the user's own herdr there). Next Term installs neither."}"#
 
-    public static let tools: [Tool] = ([
+    /// Every tool as written, before the core set is marked kept loaded (`tools`).
+    private static let ownTools: [Tool] = [
         Tool(name: "list_tabs", title: "List projects and tabs",
              description: "Every Next Term window and its tabs: each tab's id, title, directory, program and state (idle, running, working, done, failed, or attention: an agent waits on a decision, with its question, choices and question_id for answer_agent). \"you\": true is your own tab: never type into it. opened_by: another agent started that tab, so its agent opens no tabs unless the user asks it to, there. pinned: close_tab on it asks the user first. Remote tabs have host (login_prompt: the user must answer ssh there). herdr_agents: each with a herdr agent's id the tab tools take as tab_id, and waiting_seconds while it needs the user. An agent tab in git has branch and sync. A tab brought back after an update or a quit keeps its id; restored says what the restart did (line_held: send_to_tab is refused there; held_because). response_format: concise (the default) or detailed (adds each tab's command line, context, checkout and merged windows); herdr_layout adds herdr's whole session. Every field: get_skill next-term-tabs.",
              inputSchema: #"{"type": "object", "properties": {"project": {"type": "string", "description": "Only the window of this project folder."}, "response_format": {"type": "string", "enum": ["concise", "detailed"], "description": "concise (default): what an agent acts on; detailed: every field."}, "herdr_layout": {"type": "boolean", "description": "Also each herdr tab's whole session: herdr_workspaces, their tabs and panes with ids the tab tools take (<tab id>/ws:w1, <tab id>/tab:w1:t1). Default false."}}, "additionalProperties": false}"#,
@@ -346,11 +347,19 @@ public enum MCPServer {
              description: "Opens a file in Next Term's editor, at a line and column if given (1-based).",
              inputSchema: #"{"type": "object", "properties": {"path": {"type": "string", "description": "Absolute file path."}, "line": {"type": "integer", "minimum": 1}, "column": {"type": "integer", "minimum": 1}}, "required": ["path"], "additionalProperties": false}"#,
              readOnly: false, destructive: false, idempotent: true, timeout: 15),
-    ] + controlTools + handoverTools + hubTools + importTools + setupTools + taskTools + secretTools).map { (tool: Tool) -> Tool in
-        var tool = tool
-        tool.alwaysLoad = alwaysLoaded.contains(tool.name)
-        return tool
-    }
+    ]
+
+    /// Next Term's tools, the core set kept loaded. Joined one list at a time, so Swift 6.1 type-checks it in time.
+    public static let tools: [Tool] = {
+        var all: [Tool] = ownTools
+        let groups: [[Tool]] = [controlTools, handoverTools, hubTools, importTools, setupTools, taskTools, secretTools]
+        for group in groups { all.append(contentsOf: group) }
+        return all.map { (tool: Tool) -> Tool in
+            var tool = tool
+            tool.alwaysLoad = alwaysLoaded.contains(tool.name)
+            return tool
+        }
+    }()
 
     /// The tools Claude Code keeps loaded: what an agent needs at hand with no search. The tab tools, so an agent (a
     /// weaker model too) runs parallel work in Next Term's tabs unprompted and answers their questions (next-term-tabs);
