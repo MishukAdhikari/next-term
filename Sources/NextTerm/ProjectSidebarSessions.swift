@@ -4,7 +4,7 @@ import NextTermCore
 /// The Agent Sessions rows' cells, menus (right-click and ⋯) and what their items do.
 extension ProjectSidebarView {
     func sessionCell(for item: Any) -> NSView {
-        let id = NSUserInterfaceItemIdentifier("session")
+        let id = SidebarSizing.cellID("session")
         let cell = outline.makeView(withIdentifier: id, owner: self) as? SessionRowCellView ?? SessionRowCellView()
         cell.identifier = id
         if let session = item as? SessionItem {

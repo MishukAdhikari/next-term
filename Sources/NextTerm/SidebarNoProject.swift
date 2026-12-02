@@ -37,11 +37,11 @@ final class NoProjectView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.font = .systemFont(ofSize: SidebarSizing.current.title, weight: .semibold)
         title.textColor = Theme.text
         Typography.singleLine(title, truncation: .byTruncatingTail)
         sentence.stringValue = "The terminal works in any folder. Its files show here once the tab is in a project."
-        sentence.font = .systemFont(ofSize: 12)
+        sentence.font = .systemFont(ofSize: SidebarSizing.current.body)
         sentence.textColor = Theme.textDim
         sentence.maximumNumberOfLines = 4
         sentence.cell?.truncatesLastVisibleLine = true
@@ -135,6 +135,17 @@ final class NoProjectView: NSView {
         connectRow.show(key: KeyboardShortcuts.shared.chord(for: SwitcherWayIn.connect.command))
     }
 
+    /// Takes the sidebar's sizes now (SidebarSizing): its words, its rows, and the recent projects made again.
+    func applySizes() {
+        let sizes = SidebarSizing.current
+        title.font = .systemFont(ofSize: sizes.title, weight: .semibold)
+        sentence.font = .systemFont(ofSize: sizes.body)
+        [browseRow, newFileRow].forEach { $0.applySizes() }
+        let shown = listed
+        listed = []
+        show(recent: shown)
+    }
+
     /// The recent projects, newest first, as Recent Projects keeps them (RecentProjects.existing: one in a protected
     /// place is listed as saved, never looked at). With none, no heading either.
     func show(recent paths: [String], home: String = NSHomeDirectory()) {
@@ -180,7 +191,7 @@ private final class FlippedView: NSView {
 /// A recent project in a window's empty sidebar: a folder in the gutter, its name where the names start, and at the
 /// right the folder it is in ("~/Code"), as the Welcome list shows it. Nothing on disk is read for it.
 final class RecentProjectRow: FillButton {
-    static let height: CGFloat = 26
+    static var height: CGFloat { SidebarSizing.current.listRow }
     let path: String
     private let icon = NSImageView()
     private let name = NSTextField(labelWithString: "")
@@ -191,15 +202,15 @@ final class RecentProjectRow: FillButton {
         let parent: String = RecentProjects.abbreviate((path as NSString).deletingLastPathComponent, home: home)
         super.init(title: ProjectNames.name(of: path) ?? (path as NSString).lastPathComponent)
         icon.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
-        icon.symbolConfiguration = .init(pointSize: 12, weight: .regular)
+        icon.symbolConfiguration = .init(pointSize: SidebarSizing.current.symbol, weight: .regular)
         icon.contentTintColor = Theme.textDim
         name.stringValue = title
-        name.font = .systemFont(ofSize: 13)
+        name.font = .systemFont(ofSize: SidebarSizing.current.title)
         name.textColor = Theme.text
         Typography.singleLine(name, truncation: .byTruncatingTail)
         name.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         folder.stringValue = parent
-        folder.font = .systemFont(ofSize: 11)
+        folder.font = .systemFont(ofSize: SidebarSizing.current.small)
         folder.textColor = Theme.textDim
         folder.alignment = .right
         Typography.singleLine(folder, truncation: .byTruncatingHead)
@@ -233,25 +244,33 @@ final class RecentProjectRow: FillButton {
 final class SidebarActionRow: FillButton {
     private let icon = NSImageView()
     private let label = NSTextField(labelWithString: "")
+    private lazy var rowHeight = heightAnchor.constraint(equalToConstant: SidebarSizing.current.bar)
 
     init(symbol: String, title name: String) {
         super.init(title: name)
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        icon.symbolConfiguration = .init(pointSize: 12, weight: .regular)
         icon.contentTintColor = Theme.textDim
         label.stringValue = name
-        label.font = .systemFont(ofSize: 13)
         label.textColor = Theme.text
         Typography.singleLine(label, truncation: .byTruncatingTail)
         add([icon, label])
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: WayInRow.height),
+            rowHeight,
             icon.centerXAnchor.constraint(equalTo: leadingAnchor, constant: SwitcherRowStyle.gutterCenter),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: SwitcherRowStyle.nameX),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
             label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
         ])
+        applySizes()
+    }
+
+    /// Takes the sidebar's sizes now.
+    func applySizes() {
+        let sizes = SidebarSizing.current
+        icon.symbolConfiguration = .init(pointSize: sizes.symbol, weight: .regular)
+        label.font = .systemFont(ofSize: sizes.title)
+        rowHeight.constant = sizes.bar
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -290,15 +309,15 @@ final class DeniedFolderCellView: NSTableCellView {
     init() {
         super.init(frame: .zero)
         icon.image = NSImage(systemSymbolName: "lock", accessibilityDescription: nil)
-        icon.symbolConfiguration = .init(pointSize: 11, weight: .regular)
+        icon.symbolConfiguration = .init(pointSize: SidebarSizing.current.symbolSmall, weight: .regular)
         icon.contentTintColor = Theme.textDim
-        label.font = .systemFont(ofSize: 12)
+        label.font = .systemFont(ofSize: SidebarSizing.current.body)
         label.textColor = Theme.textDim
         Typography.singleLine(label, truncation: .byTruncatingTail)
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         button.bezelStyle = .rounded
         button.controlSize = .small
-        button.font = .systemFont(ofSize: 11)
+        button.font = .systemFont(ofSize: SidebarSizing.current.small)
         button.target = self
         button.action = #selector(openSettings)
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -338,7 +357,8 @@ final class DeniedFolderCellView: NSTableCellView {
 /// Under the header while a window with no project shows the project its tab is in: Open as Project Window, which opens
 /// that folder as Open Project does (Settings › General › Projects, File › Open Projects In), keeping the sidebar on it.
 final class ProjectOfferNote: NSView {
-    static let height: CGFloat = 28
+    /// Its height at the sidebar's sizes now.
+    static var height: CGFloat { SidebarSizing.current.bar }
     let button = NSButton(title: "Open as Project Window", target: nil, action: nil)
     /// The folder it offers, as the tree shows it.
     private(set) var folder: String?
@@ -348,20 +368,27 @@ final class ProjectOfferNote: NSView {
         super.init(frame: frame)
         button.isBordered = false
         button.bezelStyle = .regularSquare
-        button.image = NSImage(systemSymbolName: "macwindow.badge.plus", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
         button.imagePosition = .imageLeading
         button.imageHugsTitle = true
         // The symbol in the accent, the words in the text colour: the accent's blue is too dim on the bar for small text.
         button.contentTintColor = Theme.accent
-        button.attributedTitle = NSAttributedString(string: button.title, attributes: [
-            .font: NSFont.systemFont(ofSize: 11.5, weight: .medium), .foregroundColor: Theme.text,
-        ])
+        applySizes()
         button.alignment = .left
         (button.cell as? NSButtonCell)?.lineBreakMode = .byTruncatingTail
         button.target = self
         button.action = #selector(pressed)
         addSubview(button)
+    }
+
+    /// Takes the sidebar's sizes now.
+    func applySizes() {
+        let sizes = SidebarSizing.current
+        button.image = NSImage(systemSymbolName: "macwindow.badge.plus", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: sizes.symbolSmall, weight: .medium))
+        button.attributedTitle = NSAttributedString(string: button.title, attributes: [
+            .font: NSFont.systemFont(ofSize: sizes.detail, weight: .medium), .foregroundColor: Theme.text,
+        ])
+        needsLayout = true
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }

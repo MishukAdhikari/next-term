@@ -80,4 +80,22 @@ import Testing
         #expect([inShop, inBot, backInShop] == [.waitForRoot, .expand, .expand])
         #expect(!opensInShop, "shop decides again when its rows next appear")
     }
+
+    /// A project opened in a new window, or after a quit, starts as the person left it.
+    @Test func aProjectSeededClosedStaysClosedWhenItsRowsAppear() {
+        var memory = SidebarGroupExpansion()
+        memory.seed(shop, closed: true)
+        let action = memory.rowsAppeared(in: shop, rootIsOpen: true)
+        #expect(action == .collapse)
+        #expect(memory.isCollapsed(in: shop))
+    }
+
+    @Test func seedingOpenForgetsAnEarlierClose() {
+        var memory = SidebarGroupExpansion()
+        memory.groupClosed(in: shop, rootIsOpen: true)
+        memory.seed(shop, closed: false)
+        let action = memory.rowsAppeared(in: shop, rootIsOpen: true)
+        #expect(action == .expand)
+        #expect(!memory.isCollapsed(in: shop))
+    }
 }

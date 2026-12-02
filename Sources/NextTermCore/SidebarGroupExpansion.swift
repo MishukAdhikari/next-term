@@ -47,4 +47,9 @@ public struct SidebarGroupExpansion: Equatable, Sendable {
     public mutating func groupOpened(in root: String) {
         collapsedRoots.remove(root)
     }
+
+    /// `root` as kept for the project (SidebarKeptState): closed or open, whatever this window remembered.
+    public mutating func seed(_ root: String, closed: Bool) {
+        if closed { collapsedRoots.insert(root) } else { collapsedRoots.remove(root) }
+    }
 }

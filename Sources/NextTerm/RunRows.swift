@@ -83,7 +83,7 @@ final class RunCellView: NSTableCellView {
         super.init(frame: .zero)
         icon.imageScaling = .scaleProportionallyUpOrDown
         more.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Task actions")?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+            .withSymbolConfiguration(.init(pointSize: SidebarSizing.current.symbolSmall, weight: .semibold))
         action.isBordered = false
         action.bezelStyle = .regularSquare
         action.target = self
@@ -99,8 +99,8 @@ final class RunCellView: NSTableCellView {
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 15),
-            icon.heightAnchor.constraint(equalToConstant: 15),
+            icon.widthAnchor.constraint(equalToConstant: SidebarSizing.current.rowIcon),
+            icon.heightAnchor.constraint(equalToConstant: SidebarSizing.current.rowIcon),
         ] + line.place(in: self, badge: action, more: more))
     }
 
@@ -114,8 +114,8 @@ final class RunCellView: NSTableCellView {
     }
 
     /// The size the source list gives a file's or a service's name, so Run rows match the rows around them.
-    private static let nameFont = NSFont.systemFont(ofSize: 13)
-    private static let detailFont = NSFont.systemFont(ofSize: 11.5)
+    private static var nameFont: NSFont { .systemFont(ofSize: SidebarSizing.current.title) }
+    private static var detailFont: NSFont { .systemFont(ofSize: SidebarSizing.current.detail) }
 
     func configure(_ item: RunItem) {
         let task = item.task
@@ -167,7 +167,7 @@ final class RunCellView: NSTableCellView {
         icon.image = Self.symbol("play.rectangle", "Run")
         icon.contentTintColor = Theme.textDim
         let titleFont = Self.nameFont
-        let countFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        let countFont = NSFont.monospacedDigitSystemFont(ofSize: SidebarSizing.current.small, weight: .regular)
         line.show(NSAttributedString(string: "Run", attributes: [.font: titleFont, .foregroundColor: Theme.text]),
                   detail: NSAttributedString(string: "\(group.tasks.count)", attributes: [.font: countFont, .foregroundColor: Theme.textDim]))
         action.isHidden = true

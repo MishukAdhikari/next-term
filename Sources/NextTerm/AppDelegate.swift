@@ -1218,6 +1218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated { RemoteAccess.shared.stopForQuit() } // first: the public door closes
+        controllers.forEach { $0.sidebar.flushKeptState() } // each project's sidebar as the person left it
         // Each MCP call in flight hears that Next Term quits, or that it restarts for the update (KTD17).
         var restart: UpdateConsent?
         if (terminatingFor ?? quitReason) == .updateRelaunch {
@@ -1263,6 +1264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        SidebarSizing.refresh() // As macOS: the Mac's sidebar size may have changed meanwhile
         controllers.forEach { $0.refreshVisibility() }
         controllers.forEach { $0.activityChanged() } // the window in front has its project's glow at full strength again
     }
@@ -2006,6 +2008,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if item.action == #selector(togglePrivateMode(_:)) { item.state = GhostPreferences.privateMode ? .on : .off }
         if item.action == #selector(toggleBlameAnnotations(_:)) { item.state = blameAnnotations ? .on : .off }
         if item.action == #selector(toggleCurrentLineBlame(_:)) { item.state = currentLineBlame ? .on : .off }
+        if item.action == #selector(setSidebarTextSize(_:)) { item.state = item.representedObject as? String == SidebarSizing.scale.rawValue ? .on : .off }
         if item.action == #selector(setAgentSpinner(_:)) { item.state = item.representedObject as? String == AgentSpinner.current.rawValue ? .on : .off }
         if item.action == #selector(setLineHeight(_:)), let value = item.representedObject as? Double {
             item.state = abs(CGFloat(value) - editorLineHeight) < 0.001 ? .on : .off
@@ -2020,6 +2023,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// project keeps its own while they are hidden.
     @objc func toggleProjectColors(_ sender: Any?) {
         ProjectColorStore.isShown.toggle()
+    }
+
+    /// View › Sidebar Text Size: As macOS, Small, Medium or Large, for every window at once.
+    @objc func setSidebarTextSize(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let scale = SidebarTextScale(rawValue: raw) else { return }
+        SidebarSizing.scale = scale
     }
 
     /// View › Agent Spinner: Spinning, Still or Off, for every window at once.
@@ -2925,6 +2934,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             entry.representedObject = Double(value)
         }
         view.addItem(withTitle: "Line Height", action: nil, keyEquivalent: "").submenu = heights
+        // The project sidebar's text, rows and icons; also in Settings › General.
+        let sidebarSizes = NSMenu(title: "Sidebar Text Size")
+        for scale in SidebarTextScale.allCases {
+            item(sidebarSizes, scale.title, #selector(setSidebarTextSize(_:)), "", target: self).representedObject = scale.rawValue
+        }
+        view.addItem(withTitle: "Sidebar Text Size", action: nil, keyEquivalent: "").submenu = sidebarSizes
         // How a terminal tab shows its agent working; also in Settings › Notifications.
         let spinner = NSMenu(title: "Agent Spinner")
         for choice in AgentSpinner.allCases {

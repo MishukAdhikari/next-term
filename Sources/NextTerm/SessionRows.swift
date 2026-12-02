@@ -22,9 +22,8 @@ final class SessionsGroup {
     var reloadWhenShown = false
     /// The agent tabs (and when each agent started) seen last: a change reads the sessions again.
     var agentTabs = ""
-    /// Projects whose group you closed: it stays closed for them.
-    var collapsedRoots: Set<String> = []
-    var expandWithRoot = false
+    /// Open or closed, project by project (SidebarGroupExpansion), as for the other groups.
+    var expansion = SidebarGroupExpansion()
 
     /// Agents with a session started in `folder` itself, in a fixed order: what "Continue Latest" offers,
     /// since each agent continues the latest session of the folder it runs in.
@@ -65,7 +64,7 @@ final class SessionRowCellView: NSTableCellView {
         badge.setContentCompressionResistancePriority(.required, for: .horizontal)
         badge.setContentHuggingPriority(.required, for: .horizontal)
         more.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Session actions")?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+            .withSymbolConfiguration(.init(pointSize: SidebarSizing.current.symbolSmall, weight: .semibold))
         for view in [icon, name, badge, more] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
@@ -75,9 +74,9 @@ final class SessionRowCellView: NSTableCellView {
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 15),
-            icon.heightAnchor.constraint(equalToConstant: 15),
-            name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 21),
+            icon.widthAnchor.constraint(equalToConstant: SidebarSizing.current.rowIcon),
+            icon.heightAnchor.constraint(equalToConstant: SidebarSizing.current.rowIcon),
+            name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: SidebarSizing.current.rowIcon + 6),
             name.centerYAnchor.constraint(equalTo: centerYAnchor),
             name.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -6),
             badge.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -94,14 +93,14 @@ final class SessionRowCellView: NSTableCellView {
     func configure(_ item: SessionItem) {
         let session = item.session
         icon.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: session.agent.name)?
-            .withSymbolConfiguration(.init(pointSize: 7, weight: .regular))
+            .withSymbolConfiguration(.init(pointSize: SidebarSizing.current.dot, weight: .regular))
         icon.contentTintColor = SessionStore.color(session.agent)
         // A name you gave it reads a little stronger than one the agent made up.
-        let font = NSFont.systemFont(ofSize: 12.5, weight: session.named ? .medium : .regular)
+        let font = NSFont.systemFont(ofSize: SidebarSizing.current.name, weight: session.named ? .medium : .regular)
         let text = NSMutableAttributedString(string: session.title, attributes: [.font: font, .foregroundColor: Theme.text])
-        text.append(Typography.gap(7, font: .systemFont(ofSize: 11.5)))
+        text.append(Typography.gap(7, font: .systemFont(ofSize: SidebarSizing.current.detail)))
         text.append(NSAttributedString(string: SessionStore.when(session.updatedAt), attributes: [
-            .font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: Theme.textDim,
+            .font: NSFont.systemFont(ofSize: SidebarSizing.current.detail), .foregroundColor: Theme.textDim,
         ]))
         name.attributedStringValue = Typography.truncating(text, .byTruncatingTail)
         let running = item.inTab || session.isRunning
@@ -126,14 +125,14 @@ final class SessionRowCellView: NSTableCellView {
 
     func configureGroup(_ group: SessionsGroup) {
         icon.image = NSImage(systemSymbolName: "bubble.left.and.text.bubble.right", accessibilityDescription: "Agent Sessions")?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+            .withSymbolConfiguration(.init(pointSize: SidebarSizing.current.symbol, weight: .regular))
         icon.contentTintColor = Theme.textDim
         let text = NSMutableAttributedString(string: "Agent Sessions", attributes: [
-            .font: NSFont.systemFont(ofSize: 12.5, weight: .medium), .foregroundColor: Theme.text,
+            .font: NSFont.systemFont(ofSize: SidebarSizing.current.name, weight: .medium), .foregroundColor: Theme.text,
         ])
-        text.append(Typography.gap(7, font: .systemFont(ofSize: 11.5)))
+        text.append(Typography.gap(7, font: .systemFont(ofSize: SidebarSizing.current.detail)))
         text.append(NSAttributedString(string: "\(group.all.count)", attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular), .foregroundColor: Theme.textDim,
+            .font: NSFont.monospacedDigitSystemFont(ofSize: SidebarSizing.current.small, weight: .regular), .foregroundColor: Theme.textDim,
         ]))
         name.attributedStringValue = Typography.truncating(text, .byTruncatingTail)
         let open = group.items.filter { $0.inTab || $0.session.isRunning }.count
@@ -146,11 +145,11 @@ final class SessionRowCellView: NSTableCellView {
     func configureMore(_ group: SessionsGroup) {
         icon.image = nil
         let key = Self.resumeKey
-        let text = NSMutableAttributedString(string: "More…", attributes: [.font: NSFont.systemFont(ofSize: 12.5), .foregroundColor: Theme.textDim])
+        let text = NSMutableAttributedString(string: "More…", attributes: [.font: NSFont.systemFont(ofSize: SidebarSizing.current.name), .foregroundColor: Theme.textDim])
         if let key {
             // The command's key, as a menu shows it, so the list is one key away anywhere.
-            text.append(Typography.gap(7, font: .systemFont(ofSize: 11.5)))
-            text.append(NSAttributedString(string: key, attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: Theme.textDim.withAlphaComponent(0.7)]))
+            text.append(Typography.gap(7, font: .systemFont(ofSize: SidebarSizing.current.detail)))
+            text.append(NSAttributedString(string: key, attributes: [.font: NSFont.systemFont(ofSize: SidebarSizing.current.detail), .foregroundColor: Theme.textDim.withAlphaComponent(0.7)]))
         }
         name.attributedStringValue = text
         badge.text = ""

@@ -212,9 +212,13 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
     /// For the self-test, when the Databases group is late: how this tree's scans went.
     private(set) var databaseScanStats = DatabaseScanStats()
     #endif
-    /// Projects whose Databases group you closed: it stays closed for them.
-    private var collapsedDatabaseRoots: Set<String> = []
-    private var expandDatabasesWithRoot = false
+    /// Whether an open or close in the tree was the person's, so only theirs is kept for the project.
+    var toggleOrigin = SidebarToggleOrigin()
+    /// The folders the person opened, relative to each project's folder, the most recent last (SidebarKeptState).
+    var keptFolders: [String: [String]] = [:]
+    /// The project whose kept state waits to be written, a moment after the person's last open or close.
+    var keepPending: String?
+    var keepWrite: DispatchWorkItem?
 
     /// "Services" under Databases: what else the project's files say it uses, each opening its page (ProjectServices).
     let servicesGroup = ServicesGroup()
@@ -247,7 +251,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         outline.headerView = nil
         outline.style = .sourceList
         outline.backgroundColor = Theme.bar
-        outline.rowHeight = 24
+        outline.rowHeight = SidebarSizing.current.row
         outline.indentationPerLevel = 14
         outline.autoresizesOutlineColumn = false
         outline.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
@@ -305,6 +309,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         // stay live for rows scrolled out of sight, so hovering the header showed some hidden row's path.
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(gitActivityChanged), name: GitWriter.activityChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(applyTextSize), name: SidebarSizing.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(fetchedInBackground(_:)), name: BackgroundFetcher.fetched, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(updateToolTips), name: NSView.boundsDidChangeNotification,
                                                object: scrollView.contentView)
@@ -328,6 +333,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
     /// Its window closed: stop watching files and git now, not when the sidebar is freed, so an app left running
     /// with no windows (or a sidebar something still holds) never refreshes git again.
     func stopWatching() {
+        flushKeptState()
         closed = true
         watcher = nil
         gitDirWatcher = nil
@@ -453,21 +459,26 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         rowCache.removeAll()
         servicesGroup.clear()
         runGroup.clear()
+        toggleOrigin.reset()
         if let saved = savedTrees[canonical] {
             root = saved.node
+            if keptFolders[canonical] == nil { _ = seedKeptState(canonical) }
             outline.reloadData()
             for path in saved.expanded {
-                if let node = saved.node.node(at: path) { outline.expandItem(node) }
+                if let node = saved.node.node(at: path) { expandForSidebar(node) }
             }
             outline.scroll(saved.scroll)
             refreshLoadedFolders(of: saved.node) // catch up on what changed while it was hidden
         } else {
             let node = FileNode(url: URL(fileURLWithPath: canonical))
             root = node
+            // The project as the person left it, in any window or before a quit.
+            let kept: [String] = browsing ? [] : (seedKeptState(canonical) ?? [])
             outline.reloadData()
             load(node) { [weak self] in
                 self?.outline.expandItem(node)
                 self?.outline.scrollRowToVisible(0)
+                self?.restoreKeptFolders(node, kept)
             }
         }
         watcher = DirectoryWatcher(path: canonical) { [weak self] paths in self?.filesChanged(paths) }
@@ -595,10 +606,8 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         } else if hasRows {
             outline.reloadItem(databasesGroup, reloadChildren: true)
         }
-        if !hadRows, hasRows, !collapsedDatabaseRoots.contains(root.path) {
-            // The scan can finish before the project's own folder is listed and opened: open it then.
-            if outline.isItemExpanded(root) { outline.expandItem(databasesGroup) } else { expandDatabasesWithRoot = true }
-        }
+        // The scan can finish before the project's own folder is listed and opened: the group opens with it then.
+        if !hadRows, hasRows { groupAppeared(databasesGroup) }
         updateToolTips()
     }
 
@@ -616,7 +625,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         } else if hasRows {
             outline.reloadItem(group, reloadChildren: true)
         }
-        if !hadRows, hasRows { servicesGroupAppeared() }
+        if !hadRows, hasRows { groupAppeared(servicesGroup) }
         updateToolTips()
         lookForServiceTools()
         checkServicePorts()
@@ -696,9 +705,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
                 outline.reloadItem(group, reloadChildren: true)
             }
         }
-        if !hadRows, hasRows, !group.collapsedRoots.contains(root.path) {
-            if outline.isItemExpanded(root) { outline.expandItem(group) } else { group.expandWithRoot = true }
-        }
+        if !hadRows, hasRows { groupAppeared(group) }
         updateToolTips()
     }
 
@@ -744,22 +751,42 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
     private func revealStep(_ node: FileNode, _ rest: ArraySlice<String>, expanding: Bool = false) {
         load(node) { [weak self] in
             guard let self, let name = rest.first, let child = node.children?.first(where: { $0.name == name }) else { return }
-            if !self.outline.isItemExpanded(node) { self.outline.expandItem(node) }
+            self.expandForSidebar(node)
             if rest.count == 1 {
                 let row = self.outline.row(forItem: child)
                 guard row >= 0 else { return }
                 self.outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
                 self.outline.scrollRowToVisible(row)
-                if expanding, child.isDirectory { self.load(child) { self.outline.expandItem(child) } }
+                if expanding, child.isDirectory { self.load(child) { self.expandForSidebar(child) } }
             } else if child.isDirectory {
                 self.revealStep(child, rest.dropFirst(), expanding: expanding)
             }
         }
     }
 
+    /// The sidebar at the text size now (SidebarSizing): its rows drawn again at the new sizes, every group and folder left
+    /// open or closed as it was.
+    @objc func applyTextSize() {
+        let expanded: [Any] = (0..<outline.numberOfRows).compactMap { (row: Int) -> Any? in
+            guard let item = outline.item(atRow: row), outline.isItemExpanded(item) else { return nil }
+            return item
+        }
+        let scroll = scrollView.contentView.bounds.origin
+        outline.rowHeight = SidebarSizing.current.row
+        rowCache.removeAll()
+        outline.reloadData()
+        expanded.forEach { expandForSidebar($0) }
+        outline.scroll(scroll)
+        remoteNote.applySizes()
+        projectOffer.applySizes()
+        breadcrumbs.applySizes()
+        noProject.applySizes()
+        needsLayout = true
+    }
+
     /// Reads a folder off the main thread, then installs it and updates the outline. A second call while
     /// it is being read waits for the same read (a reveal right after the tree changed root).
-    private func load(_ node: FileNode, then completion: (() -> Void)? = nil) {
+    func load(_ node: FileNode, then completion: (() -> Void)? = nil) {
         if node.isLoaded {
             completion?()
             return
@@ -1134,27 +1161,8 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
 
     private func refreshIcon(of notification: Notification) {
         guard let item = notification.userInfo?["NSObject"] else { return }
-        if servicesGroupExpansion(item, notification.name) { return }
-        if runGroupExpansion(item, notification.name) { return }
-        if item is DatabasesGroup, let root {
-            // Remember a group you closed, for this project (not one that closed with its parent).
-            if notification.name == NSOutlineView.itemDidCollapseNotification, outline.isItemExpanded(root) { collapsedDatabaseRoots.insert(root.path) }
-            if notification.name == NSOutlineView.itemDidExpandNotification { collapsedDatabaseRoots.remove(root.path) }
-            return
-        }
-        if item is SessionsGroup, let root {
-            if notification.name == NSOutlineView.itemDidCollapseNotification, outline.isItemExpanded(root) { sessionsGroup.collapsedRoots.insert(root.path) }
-            if notification.name == NSOutlineView.itemDidExpandNotification { sessionsGroup.collapsedRoots.remove(root.path) }
-            return
-        }
-        if item as AnyObject === root, notification.name == NSOutlineView.itemDidExpandNotification, expandDatabasesWithRoot {
-            expandDatabasesWithRoot = false
-            if !databasesGroup.items.isEmpty { outline.expandItem(databasesGroup) }
-        }
-        if item as AnyObject === root, notification.name == NSOutlineView.itemDidExpandNotification, sessionsGroup.expandWithRoot {
-            sessionsGroup.expandWithRoot = false
-            if !sessionsGroup.items.isEmpty { outline.expandItem(sessionsGroup) }
-        }
+        if groupToggled(item, notification.name) { return }
+        folderToggled(item, notification.name)
         let row = outline.row(forItem: item)
         guard row >= 0, let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? FileCellView else { return }
         if let node = item as? FileNode {
@@ -1173,7 +1181,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         if item is DatabasesGroup || item is DatabaseItem {
-            let id = NSUserInterfaceItemIdentifier("database")
+            let id = SidebarSizing.cellID("database")
             let cell = outlineView.makeView(withIdentifier: id, owner: self) as? DatabaseCellView ?? DatabaseCellView()
             cell.identifier = id
             if let database = item as? DatabaseItem {
@@ -1194,13 +1202,13 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         if ServicesGroup.holds(item) { return serviceCell(for: item) }
         if RunGroup.holds(item) { return runCell(for: item) }
         if let entry = item as? DeniedFolderEntry {
-            let id = NSUserInterfaceItemIdentifier("denied")
+            let id = SidebarSizing.cellID("denied")
             let cell = outlineView.makeView(withIdentifier: id, owner: self) as? DeniedFolderCellView ?? DeniedFolderCellView()
             cell.identifier = id
             cell.configure(entry)
             return cell
         }
-        let id = NSUserInterfaceItemIdentifier("cell")
+        let id = SidebarSizing.cellID("cell")
         let cell = outlineView.makeView(withIdentifier: id, owner: self) as? FileCellView ?? FileCellView()
         cell.identifier = id
         if let hidden = item as? HiddenEntries {
@@ -1226,7 +1234,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         return target
     }
 
-    func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat { 24 }
+    func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat { SidebarSizing.current.row }
 
     func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
         item is FileNode || item is DeletedEntry || item is DatabaseItem || item is SessionItem || item is MoreSessionsItem
@@ -1654,7 +1662,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         syncHiddenRow(for: parent)
         rowCache[ObjectIdentifier(parent)] = nil
         outline.reloadItem(parent, reloadChildren: true)
-        outline.expandItem(parent)
+        expandForSidebar(parent)
         // By name: a folder's URL read back from the disk ends in "/", the one it was made with does not.
         if let node = parent.children?.first(where: { $0.name == name }) { beginRename(node) }
     }
@@ -1801,7 +1809,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
 
     /// Opens `folder` in the tree so what was pasted shows.
     private func reveal(_ folder: FileNode) {
-        if folder !== root { outline.expandItem(folder) }
+        if folder !== root { expandForSidebar(folder) }
     }
 
     func beginRename(_ node: FileNode) {

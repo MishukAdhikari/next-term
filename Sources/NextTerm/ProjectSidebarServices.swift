@@ -4,7 +4,7 @@ import NextTermCore
 /// The Services rows' cells, menu (right-click and ⋯) and what its items do.
 extension ProjectSidebarView {
     func serviceCell(for item: Any) -> NSView {
-        let id = NSUserInterfaceItemIdentifier("service")
+        let id = SidebarSizing.cellID("service")
         let cell = outline.makeView(withIdentifier: id, owner: self) as? ServiceCellView ?? ServiceCellView()
         cell.identifier = id
         if let service = item as? ServiceItem {
@@ -194,42 +194,6 @@ extension ProjectSidebarView {
         guard item is ServicesGroup else { return false }
         toggle(servicesGroup)
         return true
-    }
-
-    /// The group's rows appeared in this project's tree: it opens, stays closed if you closed it here, or opens with the
-    /// project's folder. Closed is set too, as the outline can show the one group object open from another project.
-    func servicesGroupAppeared() {
-        guard let root else { return }
-        let group = servicesGroup
-        switch group.expansion.rowsAppeared(in: root.path, rootIsOpen: outline.isItemExpanded(root)) {
-        case .expand: outline.expandItem(group)
-        case .collapse: if outline.isItemExpanded(group) { outline.collapseItem(group) }
-        case .waitForRoot: break
-        }
-    }
-
-    /// Keeps the Services group as you left it: one you closed stays closed for this project (not one that closed with
-    /// the project's folder), and one found while the folder was closed opens with it. True when `item` is the group, so
-    /// the notification needs nothing more.
-    func servicesGroupExpansion(_ item: Any, _ name: Notification.Name) -> Bool {
-        guard let root else { return false }
-        let group = servicesGroup
-        let opened = name == NSOutlineView.itemDidExpandNotification
-        if item is ServicesGroup {
-            if opened {
-                group.expansion.groupOpened(in: root.path)
-                checkServicePorts()
-            }
-            if name == NSOutlineView.itemDidCollapseNotification {
-                group.expansion.groupClosed(in: root.path, rootIsOpen: outline.isItemExpanded(root))
-            }
-            return true
-        }
-        // The wait is this project's own: a switch that opens another project's saved folder leaves the group alone.
-        if item as AnyObject === root, opened, group.expansion.rootOpened(root.path), !group.items.isEmpty {
-            outline.expandItem(group)
-        }
-        return false
     }
 
     /// The service's name ("Qdrant"), never an address or a key.

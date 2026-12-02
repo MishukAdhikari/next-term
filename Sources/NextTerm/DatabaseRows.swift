@@ -5,6 +5,8 @@ import NextTermCore
 final class DatabasesGroup {
     var items: [DatabaseItem] = []
     var vercelProject: String?
+    /// Open or closed, project by project (SidebarGroupExpansion), as for the other groups.
+    var expansion = SidebarGroupExpansion()
 }
 
 /// One database row. A class, so the outline keeps it (and its place) across rescans.
@@ -92,12 +94,12 @@ enum DatabaseText {
 /// A small outlined label: an agent session's "running". A database row's badges are links (LinkBadge).
 final class BadgeView: NSView {
     var text = "" { didSet { invalidateIntrinsicContentSize(); needsDisplay = true; isHidden = text.isEmpty } }
-    private let font = NSFont.systemFont(ofSize: 10, weight: .medium)
+    private let font = NSFont.systemFont(ofSize: SidebarSizing.current.badge, weight: .medium)
 
     override var intrinsicContentSize: NSSize {
         guard !text.isEmpty else { return .zero }
         let size = (text as NSString).size(withAttributes: [.font: font])
-        return NSSize(width: ceil(size.width) + 10, height: 15)
+        return NSSize(width: ceil(size.width) + 10, height: SidebarSizing.current.rowIcon)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -133,7 +135,7 @@ final class DatabaseCellView: NSTableCellView {
         badge.setContentCompressionResistancePriority(.required, for: .horizontal)
         badge.setContentHuggingPriority(.required, for: .horizontal)
         more.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Database actions")?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+            .withSymbolConfiguration(.init(pointSize: SidebarSizing.current.symbolSmall, weight: .semibold))
         for view in [icon, line.name, line.detail, badge, more] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
@@ -143,8 +145,8 @@ final class DatabaseCellView: NSTableCellView {
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 15),
-            icon.heightAnchor.constraint(equalToConstant: 15),
+            icon.widthAnchor.constraint(equalToConstant: SidebarSizing.current.rowIcon),
+            icon.heightAnchor.constraint(equalToConstant: SidebarSizing.current.rowIcon),
         ] + line.place(in: self, badge: badge, more: more))
     }
 
@@ -155,12 +157,12 @@ final class DatabaseCellView: NSTableCellView {
         let db = item.database
         let color = DatabaseText.color(db)
         icon.image = NSImage(systemSymbolName: DatabaseText.symbol(db.engine), accessibilityDescription: db.engine.displayName)?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+            .withSymbolConfiguration(.init(pointSize: SidebarSizing.current.symbol, weight: .regular))
         icon.contentTintColor = color
         let nameColor: NSColor = db.isConnection ? (db.environment == .local ? Theme.text : color) : Theme.textDim
-        let text = NSAttributedString(string: db.name, attributes: [.font: NSFont.systemFont(ofSize: 12.5), .foregroundColor: nameColor])
+        let text = NSAttributedString(string: db.name, attributes: [.font: NSFont.systemFont(ofSize: SidebarSizing.current.name), .foregroundColor: nameColor])
         let source = DatabaseText.detail(db)
-        let detail = NSAttributedString(string: source, attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: Theme.textDim])
+        let detail = NSAttributedString(string: source, attributes: [.font: NSFont.systemFont(ofSize: SidebarSizing.current.detail), .foregroundColor: Theme.textDim])
         line.show(text, detail: detail)
         badge.show(db.badges)
         more.isHidden = false
@@ -172,10 +174,10 @@ final class DatabaseCellView: NSTableCellView {
     func configureGroup(_ group: DatabasesGroup) {
         item = nil
         icon.image = NSImage(systemSymbolName: "cylinder.split.1x2", accessibilityDescription: "Databases")?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+            .withSymbolConfiguration(.init(pointSize: SidebarSizing.current.symbol, weight: .regular))
         icon.contentTintColor = Theme.textDim
-        let text = NSAttributedString(string: "Databases", attributes: [.font: NSFont.systemFont(ofSize: 12.5, weight: .medium), .foregroundColor: Theme.text])
-        let count = NSAttributedString(string: "\(group.items.count)", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular), .foregroundColor: Theme.textDim])
+        let text = NSAttributedString(string: "Databases", attributes: [.font: NSFont.systemFont(ofSize: SidebarSizing.current.name, weight: .medium), .foregroundColor: Theme.text])
+        let count = NSAttributedString(string: "\(group.items.count)", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: SidebarSizing.current.small, weight: .regular), .foregroundColor: Theme.textDim])
         line.show(text, detail: count)
         badge.show(DatabaseLinks.groupBadges(vercelProject: group.vercelProject))
         more.isHidden = true
