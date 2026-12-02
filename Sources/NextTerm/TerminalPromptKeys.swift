@@ -100,7 +100,7 @@ extension NextTermView {
 
 extension NextTermView {
     /// The rows of the buffer in scroll-invariant rows (getScrollInvariantLine), the first one kept and the last one.
-    private var keptRows: ClosedRange<Int>? {
+    var keptRows: ClosedRange<Int>? {
         let terminal = getTerminal()
         let top = terminal.buffer.totalLinesTrimmed
         guard terminal.getScrollInvariantLine(row: top) != nil else { return nil }

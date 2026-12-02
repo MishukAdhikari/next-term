@@ -2771,6 +2771,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         item(edit, "Delete", #selector(NSText.delete(_:)), "")
         item(edit, "Select All", #selector(NSText.selectAll(_:)), "a")
         edit.addItem(.separator())
+        // The terminal's last command, found by its shell's prompt marks (TerminalCommandOutput); ⇧⌘A selects its output, as
+        // in Terminal.app and iTerm2.
+        item(edit, "Copy Output", #selector(TerminalWindowController.copyCommandOutput(_:)), "")
+        item(edit, "Copy Command and Output", #selector(TerminalWindowController.copyCommandAndOutput(_:)), "")
+        item(edit, "Select Output", #selector(TerminalWindowController.selectCommandOutput(_:)), "a", [.command, .shift])
+        edit.addItem(.separator())
         let find = NSMenu(title: "Find")
         edit.addItem(withTitle: "Find", action: nil, keyEquivalent: "").submenu = find
         findItem(find, "Find…", .showFindPanel, "f")
@@ -2983,6 +2989,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         item(agents, "New Agent Session…", #selector(TerminalWindowController.newAgentSession(_:)), "")
         item(agents, "Resume Agent Session…", #selector(TerminalWindowController.resumeSession(_:)), "o", [.command, .option])
         item(agents, "Send to Agent", #selector(TerminalWindowController.sendToAgent(_:)), "k", [.command, .option])
+        // The terminal's last command and what it printed, as Send Selection to Agent sends text (TerminalCommandOutput).
+        item(agents, "Send Command and Output to Agent", #selector(TerminalWindowController.sendCommandOutputToAgent(_:)), "")
         item(agents, "Suggest a Command…", #selector(CommandSuggestionController.suggestCommand(_:)), "k", [.command, .control],
              target: CommandSuggestionController.shared)
 

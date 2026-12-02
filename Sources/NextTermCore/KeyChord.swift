@@ -93,6 +93,8 @@ public struct KeyBindings: Equatable, Sendable {
     public static let terminalCommands: Set<String> = [
         "newRemoteTab:", "splitRight:", "splitDown:", "renameTab:", "clearBuffer:", "selectPaneLeft:", "selectPaneRight:",
         "selectPaneAbove:", "selectPaneBelow:", "selectNextPane:", "selectPreviousPane:", "toggleZoomPane:", "equalizePanes:",
+        // The terminal's last command (Edit › Copy Output…, Agents › Send Command and Output to Agent).
+        "copyCommandOutput:", "copyCommandAndOutput:", "selectCommandOutput:", "sendCommandOutputToAgent:",
     ]
 
     /// The terminal command that keeps to a terminal with the keyboard when a command for everywhere has its key
