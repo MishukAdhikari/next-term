@@ -18,9 +18,9 @@ extension SelfTest {
 
         /// Runs `line` and waits for its prompt after it.
         func run(_ line: String) async -> Bool {
-            let before = tab.commandRuns.count
+            let before = tab.commandRuns.last.map(runID)
             view.send(txt: line + "\r")
-            let ended = await wait(10) { tab.commandRuns.count > before && tab.commandRuns.last?.exit != nil }
+            let ended = await wait(10) { tab.commandRuns.last.map(runID) != before && tab.commandRuns.last?.exit != nil }
             await pause(0.4)
             return ended
         }
@@ -93,30 +93,81 @@ extension SelfTest {
               "copy output R8: read_tab without it reads the screen as before")
 
         await sendCommandChecks(c, tab: tab, proj: proj)
-        await noMarksChecks(c, tab: tab, edit: edit)
+        await clearChecks(c, tab: tab, run: run)
+        await fullScreenChecks(c, tab: tab, edit: edit)
+        await noMarksChecks(c, tab: tab)
 
         c.requestClose(tab)
         await endSheets(over: window, with: .alertFirstButtonReturn)
     }
 
-    /// AE4 / R9: a program on the alternate screen (tmux, herdr, a full-screen app): no marks to go by. The items are off,
-    /// the right-click menu says why, and read_tab's last_command says so instead of guessing.
-    private static func noMarksChecks(_ c: TerminalWindowController, tab: TerminalTab, edit: NSMenu?) async {
+    /// A clear leaves the prompt marks of the rows it blanks: output that later passes over them is still one command's,
+    /// and the prompt zsh draws again after ⌘K (with no mark of its own) still starts the next command.
+    private static func clearChecks(_ c: TerminalWindowController, tab: TerminalTab, run: (String) async -> Bool) async {
         let view = tab.view
         c.show(tab)
-        view.feed(text: "\u{1b}[?1049h\u{1b}[2J\u{1b}[Hlike tmux\r\n")
+        c.window?.makeFirstResponder(view)
+        let count = view.getTerminal().rows * 2
+        let cleared = await run("clear")
+        let printed = await run("seq 1 \(count)")
+        let board = NSPasteboard.general
+        board.clearContents()
+        c.copyCommandOutput(nil) // the menu bar's command (its item was checked above)
+        let all = (1...count).map(String.init).joined(separator: "\n")
+        check(cleared && printed && board.string(forType: .string) == all,
+              "copy output: after `clear`, output passing over the wiped prompts' rows is still one command's",
+              "cleared \(cleared) printed \(printed): " + String((board.string(forType: .string) ?? "nothing").prefix(200)))
+        c.clear(tab) // ⌘K at a prompt: zsh draws it again, with no prompt mark
+        await pause(0.6)
+        let after = await run("printf 'after the clear\\n'")
+        let answer = await mcpCall("read_tab", ["tab_id": tab.id.uuidString, "last_command": true])
+        let last = (jsonObject(answer.text)?["last_command"] as? [String: Any]) ?? [:]
+        check(after && last["command"] as? String == "printf 'after the clear\\n'" && last["output"] as? String == "after the clear"
+              && last["exit_status"] as? Int == 0,
+              "copy output: after ⌘K the next command is found, its line, output and exit status", answer.text)
+    }
+
+    /// A full-screen program on the alternate screen (less, vim, an agent): the items are off and say a program has the
+    /// screen, not that the shell marks no commands; read_tab's last_command says the same.
+    private static func fullScreenChecks(_ c: TerminalWindowController, tab: TerminalTab, edit: NSMenu?) async {
+        let view = tab.view
+        c.show(tab)
+        view.feed(text: "\u{1b}[?1049h\u{1b}[2J\u{1b}[Hlike less\r\n")
         defer { view.feed(text: "\u{1b}[?1049l") }
         let menu = c.terminalMenu(for: tab, link: nil, row: view.getTerminal().buffer.totalLinesTrimmed + view.getTerminal().buffer.yDisp)
         let items = ["Copy Output", "Copy Command and Output", "Select Output"].map { title in menu.items.first { $0.title == title } }
-        let why = menu.items.first { $0.title == CommandOutput.noMarksLine }
-        check(items.allSatisfy { $0?.isEnabled == false } && why != nil && why?.isEnabled == false,
-              "copy output AE4: with no marks the items are off and the menu says the shell marks no commands here",
+        let why = menu.items.first { $0.title == CommandOutput.fullScreenLine }
+        check(items.allSatisfy { $0?.isEnabled == false } && why != nil && why?.isEnabled == false
+              && !menu.items.contains { $0.title == CommandOutput.noMarksLine },
+              "copy output: under a full-screen program the items are off and the menu says a full-screen program is running",
               menu.items.map { "\($0.title)\($0.isEnabled ? "" : " (off)")" }.joined(separator: ", "))
         edit?.update()
         let bar = ["Copy Output", "Copy Command and Output", "Select Output"].compactMap { title in edit?.items.first { $0.title == title } }
         check(bar.count == 3 && bar.allSatisfy { !c.validateMenuItem($0) }, "copy output R9: and Edit's are off")
         let agents = NSApp.mainMenu?.items.first { $0.title == "Agents" }?.submenu?.items.first { $0.title == "Send Command and Output to Agent" }
         check(agents.map { !c.validateMenuItem($0) } == true, "copy output R9: and Agents › Send Command and Output to Agent")
+        let answer = await mcpCall("read_tab", ["tab_id": tab.id.uuidString, "last_command": true])
+        let json = jsonObject(answer.text) ?? [:]
+        check(json["last_command"] is NSNull && json["marks"] == nil && json["note"] as? String == CommandOutput.fullScreenNote,
+              "copy output: read_tab's last_command says a full-screen program has the screen, not that there are no marks", answer.text)
+    }
+
+    /// AE4 / R9: rows with no prompt marks and no command seen (as in a shell without Next Term's integration): the items
+    /// are off, the right-click menu says why, and read_tab's last_command says so instead of guessing. Last, as it leaves
+    /// the tab's rows as no shell drew them.
+    private static func noMarksChecks(_ c: TerminalWindowController, tab: TerminalTab) async {
+        let view = tab.view
+        c.show(tab)
+        tab.commandRuns = []
+        // Wiped, then text in output cells (OSC 133 D), as a shell that marks nothing prints it.
+        view.feed(text: "\u{1b}[H\u{1b}[2J\u{1b}[3J\u{1b}]133;D\u{07}$ ls\r\na b c\r\n$ ")
+        tab.recentCommandsCache = nil
+        let menu = c.terminalMenu(for: tab, link: nil, row: view.getTerminal().buffer.totalLinesTrimmed + view.getTerminal().buffer.yDisp + 1)
+        let items = ["Copy Output", "Copy Command and Output", "Select Output"].map { title in menu.items.first { $0.title == title } }
+        let why = menu.items.first { $0.title == CommandOutput.noMarksLine }
+        check(items.allSatisfy { $0?.isEnabled == false } && why != nil && why?.isEnabled == false,
+              "copy output AE4: with no marks the items are off and the menu says the shell marks no commands here",
+              menu.items.map { "\($0.title)\($0.isEnabled ? "" : " (off)")" }.joined(separator: ", "))
         let answer = await mcpCall("read_tab", ["tab_id": tab.id.uuidString, "last_command": true])
         let json = jsonObject(answer.text) ?? [:]
         check(json["last_command"] is NSNull && json["marks"] as? Bool == false && (json["note"] as? String)?.hasPrefix(CommandOutput.noMarksLine) == true,
@@ -138,9 +189,9 @@ extension SelfTest {
         c.show(tab)
         c.window?.makeFirstResponder(tab.view)
         let failing = "printf 'FAIL test_login\\nexpected 200\\n'; false"
-        let before = tab.commandRuns.count
+        let before = tab.commandRuns.last.map(runID)
         tab.view.send(txt: failing + "\r")
-        _ = await wait(10) { tab.commandRuns.count > before && tab.commandRuns.last?.exit != nil }
+        _ = await wait(10) { tab.commandRuns.last.map(runID) != before && tab.commandRuns.last?.exit != nil }
         await pause(0.4)
         let menu = c.terminalMenu(for: tab, link: nil)
         let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
@@ -159,12 +210,21 @@ extension SelfTest {
               agent.screenTail(8).joined(separator: " | "))
         check(c.activeTab === agent && c.window?.firstResponder === agent.view && agent.status.running,
               "copy output AE3: the agent's tab takes the keyboard, Return not pressed")
+        // In the agent's own tab, with no other agent to send to, the item is not offered: it would get its own screen back.
+        let own = c.terminalMenu(for: agent, link: nil)
+        check(!own.items.contains { $0.title == "Send Command and Output to Agent" },
+              "copy output R7: an agent's own tab doesn't offer to send its command and output to itself",
+              own.items.map(\.title).joined(separator: ", "))
         agent.view.feed(text: "\u{1b}[?2004l")
+        agent.view.send(txt: "\u{03}")
         agent.view.send(txt: "\u{03}")
         _ = await wait(3) { !agent.status.running }
         c.remove(agent)
         c.show(tab)
     }
+
+    /// A run told apart from the others: its prompt's row and line. (Their count can fall: a clear's runs go.)
+    private static func runID(_ run: CommandRun) -> String { "\(run.row) \(ObjectIdentifier(run.line).hashValue)" }
 
     private static func perform(_ title: String, in menu: NSMenu) -> Bool {
         guard let index = menu.items.firstIndex(where: { $0.title == title }), menu.items[index].isEnabled else { return false }

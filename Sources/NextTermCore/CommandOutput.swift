@@ -50,15 +50,27 @@ public enum CommandOutput {
         public let typed: String
         /// It printed something.
         public let printed: Bool
+        /// Output whose prompt is no longer in the rows (scrollback trimmed it, or a clear wiped it): the rows above the
+        /// first prompt. Its line and status come only from its run.
+        public var headless = false
 
         public func contains(_ row: Int) -> Bool { row >= prompt && row < end }
     }
 
     /// The commands in `rows`, oldest first. A prompt that ran nothing (Return on an empty line, the prompt being typed at)
-    /// is none, unless `ran` says a command started there (one that printed nothing, such as `false` or `cd`).
-    public static func blocks(_ rows: [Row], ran: (Int) -> Bool = { _ in false }) -> [Block] {
+    /// is none, unless `ran` says a command started there (one that printed nothing, such as `false` or `cd`). `leading`:
+    /// the rows start at the top of what the terminal keeps, so output above the first prompt is a command whose prompt
+    /// has gone (a headless block); else those rows are left out.
+    public static func blocks(_ rows: [Row], leading: Bool = false, ran: (Int) -> Bool = { _ in false }) -> [Block] {
         let prompts = rows.indices.filter { rows[$0].prompt }
         var blocks: [Block] = []
+        let firstPrompt = prompts.first ?? rows.count
+        if leading, (0..<firstPrompt).contains(where: { rows[$0].output && !rows[$0].marked }) {
+            var last = firstPrompt
+            while last > 0, rows[last - 1].text.trimmingCharacters(in: .whitespaces).isEmpty { last -= 1 }
+            blocks.append(Block(prompt: 0, output: 0..<last, end: firstPrompt, finished: !prompts.isEmpty, typed: "",
+                                printed: true, headless: true))
+        }
         for (index, start) in prompts.enumerated() {
             let finished = index + 1 < prompts.count
             let end = finished ? prompts[index + 1] : rows.count
@@ -150,6 +162,8 @@ public enum CommandOutput {
         case noMarks
         /// Marks, but no command has finished yet.
         case noneYet
+        /// A full-screen program (less, vim, an agent) has the alternate screen: the shell's rows are under it.
+        case fullScreen
         case found(Finished)
     }
 
@@ -161,6 +175,9 @@ public enum CommandOutput {
     public static let noMarksLine = "The shell marks no commands here"
     public static let noMarksNote = noMarksLine + " (only Next Term's zsh on this Mac does; not bash, fish, ssh, tmux or herdr): read its screen instead."
     public static let noneYetNote = "No command has finished in this tab yet."
+    /// Said while a full-screen program covers the shell's rows.
+    public static let fullScreenLine = "A full-screen program is running"
+    public static let fullScreenNote = fullScreenLine + "; the shell's last command shows again once it quits: read its screen instead."
 
     /// read_tab's fields with `last_command`: the command, its output, exit status and folder, or why there is none.
     /// `mask` hides stored keys in the text, as the screen's are.
@@ -170,8 +187,11 @@ public enum CommandOutput {
             return ["last_command": NSNull(), "marks": false, "note": noMarksNote]
         case .noneYet:
             return ["last_command": NSNull(), "note": noneYetNote]
+        case .fullScreen:
+            return ["last_command": NSNull(), "note": fullScreenNote]
         case .found(let found):
-            var output = found.output
+            // Masked whole before it is cut, so a cut through a stored key can't leave part of it unmasked.
+            var output = mask(found.output)
             var cut = false
             var lines = output.split(separator: "\n", omittingEmptySubsequences: false)
             if lines.count > maxAnswerLines {
@@ -185,7 +205,7 @@ public enum CommandOutput {
             }
             var command: [String: Any] = [
                 "command": mask(found.command),
-                "output": mask(output),
+                "output": output,
                 "exit_status": found.exitStatus.map { Int($0) as Any } ?? NSNull(),
                 "directory": found.directory ?? NSNull(),
             ]

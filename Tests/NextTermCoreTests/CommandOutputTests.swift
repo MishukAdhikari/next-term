@@ -116,6 +116,27 @@ import Testing
         #expect(CommandOutput.current(in: []) == nil)
     }
 
+    @Test func outputWhosePromptHasGoneIsACommandWhenTheRowsStartAtTheTop() {
+        // `seq 5000` overran the scrollback: its prompt was trimmed, its output's end is still kept, then `echo hi`.
+        let rows = [Self.out("4998"), Self.out("4999"), Self.out("5000"), Self.prompt("echo hi"), Self.out("hi"), Self.prompt("")]
+        // Read from a prompt down, rows above the first prompt are none of the commands.
+        #expect(CommandOutput.blocks(rows).map(\.typed) == ["echo hi"])
+        let blocks = CommandOutput.blocks(rows, leading: true)
+        #expect(blocks.count == 2)
+        let headless = blocks[0]
+        #expect(headless.headless && headless.finished && headless.typed == "")
+        #expect(CommandOutput.output(of: headless, in: rows) == "4998\n4999\n5000")
+        // A right-click on its output takes it, not the last command.
+        #expect(CommandOutput.block(at: 1, in: blocks)?.headless == true)
+        // Still running (no prompt after it yet): the menu bar takes its output so far.
+        let running = Array(rows.prefix(3))
+        let current = CommandOutput.current(in: CommandOutput.blocks(running, leading: true))
+        #expect(current?.headless == true && current?.finished == false)
+        // Text printed before the first prompt with no output cells (a login message) is no command.
+        let motd = [Row(text: "Last login: today"), Self.prompt("ls"), Self.out("a"), Self.prompt("")]
+        #expect(CommandOutput.blocks(motd, leading: true).map(\.typed) == ["ls"])
+    }
+
     @Test func copyCommandAndOutputPutsTheLineFirst() {
         #expect(CommandOutput.commandAndOutput(command: "git status", output: "On branch main") == "git status\nOn branch main")
         #expect(CommandOutput.commandAndOutput(command: "false", output: "") == "false")
@@ -156,6 +177,26 @@ import Testing
         #expect(text.hasSuffix("line 2500 token-•••") && !text.contains("SECRET"))
         #expect(last["command"] as? String == "cat log •••")
         #expect(last["output_cut"] is String)
+    }
+
+    @Test func lastCommandAnswerMasksBeforeItCutsSoNoPartOfAKeyIsLeft() throws {
+        // A stored key straddles where the 200,000-character cut falls.
+        let key = "sk-live-ABCDEFGHIJ"
+        let head = String(repeating: "a", count: 49_995)
+        let output = head + key + String(repeating: "b", count: CommandOutput.maxAnswerCharacters - key.count + 9)
+        let found = CommandOutput.Finished(command: "cat big", output: output, exitStatus: 0, directory: "/")
+        let answer = CommandOutput.answer(.found(found)) { $0.replacingOccurrences(of: key, with: "•••") }
+        let text = try #require((answer["last_command"] as? [String: Any])?["output"] as? String)
+        #expect(text.count <= CommandOutput.maxAnswerCharacters)
+        #expect(!text.contains("FGHIJ") && !text.contains("sk-live"))
+    }
+
+    @Test func lastCommandAnswerUnderAFullScreenProgramSaysSoNotNoMarks() {
+        let answer = CommandOutput.answer(.fullScreen)
+        #expect(answer["last_command"] is NSNull)
+        #expect(answer["marks"] == nil)
+        #expect(answer["note"] as? String == CommandOutput.fullScreenNote)
+        #expect(!CommandOutput.fullScreenNote.contains("Next Term's zsh"))
     }
 
     @Test func noShortcutSetGivesSelectOutputsKeyToAnotherCommand() {

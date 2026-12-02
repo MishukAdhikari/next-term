@@ -3093,6 +3093,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
     func clear(_ tab: TerminalTab) {
         if tab.view.getTerminal().isCurrentBufferAlternate { return tab.view.send(txt: "\u{0c}") }
         tab.view.feed(text: "\u{1b}[H\u{1b}[2J\u{1b}[3J")
+        tab.recentCommandsCache = nil // fed here, not read from the shell: the commands are read again
         if !tab.status.running { tab.view.send(txt: "\u{0c}") }
     }
 

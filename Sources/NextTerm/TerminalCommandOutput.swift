@@ -19,10 +19,12 @@ extension TerminalTab {
     /// Runs kept, the newest: older commands are read from the rows alone.
     static let keptCommandRuns = 200
 
-    /// A command started (its output starts where the cursor is now): its prompt is the nearest prompt mark above.
+    /// A command started (its output starts where the cursor is now): its prompt is the nearest prompt above. Runs at or
+    /// below it are left over from rows a clear wiped, and go.
     func commandRunStarted(_ line: String) {
         guard let cursor = cursorRow(), let prompt = view.promptRow(atOrAbove: cursor),
               let promptLine = view.getTerminal().getScrollInvariantLine(row: prompt) else { return }
+        commandRuns.removeAll { $0.row >= prompt }
         commandRuns.append(CommandRun(line: promptLine, row: prompt, command: line, directory: directory))
         if commandRuns.count > Self.keptCommandRuns { commandRuns.removeFirst(commandRuns.count - Self.keptCommandRuns) }
     }
@@ -54,8 +56,11 @@ extension TerminalTab {
     }
 
     enum CommandLookup {
-        /// The shell writes no prompt marks here (or a program has the alternate screen).
+        /// The shell writes no prompt marks here.
         case noMarks
+        /// A full-screen program has the alternate screen: the shell's rows are under it.
+        case fullScreen
+        /// No command here (a right-click on rows that are no command's), or none has run yet.
         case none
         case found(FoundCommand)
 
@@ -63,30 +68,78 @@ extension TerminalTab {
             if case .found(let found) = self { return found }
             return nil
         }
-    }
 
-    /// The command at scroll-invariant row `row` (a right-click on its prompt, line or output); with no row, or a row that
-    /// is no command's, what the menu bar acts on: the one running once it has printed, else the last that finished.
-    func command(at row: Int? = nil) -> CommandLookup {
-        let view = self.view
-        guard !view.getTerminal().isCurrentBufferAlternate, let kept = view.keptRows else { return .noMarks }
-        if let row, let prompt = view.promptRow(atOrAbove: row) {
-            let next = view.promptRow(below: row) ?? kept.upperBound
-            let window = prompt...min(kept.upperBound, next)
-            let rows = view.commandRows(window)
-            let blocks = CommandOutput.blocks(rows) { self.commandRun(at: window.lowerBound + $0) != nil }
-            if let block = CommandOutput.block(at: row - window.lowerBound, in: blocks) {
-                return .found(found(block, rows: rows, first: window.lowerBound))
+        /// The right-click menu's line saying why the items are off, where there is something to say.
+        var reason: String? {
+            switch self {
+            case .noMarks: return CommandOutput.noMarksLine
+            case .fullScreen: return CommandOutput.fullScreenLine
+            case .none, .found: return nil
             }
         }
+    }
+
+    /// The commands read from the last prompts to the end of the rows.
+    struct RecentCommands {
+        let rows: [CommandOutput.Row]
+        /// The scroll-invariant row of `rows[0]`.
+        let first: Int
+        let blocks: [CommandOutput.Block]
+        /// The last prompt's row (scroll-invariant), nil when none is kept.
+        let lastPrompt: Int?
+    }
+
+    /// What the rows were when the recent commands were last read: the same key, the same commands.
+    struct CommandRowsKey: Equatable {
+        let outputBytes: Int
+        let runs: Int
+        let lastExit: Int32?
+        let cols: Int
+        let rows: Int
+        let trimmed: Int
+        let bottom: Int
+        let cursor: Int
+        /// The screen rows' change counters together: any change to what they hold, fed by the shell or by Next Term.
+        let screen: UInt64
+    }
+
+    /// The command at scroll-invariant row `row` (a right-click on its prompt, line or output); with no row, or a click
+    /// at or below the last prompt that is no command's, what the menu bar acts on: the one running once it has printed,
+    /// else the last that finished. A click on other rows that are no command's (an old empty prompt, text printed before
+    /// the first one) finds none, so the items never act on text other than what was clicked.
+    func command(at row: Int? = nil) -> CommandLookup {
+        if view.getTerminal().isCurrentBufferAlternate { return .fullScreen }
         guard let recent = recentCommands() else { return .noMarks }
+        if let row {
+            if row >= recent.first {
+                if let block = CommandOutput.block(at: row - recent.first, in: recent.blocks) {
+                    return .found(found(block, rows: recent.rows, first: recent.first))
+                }
+                guard let lastPrompt = recent.lastPrompt, row >= lastPrompt else { return .none }
+            } else {
+                return olderCommand(at: row)
+            }
+        }
         guard let block = CommandOutput.current(in: recent.blocks) else { return .none }
         return .found(found(block, rows: recent.rows, first: recent.first))
     }
 
+    /// The command at `row`, above the rows recentCommands reads: from its prompt (or the top of the kept rows, for
+    /// output whose prompt has gone) to the next prompt.
+    private func olderCommand(at row: Int) -> CommandLookup {
+        guard let kept = view.keptRows else { return .none }
+        let prompt = view.promptRow(atOrAbove: row)
+        let window = (prompt ?? kept.lowerBound)...min(kept.upperBound, view.promptRow(below: row) ?? kept.upperBound)
+        let rows = view.commandRows(window)
+        let blocks = CommandOutput.blocks(rows, leading: prompt == nil) { self.commandRun(at: window.lowerBound + $0) != nil }
+        guard let block = CommandOutput.block(at: row - window.lowerBound, in: blocks) else { return .none }
+        return .found(found(block, rows: rows, first: window.lowerBound))
+    }
+
     /// read_tab's `last_command`: the last command that finished.
     func lastFinishedCommand() -> CommandOutput.Lookup {
-        guard !view.getTerminal().isCurrentBufferAlternate, let recent = recentCommands() else { return .noMarks }
+        if view.getTerminal().isCurrentBufferAlternate { return .fullScreen }
+        guard let recent = recentCommands() else { return .noMarks }
         guard let block = CommandOutput.lastFinished(in: recent.blocks) else { return .noneYet }
         let found = found(block, rows: recent.rows, first: recent.first)
         return .found(CommandOutput.Finished(command: found.command, output: found.output, exitStatus: found.run?.exit,
@@ -94,8 +147,31 @@ extension TerminalTab {
     }
 
     /// The rows from the last prompts (enough to reach past a few presses of Return on an empty line) to the end, and the
-    /// commands in them; nil where the shell marks no prompts.
-    private func recentCommands() -> (rows: [CommandOutput.Row], first: Int, blocks: [CommandOutput.Block])? {
+    /// commands in them; nil where the shell marks no prompts and no command was seen. Read once for rows that have not
+    /// changed since, so the menus' validation and a right-click don't read them again for each item.
+    func recentCommands() -> RecentCommands? {
+        let terminal = view.getTerminal()
+        let key = CommandRowsKey(outputBytes: view.outputBytes, runs: commandRuns.count, lastExit: commandRuns.last?.exit,
+                                 cols: terminal.cols, rows: terminal.rows, trimmed: terminal.buffer.totalLinesTrimmed,
+                                 bottom: view.keptRows?.upperBound ?? -1, cursor: terminal.buffer.y, screen: screenGeneration())
+        if let cached = recentCommandsCache, cached.key == key { return cached.value }
+        let value = readRecentCommands()
+        recentCommandsCache = (key, value)
+        return value
+    }
+
+    /// The screen rows' generations, folded together.
+    private func screenGeneration() -> UInt64 {
+        let terminal = view.getTerminal()
+        guard let kept = view.keptRows else { return 0 }
+        var folded: UInt64 = 0
+        for row in max(kept.lowerBound, kept.upperBound - terminal.rows + 1)...kept.upperBound {
+            folded = folded &* 1_099_511_628_211 &+ (terminal.getScrollInvariantLine(row: row)?.generation ?? 0)
+        }
+        return folded
+    }
+
+    private func readRecentCommands() -> RecentCommands? {
         guard let kept = view.keptRows else { return nil }
         var prompts: [Int] = []
         var at = kept.upperBound
@@ -103,37 +179,66 @@ extension TerminalTab {
             prompts.append(prompt)
             at = prompt - 1
         }
-        guard let oldest = prompts.last else { return nil }
-        let rows = view.commandRows(oldest...kept.upperBound)
-        return (rows, oldest, CommandOutput.blocks(rows) { self.commandRun(at: oldest + $0) != nil })
+        guard !prompts.isEmpty || !commandRuns.isEmpty else { return nil }
+        // Output above the first prompt kept is a command whose prompt has gone (trimmed, or wiped by a clear) only when a
+        // run started above it; then the rows are read from the top.
+        let oldest = prompts.last ?? kept.upperBound + 1
+        let leading = prompts.count < 40 && commandRuns.contains { $0.row < oldest }
+        let first = leading ? kept.lowerBound : oldest
+        guard first <= kept.upperBound else { return RecentCommands(rows: [], first: first, blocks: [], lastPrompt: nil) }
+        let rows = view.commandRows(first...kept.upperBound)
+        let blocks = CommandOutput.blocks(rows, leading: leading) { self.commandRun(at: first + $0) != nil }
+        return RecentCommands(rows: rows, first: first, blocks: blocks, lastPrompt: prompts.first)
     }
 
     private func found(_ block: CommandOutput.Block, rows: [CommandOutput.Row], first: Int) -> FoundCommand {
-        FoundCommand(rows: rows, first: first, block: block, run: commandRun(at: first + block.prompt))
+        // Output whose prompt has gone: the run that started last above the rows' first prompt.
+        let run = block.headless ? commandRuns.last { $0.row < first + block.end } : commandRun(at: first + block.prompt)
+        return FoundCommand(rows: rows, first: first, block: block, run: run)
     }
 }
 
 extension NextTermView {
-    /// The nearest row at or above `row` (scroll-invariant) that carries a primary prompt mark.
-    func promptRow(atOrAbove row: Int) -> Int? {
+    /// Whether a prompt starts at scroll-invariant row `row`: a primary prompt mark (OSC 133 A) on a row that still holds
+    /// prompt or typed cells, or the first row of prompt cells with no mark at all. A clear (the `clear` command, ⌘K, ED 2)
+    /// blanks a row's cells but leaves its marks, so a mark on a row that holds no prompt any more is stale; and the prompt
+    /// zsh draws again after Ctrl-L or ⌘K comes with no mark, only its cells.
+    func promptStarts(at row: Int) -> Bool {
         let terminal = getTerminal()
-        guard !terminal.isCurrentBufferAlternate, let kept = keptRows else { return nil }
-        let trimmed = kept.lowerBound
+        guard let line = terminal.getScrollInvariantLine(row: row) else { return false }
+        let columns = min(line.count, terminal.cols)
+        guard columns > 0 else { return false }
+        if terminal.semanticPromptMarks(at: row - terminal.buffer.totalLinesTrimmed).contains(where: { $0.kind == .initial }) {
+            return (0..<columns).contains { Self.isPromptCell(line[$0]) }
+        }
+        guard !line.isWrapped, Self.isPromptCell(line[0]) else { return false }
+        guard let above = terminal.getScrollInvariantLine(row: row - 1), above.count > 0 else { return true }
+        return !Self.isPromptCell(above[0])
+    }
+
+    /// A cell zsh wrote as its prompt or as the line typed (after OSC 133 A or B).
+    static func isPromptCell(_ cell: CharData) -> Bool {
+        switch cell.semanticContent {
+        case .prompt, .input: return true
+        case .output, .none: return false
+        }
+    }
+
+    /// The nearest row at or above `row` (scroll-invariant) where a prompt starts.
+    func promptRow(atOrAbove row: Int) -> Int? {
+        guard !getTerminal().isCurrentBufferAlternate, let kept = keptRows else { return nil }
         var at = min(row, kept.upperBound)
         while at >= kept.lowerBound {
-            if terminal.semanticPromptMarks(at: at - trimmed).contains(where: { $0.kind == .initial }) { return at }
+            if promptStarts(at: at) { return at }
             at -= 1
         }
         return nil
     }
 
-    /// The nearest row below `row` that carries a primary prompt mark.
+    /// The nearest row below `row` where a prompt starts.
     func promptRow(below row: Int) -> Int? {
-        let terminal = getTerminal()
-        guard !terminal.isCurrentBufferAlternate, let kept = keptRows, row < kept.upperBound else { return nil }
-        let trimmed = kept.lowerBound
-        for at in max(row + 1, kept.lowerBound)...kept.upperBound
-        where terminal.semanticPromptMarks(at: at - trimmed).contains(where: { $0.kind == .initial }) {
+        guard !getTerminal().isCurrentBufferAlternate, let kept = keptRows, row < kept.upperBound else { return nil }
+        for at in max(row + 1, kept.lowerBound)...kept.upperBound where promptStarts(at: at) {
             return at
         }
         return nil
@@ -142,7 +247,6 @@ extension NextTermView {
     /// Scroll-invariant rows `range` as CommandOutput reads them: each one's text and which marks' cells it holds.
     func commandRows(_ range: ClosedRange<Int>) -> [CommandOutput.Row] {
         let terminal = getTerminal()
-        let trimmed = terminal.buffer.totalLinesTrimmed
         return range.map { (row: Int) -> CommandOutput.Row in
             guard let line = terminal.getScrollInvariantLine(row: row) else { return CommandOutput.Row(text: "") }
             let continued = terminal.getScrollInvariantLine(row: row + 1)?.isWrapped == true
@@ -163,7 +267,7 @@ extension NextTermView {
                     break
                 }
             }
-            let prompt = terminal.semanticPromptMarks(at: row - trimmed).contains { $0.kind == .initial }
+            let prompt = promptStarts(at: row)
             return CommandOutput.Row(text: line.screenText(trimRight: !continued), wrapped: line.isWrapped, prompt: prompt,
                                      marked: marked || prompt, output: output, input: continued ? input : CommandOutput.trimmedRight(input))
         }
@@ -218,7 +322,18 @@ extension TerminalWindowController {
 
     @objc func sendCommandOutputToAgent(_ sender: Any?) {
         guard let tab = commandTab, let found = tab.command().found else { return NSSound.beep() }
-        sendTerminalText(found.commandAndOutput, from: tab, what: "The command and its output are")
+        sendCommand(found, from: tab)
+    }
+
+    private func sendCommand(_ found: TerminalTab.FoundCommand, from tab: TerminalTab) {
+        sendTerminalText(found.commandAndOutput, from: tab, what: "The command and its output are",
+                         instead: "Select Output, then send part of it with Send Selection to Agent, or copy it.")
+    }
+
+    /// Whether Send Command and Output to Agent has somewhere to go from `tab`: not into the agent running in `tab`
+    /// itself, which would get its own screen back. With no agent at all, the item asks for one, as Send to Agent does.
+    func commandCanBeSent(from tab: TerminalTab) -> Bool {
+        agentTab(receivingFrom: tab) !== tab
     }
 
     /// Select Output: its rows selected, the keyboard in its terminal, so ⌘C, Find and Send Selection to Agent act on them.
@@ -228,9 +343,8 @@ extension TerminalWindowController {
         tab.view.selectRows(found.outputRows)
     }
 
-    /// The right-click menu's items for the command at `row` (or the menu bar's, with none).
-    func addCommandItems(to menu: NSMenu, for tab: TerminalTab, row: Int?) {
-        let lookup = tab.command(at: row)
+    /// The right-click menu's items for the command `lookup` found (at the row clicked, or the menu bar's).
+    func addCommandItems(to menu: NSMenu, for tab: TerminalTab, lookup: TerminalTab.CommandLookup) {
         let found = lookup.found
         menu.addCommand("Copy Output", "copyCommandOutput:", enabled: found != nil) { Self.copyToPasteboard(found?.output ?? "") }
         menu.addCommand("Copy Command and Output", "copyCommandAndOutput:", enabled: found != nil) {
@@ -239,26 +353,30 @@ extension TerminalWindowController {
         menu.addCommand("Select Output", "selectCommandOutput:", enabled: found.map { !$0.outputRows.isEmpty } ?? false) { [weak self] in
             if let found { self?.select(found, in: tab) }
         }
-        if case .noMarks = lookup {
-            let why = NSMenuItem(title: CommandOutput.noMarksLine, action: nil, keyEquivalent: "")
+        if let reason = lookup.reason {
+            let why = NSMenuItem(title: reason, action: nil, keyEquivalent: "")
             why.isEnabled = false
             menu.addItem(why)
         }
     }
 
     /// Send Command and Output to Agent in the right-click menu, beside Send Selection to Agent.
-    func addSendCommandItem(to menu: NSMenu, for tab: TerminalTab, row: Int?) {
-        let found = tab.command(at: row).found
+    func addSendCommandItem(to menu: NSMenu, for tab: TerminalTab, lookup: TerminalTab.CommandLookup) {
+        let found = lookup.found
         menu.addCommand("Send Command and Output to Agent", "sendCommandOutputToAgent:", enabled: found != nil) { [weak self] in
-            if let found { self?.sendTerminalText(found.commandAndOutput, from: tab, what: "The command and its output are") }
+            if let found { self?.sendCommand(found, from: tab) }
         }
     }
 
-    /// Whether these commands are on now (nil for any other item): the terminal in front has a command to act on.
+    /// Whether these commands are on now (nil for any other item): the terminal in front has a command to act on. The
+    /// rows are read once for all of them (recentCommands), not once an item.
     func validateCommandOutputItem(_ item: NSMenuItem) -> Bool? {
         switch item.action {
-        case #selector(copyCommandOutput(_:)), #selector(copyCommandAndOutput(_:)), #selector(sendCommandOutputToAgent(_:)):
+        case #selector(copyCommandOutput(_:)), #selector(copyCommandAndOutput(_:)):
             return commandTab?.command().found != nil
+        case #selector(sendCommandOutputToAgent(_:)):
+            guard let tab = commandTab else { return false }
+            return commandCanBeSent(from: tab) && tab.command().found != nil
         case #selector(selectCommandOutput(_:)):
             return commandTab?.command().found.map { !$0.outputRows.isEmpty } ?? false
         default:

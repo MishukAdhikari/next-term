@@ -579,6 +579,19 @@ import Testing
         #expect(json["state"] as? String == "working")
     }
 
+    @Test func aLongLastCommandIsCutKeepingItsEndAndSaysHowToReadItAll() throws {
+        let output = lines(1000)
+        let last: [String: Any] = ["command": "cat big.log", "output": output, "exit_status": 0, "directory": "/tmp"]
+        let result = shaped(["id": "t1", "state": "idle", "last_command": last], tool: "read_tab")
+        #expect(scalars(result.text) <= 64_000)
+        let json = try object(result.text)
+        let note = try #require(json["truncated_note"] as? String)
+        // `lines` doesn't shorten last_command, so the note doesn't ask for fewer.
+        #expect(!note.contains("fewer lines") && note.contains("read_file"))
+        let kept = try #require((json["last_command"] as? [String: Any])?["output"] as? String)
+        #expect(output.hasSuffix(kept) && !kept.contains("line 00001 "))
+    }
+
     @Test func aLongFileIsCutAtALineBreakAndKeepsItsStart() throws {
         let text = lines(1000)
         let file: [String: Any] = ["path": "a.txt", "start_line": 1, "end_line": 1000, "total_lines": 1000, "text": text]

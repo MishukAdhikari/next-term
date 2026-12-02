@@ -1732,6 +1732,8 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
     /// The commands the integration's marks told of, newest last (TerminalCommandOutput): what the rows can't say of one,
     /// its line as typed, its exit status and its folder.
     var commandRuns: [CommandRun] = []
+    /// The recent commands as last read, and what the rows were then (TerminalCommandOutput.recentCommands).
+    var recentCommandsCache: (key: CommandRowsKey, value: RecentCommands?)?
 
     private func gitCommandEnded(_ code: Int32) {
         guard let start = gitOutputStart else { return }

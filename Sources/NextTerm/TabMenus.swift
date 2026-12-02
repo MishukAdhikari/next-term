@@ -84,7 +84,8 @@ extension TerminalWindowController {
         menu.addCommand("Paste", "paste:", enabled: pasteable) { view.paste(view) }
         menu.addCommand("Select All", "selectAll:") { view.selectAll(nil) }
         menu.addItem(.separator())
-        addCommandItems(to: menu, for: tab, row: row)
+        let lookup = tab.command(at: row) // read once, for these items and Send Command and Output to Agent
+        addCommandItems(to: menu, for: tab, lookup: lookup)
         if tab.ghost.isShowing {
             menu.addItem(.separator())
             menu.addCommand("Forget This Suggestion", "forgetSuggestion:") { tab.ghost.forget() }
@@ -103,12 +104,15 @@ extension TerminalWindowController {
             menu.addItem(.separator())
             menu.addCommand("Show as Chat", "toggleLiveChat:") { group.paneView(tab).setChat(shown: true) } // plan 041
         }
-        if agentTab(receivingFrom: tab) != nil {
+        // Send Command and Output to Agent only to another tab's agent: the agent in this tab would get its own screen back.
+        let sendsSelection = selected && agentTab(receivingFrom: tab) != nil
+        let sendsCommand = agentTab(receivingFrom: tab).map { $0 !== tab } ?? false
+        if sendsSelection || sendsCommand {
             menu.addItem(.separator())
-            if selected {
+            if sendsSelection {
                 menu.addCommand("Send Selection to Agent", "sendToAgent:") { [weak self] in self?.sendSelection(of: tab) }
             }
-            addSendCommandItem(to: menu, for: tab, row: row)
+            if sendsCommand { addSendCommandItem(to: menu, for: tab, lookup: lookup) }
         }
         return menu
     }
@@ -144,17 +148,17 @@ extension TerminalWindowController {
     /// reads as output. Enter is left to you. Up to 200 lines (16 KB), as for code from the editor.
     func sendSelection(of tab: TerminalTab) {
         guard let text = tab.view.getSelection() else { return NSSound.beep() }
-        sendTerminalText(text, from: tab, what: "The selection is")
+        sendTerminalText(text, from: tab, what: "The selection is", instead: "Select less, or copy it.")
     }
 
     /// Terminal text from `tab` typed into the agent's prompt as a quote (Send Selection to Agent, Send Command and Output
-    /// to Agent). `what` names it where it is too long: "The selection is".
-    func sendTerminalText(_ text: String, from tab: TerminalTab, what: String) {
+    /// to Agent). `what` names it where it is too long ("The selection is"), and `instead` says what to do then.
+    func sendTerminalText(_ text: String, from tab: TerminalTab, what: String, instead: String) {
         guard let window, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return NSSound.beep() }
         guard !AgentPrompt.isTooLargeToInline(text) else {
             let alert = NSAlert()
             alert.messageText = "\(what) too long to send"
-            alert.informativeText = "Send to Agent types up to \(AgentPrompt.maxInlineLines) lines (16 KB) of terminal text. Select less, or copy it."
+            alert.informativeText = "Send to Agent types up to \(AgentPrompt.maxInlineLines) lines (16 KB) of terminal text. \(instead)"
             return alert.beginSheetModal(for: window)
         }
         guard let agent = agentTab(receivingFrom: tab) else { return noAgentAlert().beginSheetModal(for: window) }
