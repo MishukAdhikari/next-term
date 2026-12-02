@@ -45,6 +45,16 @@ enum SkillsMCP {
         var review: SkillsReviewSheet?
         /// The fetch running after Fetch and Review, cancelled when the user declines.
         var task: Task<Void, Never>?
+        /// Who asked, as the window names it, and when: for a refusal that names this request (ApprovalSlot.busyText).
+        var requester = "an agent"
+        let since = Date()
+
+        /// What a refusal names while it waits.
+        var holder: ApprovalSlot.Holder {
+            let fallback = key.hasPrefix("remove:") ? "An agent asks to remove a skill" : "An agent asks to install a skill"
+            let title = window?.window?.title ?? ""
+            return ApprovalSlot.Holder(title: title.isEmpty ? fallback : title, requester: requester, since: since)
+        }
 
         init(key: String, asker: String, callerTab: UUID?, granted: Bool = false) {
             self.key = key
@@ -274,14 +284,10 @@ enum SkillsMCP {
         if let until = quietUntil[asker], until > Date() {
             return reply(MCPControl.ok(["status": "declined", "note": "The user declined a request from you; do not ask again for now."]))
         }
-        if let open {
-            if open.key == key, open.asker == asker { return wait(open, reply: reply) }
-            return reply(MCPControl.ok(["status": "busy", "note": "Another request is waiting for the user. Ask again later."]))
-        }
-        // An import request waiting for the user counts too: one request at a time.
-        if MCPImportControl.open != nil {
-            return reply(MCPControl.ok(["status": "busy", "note": "Another request is waiting for the user. Ask again later."]))
-        }
+        if let open, open.key == key, open.asker == asker { return wait(open, reply: reply) }
+        // Any other request waiting for the user, a write tool's or an import's included: one request at a time, refused
+        // at once naming the one waiting.
+        if let busy = ApprovalSlotHolder.busyText() { return reply(MCPControl.ok(["status": "busy", "note": busy])) }
         guard askedCount[asker, default: 0] < maxRequestsPerAsker else {
             return reply(MCPControl.ok(["status": "declined", "note": "Too many requests this session; ask the user directly instead."]))
         }
@@ -289,6 +295,7 @@ enum SkillsMCP {
         let request = Request(key: key, asker: asker, callerTab: caller?.id)
         requests[request.id] = request
         let requester = who.requester
+        request.requester = requester
         if let source {
             openInstall(request, source: source, requester: requester, reason: reason)
         } else if let removeName {

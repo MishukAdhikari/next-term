@@ -132,13 +132,36 @@ final class MCPControlServer: @unchecked Sendable {
         guard let request else { return }
         let tool = request.tool, arguments = request.arguments, herdr = request.caller
         if call.asked(request) {
+            let scope = UUID()
             DispatchQueue.main.async {
                 guard call.starts() else { return } // the quit answered it first
-                MCPControl.call(tool, arguments, caller: peer, herdrCaller: herdr) { result in call.finish(result) }
+                MainActor.assumeIsolated {
+                    MCPCallScope.run(scope) {
+                        MCPControl.call(tool, arguments, caller: peer, herdrCaller: herdr) { result in call.finish(result) }
+                    }
+                }
             }
-            call.answered.wait()
+            // While it runs, a caller that hangs up (the agent cancelled the call, or its process ended) is told to the tool,
+            // so a request waiting on the Mac for it stops waiting (MCPCallScope, ApprovalWatch).
+            var hungUp = false
+            while call.answered.wait(timeout: .now() + 0.25) == .timedOut {
+                guard !hungUp, Self.peerHungUp(fd) else { continue }
+                hungUp = true
+                DispatchQueue.main.async { MainActor.assumeIsolated { MCPCallScope.cancel(scope) } }
+            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { MCPCallScope.end(scope) } }
         }
         send(call.answer ?? MCPServer.CallResult(text: "No answer", isError: true), on: fd)
+    }
+
+    /// Whether the caller closed its side of the connection: its request line was read whole, so a read that would end the
+    /// stream (or a hang-up or error flag) means it has gone. Never blocks.
+    private static func peerHungUp(_ fd: Int32) -> Bool {
+        var watched = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        guard poll(&watched, 1, 0) > 0 else { return false }
+        if watched.revents & Int16(POLLHUP | POLLERR | POLLNVAL) != 0 { return true }
+        var byte: UInt8 = 0
+        return recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0
     }
 
     /// The tool, arguments and caller of a whole request line, or nil.
