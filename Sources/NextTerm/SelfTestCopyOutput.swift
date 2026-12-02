@@ -1,0 +1,194 @@
+import AppKit
+import Carbon.HIToolbox
+import NextTermCore
+import SwiftTerm
+
+#if DEBUG
+/// Plan terminal-copy-output, in a local zsh tab with real commands: right-click › Copy Output on an older command's
+/// output (AE1), Edit › Copy Command and Output (AE2), ⇧⌘A selecting the last output, read_tab's last_command after
+/// `false` (AE5), the items off with a line saying why where there are no marks (AE4, a program on the alternate screen as
+/// in tmux or herdr), and Send Command and Output to Agent typing the quote into an agent's prompt (AE3).
+extension SelfTest {
+    static func copyOutputChecks(_ c: TerminalWindowController, proj: URL) async {
+        guard let window = c.window, await bringToFront(window) else { return note("copy output: skipped, the window is not in front") }
+        let tab = c.addTab(directory: proj.path)
+        guard await wait(20, { tab.status.integrated }) else { return check(false, "copy output: a zsh tab starts") }
+        window.makeFirstResponder(tab.view)
+        let view = tab.view
+
+        /// Runs `line` and waits for its prompt after it.
+        func run(_ line: String) async -> Bool {
+            let before = tab.commandRuns.count
+            view.send(txt: line + "\r")
+            let ended = await wait(10) { tab.commandRuns.count > before && tab.commandRuns.last?.exit != nil }
+            await pause(0.4)
+            return ended
+        }
+        let ranFirst = await run("printf 'alpha one\\nalpha two\\n'")
+        let ranSecond = await run("printf 'beta one\\n\\nbeta two\\n\\n\\n'")
+        let ran = ranFirst && ranSecond
+        guard ran else { return check(false, "copy output: the commands run", tab.screenTail(8).joined(separator: " | ")) }
+
+        // AE1: a right-click on the first command's output, as a hand does: Copy Output takes that one's output only.
+        let board = NSPasteboard.general
+        let terminal = view.getTerminal()
+        guard let alphaRow = (0..<terminal.rows).first(where: { terminal.getLine(row: $0)?.screenText() == "alpha two" }) else {
+            return check(false, "copy output: the first output is on screen", tab.screenTail(12).joined(separator: " | "))
+        }
+        let cell = view.cellSize
+        let point = view.convert(NSPoint(x: cell.width * 2.5, y: view.frame.height - (CGFloat(alphaRow) + 0.5) * cell.height), to: nil)
+        let click = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        let menu = click.flatMap { view.menu(for: $0) } ?? NSMenu()
+        let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        let at = titles.firstIndex(of: "Select All") ?? -1
+        check(Array(titles.dropFirst(at + 1).prefix(3)) == ["Copy Output", "Copy Command and Output", "Select Output"],
+              "copy output R6: the right-click menu has Copy Output, Copy Command and Output and Select Output after Copy and Paste",
+              titles.joined(separator: ", "))
+        board.clearContents()
+        _ = perform("Copy Output", in: menu)
+        check(board.string(forType: .string) == "alpha one\nalpha two", "copy output AE1: right-click › Copy Output copies that command's output only",
+              board.string(forType: .string) ?? "nothing")
+        let selectFirst = click.flatMap { view.menu(for: $0) } ?? NSMenu()
+        _ = perform("Select Output", in: selectFirst)
+        check(view.getSelection()?.trimmingCharacters(in: .whitespacesAndNewlines) == "alpha one\nalpha two",
+              "copy output R1: its Select Output selects the clicked command's output", view.getSelection() ?? "nothing")
+        view.selectNone()
+
+        // AE2: Edit › Copy Command and Output, the last command: its line first, then its output, no blank lines after it.
+        let edit = NSApp.mainMenu?.items.first { $0.title == "Edit" }?.submenu
+        board.clearContents()
+        let both = performBar("Copy Command and Output", in: edit)
+        check(both && board.string(forType: .string) == "printf 'beta one\\n\\nbeta two\\n\\n\\n'\nbeta one\n\nbeta two",
+              "copy output AE2: Edit › Copy Command and Output copies the last command's line, then its output",
+              board.string(forType: .string) ?? "nothing")
+        board.clearContents()
+        _ = performBar("Copy Output", in: edit)
+        check(board.string(forType: .string) == "beta one\n\nbeta two", "copy output R3: Edit › Copy Output, without the prompt, the line or trailing blank lines",
+              board.string(forType: .string) ?? "nothing")
+
+        // R5: ⇧⌘A, the real key, selects the last output; ⌘C then copies it.
+        let selectItem = edit?.items.first { $0.title == "Select Output" }
+        check(selectItem.flatMap(KeyboardShortcuts.chord(of:))?.display == "⇧⌘A", "copy output R5: Edit › Select Output is ⇧⌘A",
+              selectItem.flatMap(KeyboardShortcuts.chord(of:))?.display ?? "no key")
+        window.makeFirstResponder(view)
+        SelfTest.pressKey(window, code: UInt16(kVK_ANSI_A), [.command, .shift])
+        let selected = await wait(2) { view.selectionActive }
+        check(selected && view.getSelection()?.trimmingCharacters(in: .whitespacesAndNewlines) == "beta one\n\nbeta two",
+              "copy output R5: ⇧⌘A selects the last command's output", view.getSelection() ?? "nothing")
+        board.clearContents()
+        SelfTest.pressKey(window, code: UInt16(kVK_ANSI_C), [.command])
+        check(await wait(2) { board.string(forType: .string)?.contains("beta two") == true }, "copy output R5: and ⌘C copies it")
+        view.selectNone()
+
+        // AE5: read_tab's last_command after `false`: its line, no output, exit status 1, its folder.
+        _ = await run("false")
+        let answer = await mcpCall("read_tab", ["tab_id": tab.id.uuidString, "last_command": true])
+        let last = (jsonObject(answer.text)?["last_command"] as? [String: Any]) ?? [:]
+        check(!answer.isError && last["command"] as? String == "false" && last["output"] as? String == "" && last["exit_status"] as? Int == 1
+              && (last["directory"] as? String).map { canonicalPath($0) == canonicalPath(proj.path) } == true,
+              "copy output AE5: read_tab with last_command after `false` gives it, no output, exit status 1 and the folder", answer.text)
+        let screenOnly = await mcpCall("read_tab", ["tab_id": tab.id.uuidString])
+        check(jsonObject(screenOnly.text)?["last_command"] == nil && jsonObject(screenOnly.text)?["screen"] != nil,
+              "copy output R8: read_tab without it reads the screen as before")
+
+        await sendCommandChecks(c, tab: tab, proj: proj)
+        await noMarksChecks(c, tab: tab, edit: edit)
+
+        c.requestClose(tab)
+        await endSheets(over: window, with: .alertFirstButtonReturn)
+    }
+
+    /// AE4 / R9: a program on the alternate screen (tmux, herdr, a full-screen app): no marks to go by. The items are off,
+    /// the right-click menu says why, and read_tab's last_command says so instead of guessing.
+    private static func noMarksChecks(_ c: TerminalWindowController, tab: TerminalTab, edit: NSMenu?) async {
+        let view = tab.view
+        c.show(tab)
+        view.feed(text: "\u{1b}[?1049h\u{1b}[2J\u{1b}[Hlike tmux\r\n")
+        defer { view.feed(text: "\u{1b}[?1049l") }
+        let menu = c.terminalMenu(for: tab, link: nil, row: view.getTerminal().buffer.totalLinesTrimmed + view.getTerminal().buffer.yDisp)
+        let items = ["Copy Output", "Copy Command and Output", "Select Output"].map { title in menu.items.first { $0.title == title } }
+        let why = menu.items.first { $0.title == CommandOutput.noMarksLine }
+        check(items.allSatisfy { $0?.isEnabled == false } && why != nil && why?.isEnabled == false,
+              "copy output AE4: with no marks the items are off and the menu says the shell marks no commands here",
+              menu.items.map { "\($0.title)\($0.isEnabled ? "" : " (off)")" }.joined(separator: ", "))
+        edit?.update()
+        let bar = ["Copy Output", "Copy Command and Output", "Select Output"].compactMap { title in edit?.items.first { $0.title == title } }
+        check(bar.count == 3 && bar.allSatisfy { !c.validateMenuItem($0) }, "copy output R9: and Edit's are off")
+        let agents = NSApp.mainMenu?.items.first { $0.title == "Agents" }?.submenu?.items.first { $0.title == "Send Command and Output to Agent" }
+        check(agents.map { !c.validateMenuItem($0) } == true, "copy output R9: and Agents › Send Command and Output to Agent")
+        let answer = await mcpCall("read_tab", ["tab_id": tab.id.uuidString, "last_command": true])
+        let json = jsonObject(answer.text) ?? [:]
+        check(json["last_command"] is NSNull && json["marks"] as? Bool == false && (json["note"] as? String)?.hasPrefix(CommandOutput.noMarksLine) == true,
+              "copy output R9: read_tab's last_command says there are no marks instead of guessing", answer.text)
+    }
+
+    /// AE3 / R7: Send Command and Output to Agent types the quoted line and output into the agent's prompt, Return not
+    /// pressed, the agent's tab taking the keyboard, as Send Selection to Agent does.
+    private static func sendCommandChecks(_ c: TerminalWindowController, tab: TerminalTab, proj: URL) async {
+        let fakeBin = proj.appendingPathComponent(".copy-output-bin")
+        try? FileManager.default.createDirectory(at: fakeBin, withIntermediateDirectories: true)
+        try? FileManager.default.createSymbolicLink(at: fakeBin.appendingPathComponent("claude"), withDestinationURL: URL(fileURLWithPath: "/bin/cat"))
+        defer { try? FileManager.default.removeItem(at: fakeBin) }
+        let agent = c.addTab(directory: proj.path)
+        guard await wait(20, { agent.status.integrated }) else { return check(false, "copy output AE3: the agent's tab starts") }
+        agent.view.send(txt: "\u{15}PATH=\(fakeBin.path):$PATH claude >/dev/null\r")
+        guard await wait(5, { agent.status.running && agent.status.kind == .agent }) else { return check(false, "copy output AE3: a stand-in agent runs") }
+        agent.view.feed(text: "\u{1b}[?2004h") // it takes pastes, as agents do
+        c.show(tab)
+        c.window?.makeFirstResponder(tab.view)
+        let failing = "printf 'FAIL test_login\\nexpected 200\\n'; false"
+        let before = tab.commandRuns.count
+        tab.view.send(txt: failing + "\r")
+        _ = await wait(10) { tab.commandRuns.count > before && tab.commandRuns.last?.exit != nil }
+        await pause(0.4)
+        let menu = c.terminalMenu(for: tab, link: nil)
+        let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        check(titles.last == "Send Command and Output to Agent", "copy output R7: the right-click menu has Send Command and Output to Agent",
+              titles.joined(separator: ", "))
+        let agentsItem = NSApp.mainMenu?.items.first { $0.title == "Agents" }?.submenu?.items.first { $0.title == "Send Command and Output to Agent" }
+        check(agentsItem.map { c.validateMenuItem($0) } == true, "copy output R7: Agents › Send Command and Output to Agent is on")
+        _ = perform("Send Command and Output to Agent", in: menu)
+        func quoted() -> Bool {
+            let rows = agent.screenTail(12)
+            guard let line = rows.firstIndex(where: { $0.hasSuffix(failing) }) else { return false }
+            return rows.dropFirst(line).contains("FAIL test_login") && rows.dropFirst(line).contains("expected 200")
+                && rows[..<line].joined().contains("```")
+        }
+        check(await wait(4) { quoted() }, "copy output AE3: the command and its output reach the agent's prompt as a quote",
+              agent.screenTail(8).joined(separator: " | "))
+        check(c.activeTab === agent && c.window?.firstResponder === agent.view && agent.status.running,
+              "copy output AE3: the agent's tab takes the keyboard, Return not pressed")
+        agent.view.feed(text: "\u{1b}[?2004l")
+        agent.view.send(txt: "\u{03}")
+        _ = await wait(3) { !agent.status.running }
+        c.remove(agent)
+        c.show(tab)
+    }
+
+    private static func perform(_ title: String, in menu: NSMenu) -> Bool {
+        guard let index = menu.items.firstIndex(where: { $0.title == title }), menu.items[index].isEnabled else { return false }
+        menu.performActionForItem(at: index)
+        return true
+    }
+
+    /// A menu-bar item chosen as a hand does: validated, then sent along the responder chain.
+    private static func performBar(_ title: String, in menu: NSMenu?) -> Bool {
+        guard let menu, let index = menu.items.firstIndex(where: { $0.title == title }) else { return false }
+        menu.update()
+        guard menu.items[index].isEnabled else { return false }
+        menu.performActionForItem(at: index)
+        return true
+    }
+
+    private static func mcpCall(_ name: String, _ arguments: [String: Any]) async -> MCPServer.CallResult {
+        await withCheckedContinuation { (continuation: CheckedContinuation<MCPServer.CallResult, Never>) in
+            MCPControl.call(name, arguments, caller: nil) { (result: MCPServer.CallResult) in continuation.resume(returning: result) }
+        }
+    }
+
+    private static func jsonObject(_ text: String) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+    }
+}
+#endif
