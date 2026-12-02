@@ -289,7 +289,8 @@ import Testing
     @Test func theSkillsLeadTheInstructionsOnlyInsideNextTerm() {
         let with = MCPServer.instructions(inTab: true, offeringTabs: true), noTabs = MCPServer.instructions(inTab: true, offeringTabs: false)
         let outside = MCPServer.instructions(inTab: false, offeringTabs: true)
-        #expect(with.utf16.count <= 2_048 && noTabs.utf16.count <= 2_048 && outside == MCPServer.instructions)
+        #expect(MCPServer.essentials(of: with).utf16.count <= 2_048 && MCPServer.essentials(of: noTabs).utf16.count <= 2_048)
+        #expect(outside == MCPServer.instructions)
         #expect(with.hasPrefix(MCPServer.secretsLead + "\n" + MCPServer.skillsParagraph(offeringTabs: true) + " "))
         #expect(noTabs.hasPrefix(MCPServer.secretsLead + "\n" + MCPServer.skillsParagraph(offeringTabs: false) + " "))
         #expect(with.contains("get_skill next-term-tabs when the user asks for work in parallel") && with.contains("an explicit ask is the yes, else offer once")

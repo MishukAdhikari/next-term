@@ -51,7 +51,10 @@ import Testing
         #expect(names.filter { $0 == "add_task" }.count == 1)
         // The instructions name it among the tools that ask, and still fit.
         #expect(MCPServer.instructions.contains("apply_import, undo_import, apply_setup, add_task and add_mcp_server ask the user on the Mac first"))
-        for inTab in [false, true] { #expect(MCPServer.instructions(inTab: inTab, offeringTabs: true).utf16.count <= 2048) }
+        for inTab in [false, true] {
+            let said = MCPServer.instructions(inTab: inTab, offeringTabs: true)
+            #expect(said.utf16.count <= MCPServer.instructionsLimit && MCPServer.essentials(of: said).utf16.count <= MCPServer.essentialsLimit)
+        }
     }
 
     @Test func theArgumentsAreCheckedBeforeAnyoneIsAsked() throws {

@@ -143,7 +143,7 @@ import Testing
                 answer("prompts/list"),
             ]
             let data = try JSONSerialization.data(withJSONObject: answers, options: [.sortedKeys, .withoutEscapingSlashes])
-            #expect(SecretRun.digest(data) == "cd41722740d5fdba3f8cd6d2decbfc75b054ab9eccb6cf1b270b5161b1d85750")
+            #expect(SecretRun.digest(data) == "95109121fc02028ccb2368d73ef6e31412121815fe48b54ff18a8c14accf433e")
             // A catalog tool is unknown, as it was.
             let called = MCPServer.respond(to: ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "mcp_servers"]],
                                            version: "0", extra: hub.tools, callExtra: hub.call) { _, _ in MCPServer.CallResult(text: "") }
@@ -159,8 +159,10 @@ import Testing
         }
         let names = ((listed?["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
         #expect(names == MCPServer.tools.map(\.name) + ["mcp_servers", "mcp_tools", "mcp_call"])
-        // Kept loaded (an agent can't search for a server it doesn't know about), and tagged for the remote door's cross-check.
-        #expect(MCPHubCatalog.tools.allSatisfy { $0.alwaysLoad && $0.scope != nil })
+        // mcp_tools and mcp_call kept loaded (the hub's line sends an agent to them), and all tagged for the remote door's
+        // cross-check.
+        let loadedCount: Int = MCPHubCatalog.tools.filter { (tool: MCPServer.Tool) -> Bool in tool.alwaysLoad }.count
+        #expect(MCPHubCatalog.tools.allSatisfy { $0.scope != nil } && loadedCount == 2)
         #expect(MCPHubCatalog.tools.allSatisfy { MCPServer.tool(named: $0.name) == nil })
     }
 

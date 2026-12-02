@@ -191,10 +191,15 @@ import Testing
         #expect(LaunchOpens(mcpName: "resume") == .lastProjects && LaunchOpens(mcpName: "new_terminal") == .newTerminal)
         #expect(LaunchOpens(mcpName: "lastProjects") == nil)
         // The tools say so.
+        // settings_set points at settings_get, whose answer lists every setting with what it takes; a name it doesn't
+        // take is refused with the list; next-term-setup says what the less obvious ones do.
         let set = try #require(MCPServer.tool(named: "settings_set")).description
-        for name in MCPSettings.allowlist.map(\.name) { #expect(set.contains(name), "\(name)") }
-        let get = try #require(MCPServer.tool(named: "settings_get")).description
-        for name in ["shortcut_set", "at_launch", "sidebar_single_click", "sidebar_text_size", "new_tab_folder"] { #expect(get.contains(name), "\(name)") }
+        #expect(set.contains("settings_get") && set.contains("any other is refused") && set.contains("next-term-setup"))
+        let refusal = MCPSettings.changes(["no_such_setting": true]).failureText ?? ""
+        for name in MCPSettings.allowlist.map(\.name) { #expect(refusal.contains(name), "\(name)") }
+        for name in ["agents_bring_tabs_forward", "open_projects_in", "notify_threshold_seconds", "terminal_option_as_meta"] {
+            #expect(BuiltInSkill.setup.text.contains(name), "\(name)")
+        }
     }
 
     @Test func layoutChanges() throws {

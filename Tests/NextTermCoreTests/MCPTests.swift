@@ -56,16 +56,20 @@ import Testing
         #expect((unknown?["error"] as? [String: Any])?["code"] as? Int == -32602)
     }
 
-    /// Claude Code keeps a server's instructions up to 2,048 characters and cuts the rest, so every sentence must fit in
-    /// them, the secret tools' at the end included, and with the parallel-tabs offer in front too.
+    /// Claude Code keeps 4,096 characters of a server's instructions, older Claude Code 2,048: everything but the last
+    /// line, the deferred tools' task families, fits in the 2,048, the secret tools' sentences at its end included, with
+    /// the parallel-tabs offer in front too; the whole stays within instructionsLimit.
     @Test func theInstructionsFitInTwoThousandAndFortyEightCharacters() {
         for inTab in [false, true] {
             for offering in [false, true] {
                 let said = MCPServer.instructions(inTab: inTab, offeringTabs: offering)
-                #expect(said.utf16.count <= 2048, "\(said.utf16.count) characters, in a tab: \(inTab), offering tabs: \(offering)")
-                #expect(said.hasSuffix("store_secret saves a key you already hold."))
-                // One line break: Secrets' line, then the rest.
-                #expect(said.components(separatedBy: "\n").count == 2)
+                let essentials = MCPServer.essentials(of: said)
+                #expect(essentials.utf16.count <= MCPServer.essentialsLimit, "\(essentials.utf16.count) characters, in a tab: \(inTab), offering tabs: \(offering)")
+                #expect(said.utf16.count <= MCPServer.instructionsLimit && MCPServer.instructionsLimit < 4_096)
+                #expect(essentials.hasSuffix("store_secret saves a key you already hold."))
+                #expect(said.hasSuffix(MCPServer.families) && essentials.count < said.count)
+                // Two line breaks: Secrets' line, the rest, then the families.
+                #expect(said.components(separatedBy: "\n").count == 3)
             }
         }
     }
@@ -156,8 +160,7 @@ import Testing
         // Every schema is a JSON object schema (the raw strings parse).
         #expect(tools.allSatisfy { ($0["inputSchema"] as? [String: Any])?["type"] as? String == "object" })
         let loaded = tools.filter { !MCPServer.isDeferred($0["name"] as? String ?? "") }
-        let loadedCount: Int = tools.count - 3 - MCPServer.setupTools.count - MCPServer.taskTools.count - MCPServer.hubTools.count // 3: apply_import, undo_import, reopen_before_update
-        #expect(loaded.count == loadedCount)
+        #expect(loaded.count == MCPServer.alwaysLoaded.count) // the core set alone
         let kept: [Bool] = loaded.map { tool in
             let meta: [String: Any] = tool["_meta"] as? [String: Any] ?? [:]
             return meta["anthropic/alwaysLoad"] as? Bool ?? false
@@ -1773,7 +1776,8 @@ struct SplitMix: RandomNumberGenerator {
         #expect(!MCPServer.tools.contains { $0.name.contains("herdr") })
         // Five characters more, and no sentence: list_tabs' description says the rest.
         #expect(MCPServer.instructions.contains("list_tabs shows every project, tab and herdr agent with its state"))
-        #expect(MCPServer.instructions.components(separatedBy: "herdr").count == 2)
+        // Once there, and once among the task families (start_agent).
+        #expect(MCPServer.instructions.components(separatedBy: "herdr").count == 3)
         // Typing into an agent is as destructive as typing into a tab, and focus_tab still asks first.
         #expect(MCPServer.tool(named: "send_to_tab")?.destructive == true && MCPServer.isControlTool("focus_tab"))
     }
@@ -1785,10 +1789,12 @@ struct SplitMix: RandomNumberGenerator {
         }
         #expect(description("host_sessions").contains("herdr_sessions") && description("host_sessions").contains("herdr agent's id"))
         #expect(description("new_remote_tab").contains("herdr_sessions from host_sessions"))
-        #expect(description("list_tabs").contains("read_tab, wait_for_tab, send_to_tab, press_keys, answer_agent, show_tab, close_tab and focus_tab take that id"))
-        // herdr's own machines, and how long an agent has waited.
-        #expect(description("list_tabs").contains("machine") && description("list_tabs").contains("/@, the machine's id"))
-        #expect(description("list_tabs").contains("waiting_seconds"))
+        // The tools that take it, herdr's own machines and how long an agent has waited: list_tabs names the field, and
+        // next-term-tabs, which its description points at, says the rest.
+        let skill = BuiltInSkill.tabs.text
+        #expect(skill.contains("`read_tab`, `wait_for_tab`, `send_to_tab`, `press_keys`, `answer_agent`, `show_tab`, `close_tab` and `focus_tab` take that id"))
+        #expect(skill.contains("machine") && skill.contains("`/@`, the machine's id"))
+        #expect(description("list_tabs").contains("waiting_seconds") && description("list_tabs").contains("get_skill next-term-tabs"))
         // The schema's words for it, on exactly the eight tools an agent's id works with.
         let taking = MCPServer.tools.filter { $0.inputSchema.contains("or a herdr agent's id from its herdr_agents") }.map(\.name)
         #expect(Set(taking) == ["read_tab", "wait_for_tab", "send_to_tab", "press_keys", "answer_agent", "show_tab", "close_tab", "focus_tab"])

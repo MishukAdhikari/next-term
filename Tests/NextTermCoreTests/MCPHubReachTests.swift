@@ -3,7 +3,7 @@ import Testing
 @testable import NextTermCore
 
 /// The user's connected servers reach every agent with no step of its own: named in the instructions, their tools kept
-/// loaded (never behind Claude Code's tool search), a server just connected listed as direct tools in the very first
+/// loaded for an agent with no tool search (Claude Code's session lists them deferred, MCPHubClient), a server just connected listed as direct tools in the very first
 /// session (MCPHubSession.warm), agents outside Next Term's tabs given the user's servers, and every built-in skill
 /// saying how to use them.
 @Suite struct MCPHubReachTests {
@@ -26,7 +26,9 @@ import Testing
     }
 
     @Test func catalogAndDirectToolsAreKeptLoaded() {
-        #expect(MCPHubCatalog.tools.allSatisfy { $0.alwaysLoad })
+        // mcp_tools and mcp_call, which the hub's line sends an agent to; mcp_servers, the servers' states, waits for search.
+        let loaded: [String] = MCPHubCatalog.tools.filter { (tool: MCPServer.Tool) -> Bool in tool.alwaysLoad }.map { (tool: MCPServer.Tool) -> String in tool.name }
+        #expect(loaded == ["mcp_tools", "mcp_call"])
         let entry = MCPHubDirect.Entry(name: "s__t", server: "s", tool: MCPHubManifest.Tool(name: "t"))
         #expect(MCPHubDirect.listed(entry).alwaysLoad)
     }

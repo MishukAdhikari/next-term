@@ -81,7 +81,8 @@ import Testing
         let schema = try #require(tool["outputSchema"] as? [String: Any])
         #expect(((schema["properties"] as? [String: Any])?["status"]) != nil)
         #expect(MCPServer.scopeTags["forward_prompt"] == .write)
-        #expect(MCPServer.tool(named: "forward_prompt")?.alwaysLoad == true)
+        // Found by tool search when the user says a prompt was meant for another tab: the instructions name it.
+        #expect(MCPServer.isDeferred("forward_prompt") && MCPServer.families.contains("forward_prompt"))
     }
 
     @Test func aStructuredAnswerGoesAsTextAndStructuredContent() throws {
