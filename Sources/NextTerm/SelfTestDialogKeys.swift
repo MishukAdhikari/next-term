@@ -138,6 +138,9 @@ extension SelfTest {
         let first = panel()
         guard let window = first.window, await wait(3, { window.isVisible }) else { return check(false, "dialog keys: the approval panel shows") }
         check(!window.isKeyWindow, "dialog keys: an approval panel opens without the keyboard")
+        check(window.level == .floating && window.collectionBehavior.contains(.canJoinAllSpaces)
+              && window.collectionBehavior.contains(.fullScreenAuxiliary),
+              "dialog keys: an approval panel floats in front of other apps, on the Space in use")
         if let front = NSApp.keyWindow { pressKey(front, code: 36, []) }
         await pause(0.3)
         check(answers.approved == 0 && answers.declined == 0, "dialog keys: a Return meant elsewhere answers no approval panel")

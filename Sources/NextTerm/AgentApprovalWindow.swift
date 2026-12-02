@@ -5,8 +5,8 @@ import AppKit
 /// words (shown as such, never as Next Term's), and the user's two choices.
 ///
 /// Agents ask at moments of their own choosing, so the window never takes the keyboard: it opens in
-/// front without becoming key (typing to a terminal keeps going to the terminal), bounces the Dock icon
-/// when Next Term is in the background, and has no default button: its primary (Approve) is the rightmost, tinted
+/// front of every app, on the Space in use, without becoming key or activating Next Term (typing to a terminal or
+/// another app keeps going there), floats while it waits, bounces the Dock icon when Next Term is in the background, and has no default button: its primary (Approve) is the rightmost, tinted
 /// button, but only a click presses it, so no Return meant for something else answers it; Escape declines. Any agent
 /// action that needs a person's yes can use it (ApprovalLayout).
 @MainActor
@@ -53,6 +53,7 @@ final class AgentApprovalWindow: NSWindowController, NSWindowDelegate {
         window.hidesOnDeactivate = false
         window.becomesKeyOnlyIfNeeded = true
         window.isFloatingPanel = false
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         super.init(window: window)
         window.delegate = self
         build()
@@ -109,13 +110,15 @@ final class AgentApprovalWindow: NSWindowController, NSWindowDelegate {
         DialogFit.fit(window, width: Self.width) // as tall as the request: a short one leaves no space under its buttons
     }
 
-    /// Shows the window in front without taking the keyboard; bounces the Dock icon if Next Term is not
-    /// the active app.
+    /// Shows the window in front of every app without activating Next Term or taking the keyboard, floating while it
+    /// waits (as SecretApprovalPanel): a plain orderFront left it behind the app in use, where a request timed out
+    /// unseen. Bounces the Dock icon if Next Term is not the active app.
     func present() {
         guard let window else { return }
+        window.level = .floating
         window.layoutIfNeeded()
         window.center()
-        window.orderFront(nil)
+        window.orderFrontRegardless()
         WaitingApprovals.note(window) // Go to Next Agent Needing You visits it
         UpdateHolds.shared.register(self) // an update lists it, waits for or declines it, until it closes
         if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
