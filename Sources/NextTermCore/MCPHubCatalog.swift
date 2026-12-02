@@ -3,16 +3,17 @@ import Foundation
 /// The MCP hub's catalog (R6): three tools `next-term` lists after its own once a server the user connected applies
 /// where the agent works (MCPHubPlan.isActive), and never before (R17); the servers' direct tools follow them
 /// (MCPHubDirect). They are answered in the agent's bridge, which
-/// runs the servers (MCPHubSession), never by the app. Each is kept loaded (`anthropic/alwaysLoad`): an agent can't search
-/// for a server it doesn't know it has, and they are listed only once the user connected one.
+/// runs the servers (MCPHubSession), never by the app. mcp_tools and mcp_call are kept loaded (`anthropic/alwaysLoad`): the
+/// instructions' hub line sends an agent to them for a server with no direct tools, and they are listed only once the user
+/// connected one. mcp_servers, the servers' states, waits for tool search, as Next Term's other occasional tools do.
 public enum MCPHubCatalog {
     private static let serverArgument = #""server": {"type": "string", "description": "A server's name, as mcp_servers lists it."}"#
 
     public static let tools: [MCPServer.Tool] = [
         MCPServer.Tool(name: "mcp_servers", title: "List connected MCP servers",
-                       description: "The MCP servers the user connected in Next Term that apply in this folder, each with its command or URL and its state: ready (it starts, or is reached, the first time it is used), running (with its tool count), failed (and why), off (the user turned it off here), needs_approval (from a project's list the user hasn't approved) or remote (an older HTTP+SSE server Next Term doesn't reach); and direct_tools, how many of its tools you have as your own, named <server>__<tool>, or direct, why they aren't (then mcp_call reaches them). mcp_tools lists and describes their tools; mcp_call calls one.",
+                       description: "The MCP servers the user connected in Next Term that apply in this folder, each with its command or URL and state: ready, running (with its tool count), failed (and why), off, needs_approval or remote (an older HTTP+SSE server Next Term doesn't reach); and direct_tools, how many of its tools you have as your own (<server>__<tool>), or direct, why not (then mcp_call reaches them). mcp_tools lists their tools; mcp_call calls one.",
                        inputSchema: #"{"type": "object", "properties": {}, "additionalProperties": false}"#,
-                       readOnly: true, destructive: false, idempotent: true, timeout: 15, alwaysLoad: true),
+                       readOnly: true, destructive: false, idempotent: true, timeout: 15, alwaysLoad: false),
         MCPServer.Tool(name: "mcp_tools", title: "Find a connected server's tools",
                        description: "The tools of the MCP servers the user connected in Next Term: with server, that server's tools; with server and tool, that tool with its full input schema; with query, the tools whose name or description has every word, across the servers. A server starts the first time it is needed, in this folder.",
                        inputSchema: #"{"type": "object", "properties": {\#(serverArgument), "tool": {"type": "string", "description": "With server: the tool to describe."}, "query": {"type": "string", "description": "Words to find in tools' names and descriptions."}}, "additionalProperties": false}"#,

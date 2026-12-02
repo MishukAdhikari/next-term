@@ -18,14 +18,15 @@ import Testing
             let tool = try #require(MCPServer.tool(named: name))
             let reads = name == "list_import_sources" || name == "preview_import"
             #expect(MCPServer.isImportTool(name) && !MCPServer.isControlTool(name), "\(name)")
-            #expect(tool.alwaysLoad == reads && MCPServer.isDeferred(name) == !reads, "\(name)")
-            #expect(tool.meta["anthropic/alwaysLoad"] as? Bool == (reads ? true : nil), "\(name)")
+            // Used once in a while, all four wait for tool search; the instructions name them among the task families.
+            #expect(!tool.alwaysLoad && MCPServer.isDeferred(name), "\(name)")
+            #expect(tool.meta["anthropic/alwaysLoad"] == nil && MCPServer.families.contains(name), "\(name)")
             #expect(!tool.openWorld, "\(name)")
             let schema = (try? JSONSerialization.jsonObject(with: Data(tool.inputSchema.utf8))) as? [String: Any]
             #expect(schema?["type"] as? String == "object", "\(name)")
             #expect(tool.description.contains("This Mac only"), "\(name)")
         }
-        // Every other tool stays loaded, but add_task.
+        // The core set stays loaded.
         for tool in MCPServer.tools where !MCPServer.isDeferred(tool.name) { #expect(tool.alwaysLoad, "\(tool.name)") }
         #expect(MCPServer.tool(named: "list_import_sources")?.scope == .read)
         #expect(MCPServer.tool(named: "preview_import")?.scope == .read)

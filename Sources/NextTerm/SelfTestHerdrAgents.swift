@@ -292,7 +292,7 @@ extension SelfTest {
         write("herdr-agents", standInAgents(codex: "blocked", seq: 9))
         _ = await wait(15) { tab.herdrTracker.question("w2:p1")?.text == "Do you want to run npm test?" }
         let id = HerdrTarget(tabID: tab.id.uuidString, pane: "w2:p1").id
-        let listed = await herdrTool("list_tabs", [:])
+        let listed = await herdrTool("list_tabs", ["response_format": "detailed"])
         let windows = listed.json?["windows"] as? [[String: Any]] ?? []
         let entries = windows.flatMap { ($0["tabs"] as? [[String: Any]]) ?? [] }.compactMap { $0["herdr_agents"] as? [[String: Any]] }.joined()
         let codex = entries.first { $0["pane"] as? String == "w2:p1" }

@@ -335,8 +335,11 @@ enum MCPControl {
         switch tool {
         case "forward_prompt": MainActor.assumeIsolated { MCPHandoverControl.call(arguments, caller: caller, reply: reply) }
         case "list_tabs":
-            if arguments["herdr_layout"] as? Bool == true { return HerdrMCP.listWithLayout(listTabs(project: arguments["project"] as? String, caller: caller, herdrCaller: herdrCaller), reply: reply) } // plan 040 U6
-            reply(listTabs(project: arguments["project"] as? String, caller: caller, herdrCaller: herdrCaller))
+            // concise (the default) or detailed, the whole answer (MCPTabListing).
+            guard let format = MCPTabListing.format(arguments) else { return reply(fail(MCPTabListing.formatRefusal)) }
+            let listed = listTabs(project: arguments["project"] as? String, caller: caller, herdrCaller: herdrCaller, format: format)
+            if arguments["herdr_layout"] as? Bool == true { return HerdrMCP.listWithLayout(listed, reply: reply) } // plan 040 U6
+            reply(listed)
         case "list_projects": reply(listProjects())
         case "read_tab":
             if let gone = MainActor.assumeIsolated({ CommandPaneAutoClose.closedAnswer(arguments["tab_id"]) }) { return reply(gone) }
@@ -511,7 +514,8 @@ enum MCPControl {
         return info
     }
 
-    private static func listTabs(project: String?, caller: TerminalTab?, herdrCaller: [String: String]) -> MCPServer.CallResult {
+    private static func listTabs(project: String?, caller: TerminalTab?, herdrCaller: [String: String],
+                                 format: MCPTabListing.Format = .detailed) -> MCPServer.CallResult {
         let wanted = project.map { canonicalPath(($0 as NSString).expandingTildeInPath) }
         let key: NSWindow? = UsersWindow.key // the tab in front, whichever of its group holds the keyboard
         let windows: [[String: Any]] = app.controllers.compactMap { controller in
@@ -535,7 +539,7 @@ enum MCPControl {
             return window
         }
         if windows.isEmpty, let wanted { return fail("No window has the project \(wanted) open; open_project opens it.") }
-        return ok(["windows": windows])
+        return ok(MCPTabListing.shaped(["windows": windows], format))
     }
 
     private static func listProjects() -> MCPServer.CallResult {
