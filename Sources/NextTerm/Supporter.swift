@@ -270,8 +270,8 @@ final class Supporter {
             guard let data, (response as? HTTPURLResponse)?.statusCode == 200, data.count < 8192 else { return }
             let text = String(decoding: data, as: UTF8.self)
             DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    Supporter.shared.keepRefreshed(text, kept: kept)
+                MainActor.assumeIsolated { () -> Void in
+                    _ = Supporter.shared.keepRefreshed(text, kept: kept)
                 }
             }
         }.resume()
