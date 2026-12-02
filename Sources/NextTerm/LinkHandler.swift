@@ -65,6 +65,10 @@ enum LinkHandler {
         guard case .success(let license) = SupporterLicense.verify(key) else {
             return tell("That license didn\u{2019}t check out. Ask for a new link, or paste the license in Settings \u{203A} General \u{203A} Support.")
         }
+        // An ended license, or one that stops before the kept one, is never offered: adding it would bring the reminder back.
+        if let refusal = license.refusal(replacing: Supporter.shared.license, at: Date()) {
+            return tell(Supporter.words(for: refusal))
+        }
         let alert = NSAlert()
         alert.messageText = "Add your supporter license?"
         alert.informativeText = SupporterLicense.describe(license.status(at: Date()), kind: license.kind, formatter: Supporter.day)

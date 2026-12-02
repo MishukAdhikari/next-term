@@ -19,7 +19,7 @@ extension SelfTest {
             supporter.remove()
         }
         let day: TimeInterval = 24 * 3600
-        supporter.firstLaunch = Date().addingTimeInterval(-8 * day)
+        supporter.firstLaunch = Date().addingTimeInterval(-16 * day)
         supporter.lastShown = nil
         supporter.launchedAt = ProcessInfo.processInfo.systemUptime - 3600
 
@@ -51,6 +51,7 @@ extension SelfTest {
         check(card.map { !$0.isKeyWindow && !$0.canBecomeKey } ?? false, "Supporter: the card never takes the keyboard")
         check(card?.skipButton.title == "Skip" && card?.supportButton.title == "Support Next Term",
               "Supporter: the card has Support Next Term and Skip")
+        supporter.lastShown = Date().addingTimeInterval(-40 * day) // so only Skip itself can make it recent again
         card?.skipButton.performClick(nil)
         check(await wait(3) { supporter.card == nil && card?.isVisible != true }, "Supporter: Skip closes the card")
         check(supporter.lastShown.map { abs($0.timeIntervalSinceNow) < 60 } ?? false, "Supporter: Skip is recorded")
@@ -74,7 +75,7 @@ extension SelfTest {
         }
         section.licenseField.stringValue = "not a license"
         section.addClicked()
-        check(!section.problemLine.isHidden && supporter.licenseText == nil, "Supporter: a bad paste is refused, with a line why")
+        check(section.problemShown && supporter.licenseText == nil, "Supporter: a bad paste is refused, with a line why")
         section.licenseField.stringValue = text
         section.addClicked()
         check(supporter.status == .active(until: nil), "Supporter: the pasted license is kept and checks out")
@@ -85,7 +86,20 @@ extension SelfTest {
             let mode = (try? FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.intValue
             check(mode == 0o600, "Supporter: the license file is 0600", String(describing: mode))
         }
-        check(supporter.aboutCredits?.string.hasPrefix("Supporter since") == true, "Supporter: About shows Supporter since …")
+        check(!section.problemShown, "Supporter: a good license clears the problem line")
+        check(supporter.aboutCredits?.string.hasSuffix("Thank you.") == true
+              && supporter.aboutCredits?.string.contains("Supporter since") == true, "Supporter: About shows Supporter since …")
+
+        // An ended license, or one that stops before the treat kept, never takes its place.
+        let old = SupporterLicense(id: "lic_old", kind: .monthly, issued: Date().addingTimeInterval(-90 * day),
+                                   expires: Date().addingTimeInterval(-60 * day))
+        let monthly = SupporterLicense(id: "lic_month", kind: .monthly, issued: Date(), expires: Date().addingTimeInterval(30 * day))
+        if let oldText = try? SupporterLicense.sign(old, with: key), let monthlyText = try? SupporterLicense.sign(monthly, with: key) {
+            check(supporter.add(oldText) == .failure(.ended) && supporter.status == .active(until: nil),
+                  "Supporter: an ended license is refused and the treat stays")
+            check(supporter.add(monthlyText) == .failure(.shorterThanKept) && supporter.status == .active(until: nil),
+                  "Supporter: a monthly never takes a treat's place")
+        }
         supporter.consider()
         check(supporter.card == nil, "Supporter: no card for a supporter")
 

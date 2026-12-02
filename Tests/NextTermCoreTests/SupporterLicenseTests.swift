@@ -105,6 +105,9 @@ import Testing
         #expect(live.refreshURL(id: "lic_1")?.absoluteString == "https://example.com/license/refresh?id=lic_1")
         #expect(live.restoreURL?.absoluteString == "https://example.com/license/restore")
         #expect(SupporterProgram.Configuration(publicKey: real, checkoutURL: checkout, serverURL: nil).refreshURL(id: "x") == nil)
+        // The license server is reached only over https.
+        let plain = SupporterProgram.Configuration(publicKey: real, checkoutURL: checkout, serverURL: URL(string: "http://example.com"))
+        #expect(plain.refreshURL(id: "x") == nil && plain.restoreURL == nil)
         // While dormant, the reminder never shows, whatever else is true.
         #expect(SupportReminder.wait(facts(isLive: SupporterProgram.compiled.isLive)) == .notLive)
     }
@@ -133,17 +136,74 @@ import Testing
         #expect(SupportReminder.wait(facts(restoring: true)) == .restoring)
     }
 
-    @Test func neverInTheFirstSevenDays() {
-        #expect(SupportReminder.wait(facts(now: 6.9, first: 0)) == .firstDays)
-        #expect(SupportReminder.wait(facts(now: 7, first: 0)) == nil)
+    @Test func neverInTheFirstFifteenDays() {
+        #expect(SupportReminder.wait(facts(now: 14.9, first: 0)) == .firstDays)
+        #expect(SupportReminder.wait(facts(now: 15, first: 0)) == nil)
         #expect(SupportReminder.wait(facts(first: nil)) == .firstDays)
+    }
+
+    @Test func neverInTheFirstTenMinutesOrDuringARestore() {
+        #expect(SupportReminder.wait(facts(sinceLaunch: 10 * 60 - 1)) == .atLaunch)
+        #expect(SupportReminder.wait(facts(sinceLaunch: 10 * 60)) == nil)
+        #expect(SupportReminder.wait(facts(restoring: true)) == .restoring)
+    }
+
+    @Test func theFirstLaunchCountsFromFirstUse() {
+        let now = issued.addingTimeInterval(100 * day)
+        let earlier = issued.addingTimeInterval(10 * day)
+        #expect(SupportReminder.firstLaunch(stored: nil, folderCreated: nil, now: now) == now)
+        // Someone who used an earlier version: the Application Support folder's day, when that is earlier.
+        #expect(SupportReminder.firstLaunch(stored: nil, folderCreated: earlier, now: now) == earlier)
+        #expect(SupportReminder.firstLaunch(stored: nil, folderCreated: now.addingTimeInterval(day), now: now) == now)
+        // What is on record stays, never later than now.
+        #expect(SupportReminder.firstLaunch(stored: earlier, folderCreated: issued, now: now) == earlier)
+        #expect(SupportReminder.firstLaunch(stored: now.addingTimeInterval(400 * day), folderCreated: nil, now: now) == now)
     }
 
     @Test func atMostOnceInThirtyDaysFromTheLastShowOrSkip() {
         #expect(SupportReminder.wait(facts(now: 100, last: 71)) == .recentlyShown)
         #expect(SupportReminder.wait(facts(now: 100, last: 70)) == nil)
-        // A clock set back before the last show doesn't hold it back for ever.
-        #expect(SupportReminder.wait(facts(now: 100, last: 200)) == nil)
+        // A last show after now (a clock that was ahead, set right) counts as now: the app keeps it so, so it neither
+        // shows at once nor holds back for ever.
+        #expect(SupportReminder.wait(facts(now: 100, last: 200)) == .recentlyShown)
+        #expect(SupportReminder.wait(facts(now: 100, first: 300)) == .firstDays)
+    }
+
+    @Test func anEndedOrShorterLicenseNeverReplacesTheKeptOne() {
+        let now = issued.addingTimeInterval(100 * day)
+        let treat = SupporterLicense(id: "t", kind: .treat, issued: issued, expires: nil)
+        let yearly = SupporterLicense(id: "y", kind: .yearly, issued: issued, expires: issued.addingTimeInterval(365 * day))
+        let ended = SupporterLicense(id: "m", kind: .monthly, issued: issued, expires: issued.addingTimeInterval(30 * day))
+        let monthly = SupporterLicense(id: "m2", kind: .monthly, issued: now, expires: now.addingTimeInterval(30 * day))
+        #expect(ended.refusal(replacing: nil, at: now) == .ended)
+        #expect(ended.refusal(replacing: yearly, at: now) == .ended)
+        #expect(monthly.refusal(replacing: yearly, at: now) == .shorterThanKept)
+        #expect(monthly.refusal(replacing: treat, at: now) == .shorterThanKept)
+        #expect(yearly.refusal(replacing: treat, at: now) == .shorterThanKept)
+        #expect(treat.refusal(replacing: yearly, at: now) == nil)
+        #expect(yearly.refusal(replacing: monthly, at: now) == nil)
+        #expect(yearly.refusal(replacing: yearly, at: now) == nil)
+        #expect(monthly.refusal(replacing: nil, at: now) == nil)
+        // In its grace it still counts.
+        let inGrace = SupporterLicense(id: "g", kind: .monthly, issued: issued, expires: now.addingTimeInterval(-day))
+        #expect(inGrace.refusal(replacing: nil, at: now) == nil)
+    }
+
+    @Test func aRefreshKeepsOnlyTheSameSubscriptionNoOlder() throws {
+        let now = issued.addingTimeInterval(20 * day)
+        let kept = SupporterLicense(id: "lic_123", kind: .monthly, issued: issued, expires: issued.addingTimeInterval(30 * day))
+        let renewed = try signed(.monthly, expires: issued.addingTimeInterval(60 * day))
+        let stale = try signed(.monthly, expires: issued.addingTimeInterval(25 * day))
+        let other = try SupporterLicense.sign(SupporterLicense(id: "lic_other", kind: .monthly, issued: issued,
+                                                               expires: issued.addingTimeInterval(90 * day)), with: key)
+        let foreign = try SupporterLicense.sign(SupporterLicense(id: "lic_123", kind: .monthly, issued: issued,
+                                                                 expires: issued.addingTimeInterval(90 * day)),
+                                                with: Curve25519.Signing.PrivateKey())
+        #expect(SupporterLicense.refreshed(renewed, kept: kept, key: key.publicKey, at: now)?.expires == issued.addingTimeInterval(60 * day))
+        #expect(SupporterLicense.refreshed(stale, kept: kept, key: key.publicKey, at: now) == nil)
+        #expect(SupporterLicense.refreshed(other, kept: kept, key: key.publicKey, at: now) == nil)
+        #expect(SupporterLicense.refreshed(foreign, kept: kept, key: key.publicKey, at: now) == nil)
+        #expect(SupporterLicense.refreshed("garbage", kept: kept, key: key.publicKey, at: now) == nil)
     }
 
     @Test func aSubscriptionRefreshesWeekly() throws {

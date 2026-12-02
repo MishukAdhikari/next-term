@@ -16,6 +16,8 @@ final class SupportSettingsSection: NSStackView {
     let supportButton = NSButton(title: "Support Next Term\u{2026}", target: nil, action: nil)
     let restoreButton = NSButton(title: "Restore by Email\u{2026}", target: nil, action: nil)
     let problemLine = NSTextField(labelWithString: "")
+    /// The problem line's row: hidden whole, so no blank row sits there while there is nothing to say.
+    private var problemRow: NSView?
 
     init(noteWidth: CGFloat, row: (NSTextField, [NSView]) -> NSStackView, blank: () -> NSTextField) {
         super.init(frame: .zero)
@@ -37,7 +39,6 @@ final class SupportSettingsSection: NSStackView {
         }
         problemLine.textColor = Theme.system(.red)
         problemLine.font = .systemFont(ofSize: 11)
-        problemLine.isHidden = true
         let note = NSTextField(wrappingLabelWithString: "Next Term is free, and it stays free. Support turns the monthly "
             + "reminder off and shows Supporter in About. It unlocks nothing else, and nothing ever stops working.")
         note.textColor = Theme.system(.secondaryLabel)
@@ -46,7 +47,10 @@ final class SupportSettingsSection: NSStackView {
         supportButton.setAccessibilityHelp(note.stringValue)
         let buttonsRow = row(blank(), [supportButton, restoreButton])
         restoreButton.isHidden = SupporterProgram.current.restoreURL == nil
-        for view in [row(label, [statusLine]), buttonsRow, row(blank(), [licenseField, addButton]), row(blank(), [problemLine]),
+        let problemRow = row(blank(), [problemLine])
+        problemRow.isHidden = true
+        self.problemRow = problemRow
+        for view in [row(label, [statusLine]), buttonsRow, row(blank(), [licenseField, addButton]), problemRow,
                      row(blank(), [removeButton]), row(blank(), [note])] {
             addArrangedSubview(view)
         }
@@ -56,7 +60,19 @@ final class SupportSettingsSection: NSStackView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    @objc private func supporterChanged() { refresh() }
+    /// The license changed (added here or by a link, removed, refreshed): an old problem no longer applies.
+    @objc private func supporterChanged() {
+        showProblem(nil)
+        refresh()
+    }
+
+    /// Whether the problem row shows.
+    var problemShown: Bool { problemRow?.isHidden == false }
+
+    private func showProblem(_ text: String?) {
+        problemLine.stringValue = text ?? ""
+        problemRow?.isHidden = text == nil
+    }
 
     func refresh() {
         let supporter = Supporter.shared
@@ -70,12 +86,9 @@ final class SupportSettingsSection: NSStackView {
         switch Supporter.shared.add(text) {
         case .success:
             licenseField.stringValue = ""
-            problemLine.isHidden = true
+            showProblem(nil)
         case .failure(let problem):
-            problemLine.stringValue = problem == .badSignature
-                ? "That license wasn\u{2019}t made for Next Term, or it changed on the way."
-                : "That doesn\u{2019}t look like a whole license. Copy all of it and paste it again."
-            problemLine.isHidden = false
+            showProblem(Supporter.words(for: problem))
         }
         refresh()
     }

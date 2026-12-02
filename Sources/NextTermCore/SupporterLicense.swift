@@ -46,12 +46,18 @@ public enum SupporterProgram {
             return try? Curve25519.Signing.PublicKey(rawRepresentation: raw)
         }
 
+        /// The license server, only over https: the refresh and the restore page are never fetched in the clear.
+        var secureServerURL: URL? {
+            guard let serverURL, serverURL.scheme?.lowercased() == "https", serverURL.host != nil else { return nil }
+            return serverURL
+        }
+
         /// The page where a supporter enters the purchase email and gets a link back that adds the license.
-        public var restoreURL: URL? { serverURL?.appendingPathComponent("license/restore") }
+        public var restoreURL: URL? { secureServerURL?.appendingPathComponent("license/restore") }
 
         /// A fresh copy of a subscription's license: only its id is sent (KTD4).
         public func refreshURL(id: String) -> URL? {
-            guard let serverURL else { return nil }
+            guard let serverURL = secureServerURL else { return nil }
             var parts = URLComponents(url: serverURL.appendingPathComponent("license/refresh"), resolvingAgainstBaseURL: false)
             parts?.queryItems = [URLQueryItem(name: "id", value: id)]
             return parts?.url
@@ -106,6 +112,10 @@ public struct SupporterLicense: Equatable, Sendable {
         case badSignature
         /// No key to check it with (the placeholder).
         case noKey
+        /// It checks out, but it has ended: keeping it would bring the reminder back.
+        case ended
+        /// It checks out, but the license already kept lasts longer: an old copy, or a treat's place taken.
+        case shorterThanKept
     }
 
     public enum Status: Equatable, Sendable {
@@ -176,6 +186,26 @@ public struct SupporterLicense: Equatable, Sendable {
         return date < graceEnds ? .grace(until: graceEnds) : .expired
     }
 
+    /// How long this license keeps the reminder off: a treat for good, a subscription to the end of its grace.
+    public var lastsUntil: Date { expires.map { $0.addingTimeInterval(Self.grace) } ?? .distantFuture }
+
+    /// Why this license may not take the place of `kept` at `date`, or nil when it may: never one that has ended, and
+    /// never one that stops before the kept one would (an old restore link, an earlier copy of a subscription, a monthly
+    /// pasted over a treat). The same license again is fine.
+    public func refusal(replacing kept: SupporterLicense?, at date: Date) -> Problem? {
+        if status(at: date) == .expired { return .ended }
+        if let kept, lastsUntil < kept.lastsUntil { return .shorterThanKept }
+        return nil
+    }
+
+    /// A weekly refresh's answer, kept only when it checks out, is the same subscription (`kept.id`) and lasts at least
+    /// as long as the copy kept: a stale or replayed copy never takes a renewal's place.
+    public static func refreshed(_ text: String, kept: SupporterLicense, key: Curve25519.Signing.PublicKey?, at date: Date) -> SupporterLicense? {
+        guard case .success(let fresh) = verify(text, key: key), fresh.id == kept.id,
+              fresh.refusal(replacing: kept, at: date) == nil else { return nil }
+        return fresh
+    }
+
     /// Where the license text in `text` (nil: none kept) stands at `date`.
     public static func status(of text: String?, key: Curve25519.Signing.PublicKey?, at date: Date) -> Status {
         guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .none }
@@ -216,7 +246,7 @@ public struct SupporterLicense: Equatable, Sendable {
     public static func describe(_ status: Status, kind: Kind?, formatter: (Date) -> String) -> String {
         switch status {
         case .none: return "Not a supporter yet. Next Term stays free either way."
-        case .invalid: return "That license didn\u{2019}t check out. Paste it again, or restore it by email."
+        case .invalid: return "That license didn\u{2019}t check out. Paste it again, or remove it."
         case .active(let until):
             guard let until else { return "Supporter, thank you. Your treat keeps the reminder off for good." }
             let plan = kind == .yearly ? "yearly" : "monthly"
