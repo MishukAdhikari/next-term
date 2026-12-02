@@ -35,12 +35,12 @@ final class SupportSettingsSection: NSStackView {
             button.target = self
             button.action = action
         }
-        problemLine.textColor = .systemRed
+        problemLine.textColor = Theme.system(.red)
         problemLine.font = .systemFont(ofSize: 11)
         problemLine.isHidden = true
         let note = NSTextField(wrappingLabelWithString: "Next Term is free, and it stays free. Support turns the monthly "
             + "reminder off and shows Supporter in About. It unlocks nothing else, and nothing ever stops working.")
-        note.textColor = .secondaryLabelColor
+        note.textColor = Theme.system(.secondaryLabel)
         note.font = .systemFont(ofSize: 11)
         note.preferredMaxLayoutWidth = noteWidth
         supportButton.setAccessibilityHelp(note.stringValue)

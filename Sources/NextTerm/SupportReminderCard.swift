@@ -34,7 +34,7 @@ final class SupportReminderCard: NSPanel {
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         let message = NSTextField(wrappingLabelWithString: SupportReminder.message)
         message.font = .systemFont(ofSize: 12)
-        message.textColor = .secondaryLabelColor
+        message.textColor = Theme.system(.secondaryLabel)
         message.preferredMaxLayoutWidth = 308
         for (button, action) in [(supportButton, #selector(supportClicked)), (alreadyButton, #selector(alreadyClicked)),
                                  (skipButton, #selector(skipClicked))] {
@@ -45,7 +45,7 @@ final class SupportReminderCard: NSPanel {
             button.action = action
             button.keyEquivalent = ""
         }
-        supportButton.bezelColor = .controlAccentColor
+        supportButton.bezelColor = Theme.system(.accent)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let buttons = NSStackView(views: [supportButton, alreadyButton, spacer, skipButton])

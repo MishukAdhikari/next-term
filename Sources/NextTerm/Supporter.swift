@@ -232,7 +232,7 @@ final class Supporter {
         style.alignment = .center
         let words = "Supporter since \(Self.day(license.since)). Thank you."
         return NSAttributedString(string: words, attributes: [.font: NSFont.systemFont(ofSize: 11), .paragraphStyle: style,
-                                                              .foregroundColor: NSColor.labelColor])
+                                                              .foregroundColor: Theme.system(.label)])
     }
 
     static func day(_ date: Date) -> String {
