@@ -51,8 +51,36 @@ enum LinkHandler {
                     bring(tab)
                 }
             }
+        case .license(let key):
+            MainActor.assumeIsolated { addLicense(key) }
         }
     }
+
+    /// A supporter license from a link (the restore email's): added only once the user clicks Add License, never by the
+    /// link alone, and never while the program isn't open yet.
+    @MainActor
+    static func addLicense(_ key: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        guard SupporterProgram.isLive else { return tell(licenseNotOpen) }
+        guard case .success(let license) = SupporterLicense.verify(key) else {
+            return tell("That license didn\u{2019}t check out. Ask for a new link, or paste the license in Settings \u{203A} General \u{203A} Support.")
+        }
+        // An ended license, or one that stops before the kept one, is never offered: adding it would bring the reminder back.
+        if let refusal = license.refusal(replacing: Supporter.shared.license, at: Date()) {
+            return tell(Supporter.words(for: refusal))
+        }
+        let alert = NSAlert()
+        alert.messageText = "Add your supporter license?"
+        alert.informativeText = SupporterLicense.describe(license.status(at: Date()), kind: license.kind, formatter: Supporter.day)
+            + " The monthly reminder goes away; nothing else changes."
+        alert.addButton(withTitle: "Add License")
+        alert.addButton(withTitle: "Cancel")
+        alert.returnCancels() // a click adds it, never a stray Return
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Supporter.shared.add(key)
+    }
+
+    static let licenseNotOpen = "Supporting Next Term isn\u{2019}t open yet. Thank you for thinking of it."
 
     /// The tab whose agent waits for the user: the one waiting longest, outside the tab in front when another waits.
     static func waiting() -> TerminalTab? {

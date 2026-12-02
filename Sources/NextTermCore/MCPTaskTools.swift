@@ -14,19 +14,16 @@ extension MCPServer {
 
     public static let taskTools: [Tool] = [
         Tool(name: "add_task", title: "Add a task",
-             description: "Adds a task for the user: one Markdown file in the project's todo folder (todo/ unless the user chose another), with front matter (created, scheduled, branch, tab, agent) and a `- [ ]` line holding the title, its steps and notes, or the same task in the place the user chose for this project's tasks. With destination project (the default) the task goes where the user sends this project's tasks; todo_folder always writes the Markdown file. The user is asked on the Mac first and sees exactly what is sent; stored keys are masked. Next Term fills branch, tab and agent from your tab. Each todo/*.md is one task: read open ones there with your own tools. Answers where it went (the file's path for the todo folder), its title, steps and scheduled day, or why nothing was added.",
+             description: "Adds a task for the user: one Markdown file in the project's todo folder (todo/ unless the user chose another), with front matter and a `- [ ]` line holding the title, its steps and notes, or the same task where the user sends this project's tasks. With destination project (the default) the task goes where the user sends this project's tasks; todo_folder always writes the Markdown file. The user is asked on the Mac first and sees exactly what is sent; stored keys are masked. Next Term fills branch, tab and agent from your tab. Each todo/*.md is one task: read open ones with your own tools. Answers where it went, its title, steps and scheduled day, or why nothing was added.",
              inputSchema: #"{"type": "object", "properties": {"title": {"type": "string", "minLength": 1, "maxLength": 300, "description": "The task in one line: what to do."}, "notes": {"type": "string", "maxLength": 20000, "description": "Markdown under the task: list lines become its steps (- [ ] …), the rest stays as written."}, "when": {"type": "string", "pattern": "\#(When.pattern)", "description": "The day it is planned for: today, tomorrow or a date (YYYY-MM-DD). Never a deadline. Default: tomorrow."}, "project": {"type": "string", "description": "An open project's folder (as list_projects gives it), its name, or a folder inside one. Default: your window's project, or the only one open."}, "reason": {"type": "string", "description": "Why, in a sentence; shown to the user as your words when they are asked."}, "destination": {"type": "string", "enum": ["project", "todo_folder"], "description": "project: where the user sends this project's tasks; todo_folder: the Markdown file. Default: project."}}, "required": ["title"], "additionalProperties": false}"#,
-             readOnly: false, destructive: false, idempotent: false, timeout: 60, alwaysLoad: false),
+             readOnly: false, destructive: false, idempotent: false, timeout: 60),
     ]
 
     public static func isTaskTool(_ name: String) -> Bool { taskTools.contains { $0.name == name } }
 
-    /// The tools listed for tool search to find rather than kept loaded: apply_import, undo_import, apply_setup, add_task,
-    /// add_mcp_server and list_mcp_servers, and reopen_before_update.
+    /// The tools listed for tool search to find rather than kept loaded: all but the core set (MCPServer.alwaysLoaded).
     /// The tools' own `alwaysLoad` must agree (a unit test checks both).
-    public static func isDeferred(_ name: String) -> Bool {
-        deferredImportTools.contains(name) || isSetupTool(name) || isTaskTool(name) || isHubTool(name) || name == "reopen_before_update"
-    }
+    public static func isDeferred(_ name: String) -> Bool { !alwaysLoaded.contains(name) }
 
     /// add_task's refusal for a call with no project to put the task in.
     public static let taskNeedsProject = "This task needs a project: pass project, or the user can choose a folder for tasks outside "

@@ -27,16 +27,13 @@ enum MCPHubControl {
         let path = LoginShell.isProbed ? LoginShell.path : []
         if !LoginShell.isProbed { LoginShell.warmUp() }
         // Claude Code's tool search loads an MCP tool only when it is wanted: it gets every server's tools as its own,
-        // deferred. The other agents keep the small budget their tool lists can take.
-        let deferring = MCPHubSignIns.agent(caller) == "claude"
+        // deferred. The other agents keep the small budget their tool lists can take. Claude Code is its tab's agent, or
+        // the bridge's word from its environment (MCPHubClient); its `initialize` settles it in the bridge.
+        let deferring = MCPHubClient.defers(agent: MCPHubSignIns.agent(caller), client: arguments["client"] as? String)
         Task.detached {
             let resolution = MCPHubScope.servers(folder: folder, userFile: file)
             var plan = MCPHubPlan.make(resolution, folder: folder, path: path, approved: resolution.approved)
-            if deferring {
-                plan.budget = MCPHubDirect.deferredBudget
-                plan.deferred = true
-                plan.callLimit = MCPHubUpstream.Limits.longCall
-            }
+            if deferring { plan = plan.adopted(deferring: true) }
             // The servers' cached tool lists, for the session's direct tools: read, never fetched (MCPHubManifest).
             plan.allotDirect(MCPHubManifest.read(resolution, userFile: file))
             let answer = MCPServer.CallResult(text: plan.servers.isEmpty && plan.problems.isEmpty ? "" : plan.text)

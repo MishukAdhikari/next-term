@@ -99,6 +99,43 @@ public final class MCPHubSession: @unchecked Sendable {
         directState = states
     }
 
+    /// What `initialize` said the client is (MCPHubClient): Claude Code's session lists its direct tools deferred, any
+    /// other's loaded, whatever the plan assumed. Call it before `tools` is first read; a client that gives no name
+    /// leaves the plan as the app made it. Later plans (`renew`) are taken the same way.
+    /// A plan made loaded holds only the tools that fit the standard budget: for Claude Code the app is asked again
+    /// (`refresh`, which the bridge then makes as Claude Code's), so every server's tools are its direct tools.
+    public func adopt(clientName: String?) {
+        guard let claude = MCPHubClient.isClaudeCode(clientName: clientName) else { return }
+        lock.lock()
+        client = claude
+        let trimmed = claude && plan.deferred != true
+            && plan.servers.contains { (server: MCPHubPlan.Server) -> Bool in server.state == .ready && server.tools == nil && server.cachedTools != nil }
+        lock.unlock()
+        let fresh = trimmed ? refresh() : nil
+        lock.lock()
+        var base = plan
+        if var fresh {
+            // A server warmed in this session keeps the tools it listed, which the app's cached lists may not have yet.
+            for index in fresh.servers.indices where fresh.servers[index].tools == nil {
+                if let warmed = plan.server(named: fresh.servers[index].name), let tools = warmed.tools {
+                    fresh.servers[index].tools = tools
+                    fresh.servers[index].cachedTools = warmed.cachedTools
+                    fresh.servers[index].manifest = warmed.manifest
+                }
+            }
+            base = fresh
+        }
+        let adopted = base.adopted(deferring: claude)
+        if adopted != plan {
+            plan = adopted
+            allot(adopted)
+        }
+        lock.unlock()
+    }
+
+    /// Whether `initialize` said Claude Code (true), another client (false), or nothing yet (nil).
+    private var client: Bool?
+
     /// The servers this session can reach (ready), by name, for the instructions; none while it isn't active.
     public var serverNames: [String] {
         isActive ? currentPlan.servers.filter { $0.state == .ready }.map(\.name) : []
@@ -374,8 +411,9 @@ public final class MCPHubSession: @unchecked Sendable {
 
     /// The app's plan now, when it answers: a server whose launch changed, or that is gone, is stopped.
     private func renew() {
-        guard let fresh = refresh() else { return }
+        guard let given = refresh() else { return }
         lock.lock()
+        let fresh = client.map { given.adopted(deferring: $0) } ?? given
         plan = fresh
         var stale: [MCPHubUpstream] = []
         for (name, running) in upstreams {

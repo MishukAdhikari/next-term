@@ -8,6 +8,7 @@ import Foundation
 ///     nextterm://attention                      the next tab whose agent waits for you
 ///     nextterm://goto                           Go to Anything, over the window in front
 ///     nextterm://agent?path=…&agent=claude      an agent in a new tab there, once the user says yes on the Mac
+///     nextterm://license?key=<license>          a supporter license (plan 051), added once the user clicks Add License
 ///
 /// A web page can open a link too, so a link never runs anything unasked: starting an agent asks first, and the agent
 /// is one of the known ones, never a command the link spells out. Paths are absolute or start with ~.
@@ -17,6 +18,7 @@ public enum NextTermLink: Equatable, Sendable {
     case attention
     case goTo
     case agent(path: String, agent: String)
+    case license(key: String)
 
     public static let scheme = "nextterm"
 
@@ -55,6 +57,11 @@ public enum NextTermLink: Equatable, Sendable {
                 return .failure(Refusal("A link can start \(agents.keys.sorted().joined(separator: ", ")); not \(agent)."))
             }
             return folder().map { .agent(path: $0, agent: agent) }
+        case "license":
+            guard let key = value("key")?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty, key.count <= 4096 else {
+                return .failure(Refusal("The link has no license in it (key=)."))
+            }
+            return .success(.license(key: key))
         default:
             return .failure(Refusal("Next Term has no \u{201C}\(action)\u{201D} link."))
         }

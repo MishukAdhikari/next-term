@@ -210,7 +210,9 @@ import Testing
         #expect(MCPServer.tool(named: "add_mcp_server")?.scope == .write && MCPServer.tool(named: "add_mcp_server")?.destructive == true)
         #expect(MCPServer.tool(named: "add_mcp_server")?.description.contains("request_secret") == true)
         for inTab in [false, true] {
-            for tabs in [false, true] { #expect(MCPServer.instructions(inTab: inTab, offeringTabs: tabs).utf16.count <= 2048) }
+            for tabs in [false, true] {
+                #expect(MCPServer.essentials(of: MCPServer.instructions(inTab: inTab, offeringTabs: tabs)).utf16.count <= MCPServer.essentialsLimit)
+            }
         }
     }
 

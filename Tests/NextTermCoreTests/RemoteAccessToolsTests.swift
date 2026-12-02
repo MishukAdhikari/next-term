@@ -296,7 +296,12 @@ import Testing
             let name = tool["name"] as? String ?? ""
             let same = try #require(local.first { $0["name"] as? String == name })
             #expect(sortedJSON(tool["annotations"]) == sortedJSON(same["annotations"]), "\(name)")
-            #expect(sortedJSON(tool["_meta"]) == sortedJSON(same["_meta"]), "\(name)")
+            // The same meta, kept loaded there whether or not it is locally (everyDoorToolIsKeptLoaded).
+            var meta = try #require(tool["_meta"] as? [String: Any])
+            #expect(meta.removeValue(forKey: "anthropic/alwaysLoad") as? Bool == true, "\(name)")
+            var localMeta = same["_meta"] as? [String: Any] ?? [:]
+            localMeta["anthropic/alwaysLoad"] = nil
+            #expect(sortedJSON(meta) == sortedJSON(localMeta), "\(name)")
             #expect(tool["title"] as? String == same["title"] as? String, "\(name)")
             #expect(tool["description"] as? String == same["description"] as? String, "\(name)")
         }
@@ -457,7 +462,7 @@ import Testing
             #expect(remote.title == local.title && remote.description == local.description, "\(remote.name)")
             #expect(remote.readOnly == local.readOnly && remote.destructive == local.destructive, "\(remote.name)")
             #expect(remote.idempotent == local.idempotent && remote.openWorld == local.openWorld, "\(remote.name)")
-            #expect(remote.alwaysLoad == local.alwaysLoad && remote.timeout == local.timeout, "\(remote.name)")
+            #expect(remote.alwaysLoad && remote.timeout == local.timeout, "\(remote.name)")
             var remoteSchema = try schema(remote)
             var localSchema = try schema(local)
             if let argument = limited[remote.name] {
@@ -583,5 +588,21 @@ import Testing
         }
         let listed = MCPServer.listing(of: MCPServer.tools)
         #expect(sortedJSON(listed) == sortedJSON(MCPServer.listing()))
+    }
+
+    /// Locally only Next Term's core tools are kept loaded and the instructions name the rest for tool search; the
+    /// door's instructions name no tools, so every tool a connection is given is listed kept loaded.
+    @Test func everyDoorToolIsKeptLoaded() throws {
+        for options in [RemoteAccessOptions.readOnly, RemoteAccessOptions.control] {
+            let answer = try #require(remoteAnswer(["jsonrpc": "2.0", "id": 1, "method": "tools/list"], options: options) { _, _ in
+                MCPServer.CallResult(text: "", isError: false)
+            })
+            let tools = try #require((answer["result"] as? [String: Any])?["tools"] as? [[String: Any]])
+            #expect(!tools.isEmpty)
+            for tool in tools {
+                let meta = tool["_meta"] as? [String: Any]
+                #expect(meta?["anthropic/alwaysLoad"] as? Bool == true, "\(tool["name"] ?? "")")
+            }
+        }
     }
 }
