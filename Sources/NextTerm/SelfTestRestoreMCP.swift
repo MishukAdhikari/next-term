@@ -83,7 +83,7 @@ extension SelfTest {
         }
 
         // While the restore runs: every restored tab listed with its pending outcome, and input into a pending tab refused.
-        let during = await mcpTool("list_tabs", [:])
+        let during = await mcpTool("list_tabs", ["response_format": "detailed"])
         let pending = [backTab, idleTab, workerTab].allSatisfy { (tab: TerminalTab) -> Bool in
             let details = restored(during, tab)
             return details?["action"] as? String == "pending" && details?["reason"] as? String == "quit" && details?["outcome"] != nil
@@ -109,7 +109,7 @@ extension SelfTest {
 
         // AE10, after a quit: the worker resumed, was working before, and its work was cut off; the shell's first prompt and
         // the resume leave every tab's details in place.
-        let after = await mcpTool("list_tabs", [:])
+        let after = await mcpTool("list_tabs", ["response_format": "detailed"])
         let workerDetails = restored(after, workerTab)
         check(workerDetails?["reason"] as? String == "quit" && workerDetails?["outcome"] as? String == "resume"
               && workerDetails?["action"] as? String == "applied" && workerDetails?["state_before"] as? String == "working"
@@ -149,7 +149,7 @@ extension SelfTest {
         let idleRun = await mcpTool("send_to_tab", ["tab_id": idleTab.id.uuidString, "text": "true"])
         let workerRun = await mcpTool("send_to_tab", ["tab_id": workerTab.id.uuidString, "text": "true"])
         _ = await wait(10) { idleTab.status.commandsRun >= 1 && workerTab.status.commandsRun >= 2 && backTab.status.commandsRun >= 1 }
-        let later = await mcpTool("list_tabs", [:])
+        let later = await mcpTool("list_tabs", ["response_format": "detailed"])
         check(!idleRun.isError && !workerRun.isError && restored(later, idleTab) == nil && restored(later, workerTab) == nil
               && restored(later, backTab) == nil,
               "MCP restore: the first command after the restore, the user's or MCP's, ends a tab's details", later.text)
@@ -187,7 +187,7 @@ extension SelfTest {
         actions.start()
         let settled = await wait(30) { !actions.isWaiting }
         await pause(0.5)
-        let now = await mcpTool("list_tabs", [:])
+        let now = await mcpTool("list_tabs", ["response_format": "detailed"])
         let details = listed(now, tab)?["restored"] as? [String: Any]
         let note = details?["note"] as? String ?? ""
         let runs = ((try? String(contentsOfFile: resumed, encoding: .utf8)) ?? "").components(separatedBy: "\n")
@@ -204,7 +204,7 @@ extension SelfTest {
         let cleared = await mcpTool("press_keys", ["tab_id": tab.id.uuidString, "keys": ["ctrl+c"]])
         let sent = await mcpTool("send_to_tab", ["tab_id": tab.id.uuidString, "text": "true"])
         _ = await wait(10) { tab.status.commandsRun >= 1 && !tab.status.running }
-        let after = await mcpTool("list_tabs", [:])
+        let after = await mcpTool("list_tabs", ["response_format": "detailed"])
         check(!cleared.isError && !sent.isError && listed(after, tab) != nil && listed(after, tab)?["restored"] == nil,
               "MCP restore: after a resume that did not run, the user's first command ends the details", after.text)
     }
@@ -239,7 +239,7 @@ extension SelfTest {
         let input = await mcpTool("press_keys", ["tab_id": busy.id.uuidString, "keys": ["right"]])
         let elsewhere = await mcpTool("send_to_tab", ["tab_id": idle.id.uuidString, "text": "echo elsewhere"])
         let newTab = await mcpTool("new_tab", ["directory": project])
-        let reading = await mcpTool("list_tabs", [:])
+        let reading = await mcpTool("list_tabs", ["response_format": "detailed"])
         check(!input.isError && elsewhere.text.hasPrefix("update_pending") && newTab.text.hasPrefix("update_pending") && !reading.isError,
               "MCP restore: while an update waits, input into the waited tab works, new work elsewhere is update_pending, and reading works",
               input.text + " / " + elsewhere.text)
@@ -251,7 +251,7 @@ extension SelfTest {
               "\(waitedMark ?? "none"), \(heldMark ?? "none")")
         sessions.pressed(.stopWaiting)
         let lifted = await mcpTool("send_to_tab", ["tab_id": idle.id.uuidString, "text": "true"])
-        let after = await mcpTool("list_tabs", [:])
+        let after = await mcpTool("list_tabs", ["response_format": "detailed"])
         check(!sessions.isWaiting && !lifted.isError && listed(after, busy)?["update_wait"] == nil,
               "MCP restore: Stop Waiting lifts update_pending, and list_tabs no longer reports a wait", lifted.text)
 
@@ -381,7 +381,7 @@ extension SelfTest {
         }
         await pause(1)
 
-        let request = MCPServer.request(tool: "list_tabs", arguments: [:]) ?? Data()
+        let request = MCPServer.request(tool: "list_tabs", arguments: ["response_format": "detailed"]) ?? Data()
         let consent = UpdateConsent(version: "99.0.0", keep: true, covered: UpdatePlanning.plan())
         let posted = sendAndDrain(path, request: request, consent: consent).answer
         check(posted?.isError == true && posted?.text.contains("restarting for an update") == true && posted?.text.contains("not run") == true,
@@ -401,7 +401,7 @@ extension SelfTest {
         check(sentText.contains("nothing was sent") && Date().timeIntervalSince(started) < 3,
               "MCP restore: while Next Term restarts, a tool that changes things fails at once and says nothing was sent", sentText)
         let reading = Task { @MainActor in
-            await mcp.call(4, "tools/call", ["name": "list_tabs", "arguments": [String: Any]()], timeout: 30)
+            await mcp.call(4, "tools/call", ["name": "list_tabs", "arguments": ["response_format": "detailed"]], timeout: 30)
         }
         await pause(2)
         server.start(path: path)
@@ -492,7 +492,7 @@ extension SelfTestRestore {
         let calls: [[String: Any]] = [
             ["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["protocolVersion": "2025-06-18", "capabilities": [:],
                                                                          "clientInfo": ["name": "harness", "version": "1"]]],
-            ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "list_tabs", "arguments": [String: Any]()]],
+            ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "list_tabs", "arguments": ["response_format": "detailed"]]],
             ["jsonrpc": "2.0", "id": 3, "method": "tools/call",
              "params": ["name": "wait_for_tab", "arguments": ["tab_id": tab.id.uuidString.lowercased(), "timeout_seconds": 300]]],
         ]
@@ -555,7 +555,7 @@ extension SelfTestRestore {
         }
         defer { mcp.close() }
         _ = await mcp.call(1, "initialize", ["protocolVersion": "2025-06-18", "capabilities": [:], "clientInfo": ["name": "harness", "version": "1"]])
-        let now = await mcp.call(2, "tools/call", ["name": "list_tabs", "arguments": [String: Any]()])
+        let now = await mcp.call(2, "tools/call", ["name": "list_tabs", "arguments": ["response_format": "detailed"]])
         let nowText = text(now)
         let same = layout(nowText) == layout(text(before[2]))
         check(same && !layout(nowText).isEmpty, "MCP across the update: list_tabs gives the same tab ids and splits as before the quit",
