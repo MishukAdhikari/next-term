@@ -157,3 +157,64 @@ public struct MCPHubPlan: Codable, Equatable, Sendable {
         return try? JSONDecoder().decode(MCPHubPlan.self, from: Data(text.utf8))
     }
 }
+
+// MARK: which agent's session
+
+/// Whether an agent's session lists its direct tools deferred (Claude Code, whose tool search loads an MCP tool only
+/// when it is wanted) or loaded (every other agent, which loads all tools upfront and keeps the small budget). Claude
+/// Code is known three ways, any one enough: the app sees `claude` in the caller's tab (MCPHubSignIns.agent); the bridge
+/// sees Claude Code's environment, which it gives every MCP server it starts (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`),
+/// and sends it with its ask for the plan (`client`); and `initialize` names the client (clientInfo.name `claude-code`).
+/// The last is the client's own word, so it settles it either way (MCPHubSession.adopt): a session not started by Next
+/// Term, a `claude` behind a wrapper script or an alias, or a tab whose program isn't recognised still defers.
+public enum MCPHubClient {
+    /// What the bridge sends as `client` in its ask for the plan when its environment is Claude Code's.
+    public static let claude = "claude"
+
+    /// The bridge's environment is one Claude Code started.
+    public static func isClaudeCode(environment: [String: String]) -> Bool {
+        environment["CLAUDECODE"] == "1" || !(environment["CLAUDE_CODE_ENTRYPOINT"] ?? "").isEmpty
+    }
+
+    /// `initialize`'s clientInfo.name is Claude Code's (`claude-code`, in any case), nil when it gives none.
+    public static func isClaudeCode(clientName: String?) -> Bool? {
+        guard let name = clientName?.trimmingCharacters(in: .whitespaces).lowercased(), !name.isEmpty else { return nil }
+        return name.hasPrefix("claude-code") || name == "claude code"
+    }
+
+    /// clientInfo.name of an `initialize` message, if any.
+    public static func clientName(_ message: [String: Any]) -> String? {
+        guard message["method"] as? String == "initialize" else { return nil }
+        return ((message["params"] as? [String: Any])?["clientInfo"] as? [String: Any])?["name"] as? String
+    }
+
+    /// Whether the plan defers: the caller's tab runs `claude` (`agent`), or the bridge said Claude Code (`client`).
+    public static func defers(agent: String?, client: String?) -> Bool {
+        agent == claude || client == claude
+    }
+}
+
+extension MCPHubPlan {
+    /// The plan as an agent with (`deferred`) or without tool search takes it: deferred, Claude Code's budget and its
+    /// longer call limit; or loaded, within the standard budget (a server's tools all or none, in order, as allotDirect
+    /// gives them) and the standard call limit.
+    public func adopted(deferring: Bool) -> MCPHubPlan {
+        var plan = self
+        if deferring {
+            plan.budget = MCPHubDirect.deferredBudget
+            plan.deferred = true
+            plan.callLimit = MCPHubUpstream.Limits.longCall
+            return plan
+        }
+        guard plan.deferred == true else { return plan }
+        plan.deferred = nil
+        plan.callLimit = nil
+        plan.budget = nil
+        var left = MCPHubDirect.budget
+        for index in plan.servers.indices {
+            guard let tools = plan.servers[index].tools else { continue }
+            if tools.count <= left { left -= tools.count } else { plan.servers[index].tools = nil }
+        }
+        return plan
+    }
+}

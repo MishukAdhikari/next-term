@@ -366,6 +366,8 @@ enum MCPBridge {
                     // at most), so the agent is told which of the user's servers it has, and has their tools.
                     let method = message["method"] as? String
                     let session = method == "tools/list" || method == "initialize" ? hub.session : nil
+                    // The client's own name settles whether its direct tools are deferred (Claude Code) or loaded.
+                    if method == "initialize" { session?.adopt(clientName: MCPHubClient.clientName(message)) }
                     let instructions = MCPServer.instructions(inTab: inTab, offeringTabs: offering, hubServers: session?.serverNames ?? [],
                                                                   callOnly: session?.callOnlyNames ?? [])
                     if let response = MCPServer.respond(to: message, version: version, instructions: instructions,
@@ -488,7 +490,9 @@ final class MCPBridgeHub: @unchecked Sendable {
     init(socket: String, version: String, environment: [String: String]) {
         // Where the agent works, for an agent outside Next Term's tabs: the app takes its tab's folder for one in a tab.
         let folder = FileManager.default.currentDirectoryPath
-        let fetch: MCPHubSession.Refresh = { Self.plan(socket: socket, folder: folder) }
+        // Claude Code's environment: the app plans for it as for a `claude` tab, whatever runs it (MCPHubClient).
+        let client = MCPHubClient.isClaudeCode(environment: environment) ? MCPHubClient.claude : nil
+        let fetch: MCPHubSession.Refresh = { Self.plan(socket: socket, folder: folder, client: client) }
         let nxtrm = [Bundle.main.executablePath ?? CommandLine.arguments[0], "--cli"]
         // No list of the user's, no server (R17): the app isn't asked, and nothing waits. The file is made with the first
         // server the user adds (MCPHubScope.save); a project's list starts nothing until the user approves it, and that
@@ -530,7 +534,7 @@ final class MCPBridgeHub: @unchecked Sendable {
         }
         DispatchQueue.global(qos: .userInitiated).async {
             // Only an app that didn't answer leaves the catalog on: one that answered with no plan has no server here.
-            let asked = Self.ask(socket: socket, folder: folder)
+            let asked = Self.ask(socket: socket, folder: folder, client: client)
             let session = MCPHubSession(plan: asked.plan, refresh: fetch, nxtrm: nxtrm, environment: environment, version: version,
                                         report: report, remote: remote, remember: remember, assumeActive: !asked.answered)
             self.lock.lock()
@@ -588,11 +592,16 @@ final class MCPBridgeHub: @unchecked Sendable {
 
     /// The app's plan for this bridge's agent, or nil (no app, a remote tab, no server). `folder`: where the bridge runs,
     /// which the app uses for an agent outside its tabs.
-    static func plan(socket: String, folder: String) -> MCPHubPlan? { ask(socket: socket, folder: folder).plan }
+    static func plan(socket: String, folder: String, client: String? = nil) -> MCPHubPlan? {
+        ask(socket: socket, folder: folder, client: client).plan
+    }
 
-    /// The plan, and whether the app answered at all (an answer with no plan: no server applies here).
-    static func ask(socket: String, folder: String) -> (plan: MCPHubPlan?, answered: Bool) {
-        guard case .success(let answer) = MCPBridge.attempt(MCPHubPlan.tool, ["folder": folder], socket: socket, wait: askWait) else {
+    /// The plan, and whether the app answered at all (an answer with no plan: no server applies here). `client`:
+    /// MCPHubClient.claude when the bridge runs under Claude Code.
+    static func ask(socket: String, folder: String, client: String? = nil) -> (plan: MCPHubPlan?, answered: Bool) {
+        var arguments: [String: Any] = ["folder": folder]
+        if let client { arguments["client"] = client }
+        guard case .success(let answer) = MCPBridge.attempt(MCPHubPlan.tool, arguments, socket: socket, wait: askWait) else {
             return (nil, false)
         }
         return answer.isError ? (nil, true) : (MCPHubPlan.decode(answer.text), true)
