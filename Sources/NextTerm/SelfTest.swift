@@ -5560,6 +5560,13 @@ final class MCPTestClient: @unchecked Sendable {
         return response(id)
     }
 
+    /// Sends a notification (no answer comes), such as `notifications/cancelled` for an agent's Esc.
+    func notify(_ method: String, _ params: [String: Any]) {
+        guard var data = try? JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "method": method, "params": params]) else { return }
+        data.append(0x0A)
+        input.fileHandleForWriting.write(data)
+    }
+
     private func response(_ id: Int) -> [String: Any]? {
         lock.lock()
         let text = String(decoding: buffer, as: UTF8.self)

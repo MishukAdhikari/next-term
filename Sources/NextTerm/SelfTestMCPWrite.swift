@@ -115,9 +115,11 @@ extension SelfTest {
         let second = await client.call("create_file", ["path": root.appendingPathComponent("second.txt").path, "content": "x"])
         MCPWriteControl.pending?.window?.declineButton.performClick(nil)
         _ = await first.value
-        let secondRefused = second.isError && second.text.contains("Another change is waiting")
+        let secondRefused = second.isError && second.text.contains("Another approval is waiting for the user on the Mac")
+            && second.text.contains("An agent asks to change a file")
         check(shownFirst && secondRefused && read("second.txt") == nil,
-              "MCP writes: a second change while one waits is refused, without a second window", second.text)
+              "MCP writes: a second change while one waits is refused at once, naming the one waiting, without a second window", second.text)
+        await stuckSlotChecks(client, notes: notes, read: { read("notes.txt") })
 
         // Refused before anyone is asked: secrets files, outside the projects, git hooks, a file with unsaved edits.
         put(".env.local", "TOKEN=x\n")
@@ -756,6 +758,14 @@ private final class WriteClient {
         return (text, result?["isError"] as? Bool ?? true)
     }
 
+    /// Cancels the last call made, as an agent's Esc does (`notifications/cancelled`).
+    func cancelLast() { cancel(next) }
+
+    /// The id of the last call made.
+    var lastID: Int { next }
+
+    func cancel(_ id: Int) { mcp.notify("notifications/cancelled", ["requestId": id, "reason": "self-test: the user pressed Esc"]) }
+
     /// Calls a tool that asks on the Mac, and answers the window as the user would.
     func asked(_ name: String, _ arguments: [String: Any], _ answer: Answer) async -> Outcome {
         let call = Task { await self.call(name, arguments) }
@@ -772,5 +782,64 @@ private final class WriteClient {
         }
         let result = await call.value
         return Outcome(text: result.text, isError: result.isError, window: window, shown: shown, unkeyed: unkeyed)
+    }
+}
+
+extension SelfTest {
+    /// Owner report 2026-12-02: an apply_setup window whose agent was interrupted with Esc stayed for its ten minutes and held
+    /// every later approval. Now a cancelled call takes its window with it, a request nobody waits on closes after a short
+    /// grace, and a request asked meanwhile is refused at once, naming the window that waits.
+    @MainActor
+    fileprivate static func stuckSlotChecks(_ client: WriteClient, notes: String, read: () -> String?) async {
+        let before = read()
+        let app = AppDelegate.shared!
+        let saved = (wait: MCPImportControl.answerWithin, unwatched: MCPImportControl.unwatchedGrace, cancelled: MCPImportControl.cancelledGrace)
+        defer {
+            MCPImportControl.answerWithin = saved.wait
+            MCPImportControl.unwatchedGrace = saved.unwatched
+            MCPImportControl.cancelledGrace = saved.cancelled
+            MCPImportControl.declined = []
+        }
+
+        // A write tool's ask whose agent presses Esc closes at once, and the slot is free.
+        let cancelledCall = Task { await client.call("write_file", ["path": notes, "content": "cancelled\n"]) }
+        let shown = await wait(30) { MCPWriteControl.pending?.window != nil }
+        let window = MCPWriteControl.pending?.window
+        client.cancelLast()
+        let freed = await wait(5) { MCPWriteControl.pending == nil }
+        _ = await cancelledCall.value
+        check(shown && freed && window?.window?.isVisible == false && read() == before,
+              "approval slot: a write tool's ask closes when its agent cancels the call, and frees the slot")
+
+        // apply_setup answered pending and never asked again: its window closes after the grace, not after ten minutes.
+        MCPImportControl.answerWithin = 1
+        MCPImportControl.unwatchedGrace = 2
+        MCPImportControl.cancelledGrace = 1
+        let size = Int(app.fontSize) == 15 ? 16 : 15
+        let pending = await client.call("apply_setup", ["settings": ["font_size": size], "reason": "self-test: a setup nobody waits on"])
+        let pendingShown = pending.text.contains("\"pending\"") && MCPSetupControl.window != nil && MCPImportControl.open != nil
+        let started = Date()
+        let closed = await wait(10) { MCPSetupControl.window == nil && MCPImportControl.open == nil }
+        check(pendingShown && closed && Int(app.fontSize) != size,
+              "approval slot: an apply_setup window nobody waits on closes after its grace, changing nothing",
+              "\(pending.text) closed after \(Int(Date().timeIntervalSince(started)))s")
+
+        // While a setup window waits, another approval is refused at once, naming it; Esc on the setup call closes it.
+        MCPImportControl.answerWithin = 20
+        let setupCall = Task { await client.call("apply_setup", ["settings": ["font_size": size], "reason": "self-test: a setup the agent cancels"]) }
+        let setupShown = await wait(30) { MCPSetupControl.window != nil }
+        let setupID = client.lastID
+        let asked = Date()
+        let other = await client.call("set_layout", ["sidebar": app.sidebarVisible ? "hidden" : "shown"])
+        let quick = Date().timeIntervalSince(asked) < 5
+        let named = other.isError && other.text.contains(AgentSetupWindow.title) && other.text.contains("Another approval is waiting")
+        check(setupShown && quick && named && MCPWriteControl.pending == nil,
+              "approval slot: an approval asked while a setup window waits is refused at once, naming that window", other.text)
+        client.cancel(setupID)
+        let setupClosed = await wait(8) { MCPSetupControl.window == nil && MCPImportControl.open == nil }
+        _ = await setupCall.value
+        let after = await client.asked("set_layout", ["sidebar": app.sidebarVisible ? "hidden" : "shown"], .decline) // nothing waits now
+        check(setupClosed && Int(app.fontSize) != size && after.window != nil && after.text.contains("Declined on the Mac"),
+              "approval slot: Esc on apply_setup closes its window within seconds and the next approval asks again", after.text)
     }
 }
