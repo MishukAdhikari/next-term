@@ -48,6 +48,10 @@ final class GeneralSettingsView: NSView {
     let projectsLabel = NSTextField(labelWithString: "Projects:")
     let tipsLabel = NSTextField(labelWithString: "Tips:")
     let privacyLabel = NSTextField(labelWithString: "Privacy:")
+    /// Support: the supporter license and the checkout (plan 051), only while the program is live.
+    private(set) var supportSection: SupportSettingsSection?
+    /// I Already Support on the reminder card: Settings › General opens at Support, its field ready to paste into.
+    static let showSupport = Notification.Name("NextTermShowSupportSettings")
     /// Where the choices are kept: the defaults the launch and the quit read them from.
     private let defaults: UserDefaults = AppDelegate.shared?.launchDefaults ?? .standard
 
@@ -202,9 +206,15 @@ final class GeneralSettingsView: NSView {
         let resetRow = row(blank(), [resetTips])
         let tipsNoteRow = row(blank(), [tipsNote])
         let privacyRow = row(privacyLabel, [fullDiskAccess])
-        let rows: [NSView] = [launchRow, opensNoteRow, quitRow, askNoteRow, sessionsRow, scrollbackNoteRow, appearanceRow, themesRow, appearanceNoteRow, sidebarSizeRow, layoutRow, layoutNoteRow, windowsRow, colorsNoteRow,
+        let privacyNoteRow = row(blank(), [privacyNote])
+        var rows: [NSView] = [launchRow, opensNoteRow, quitRow, askNoteRow, sessionsRow, scrollbackNoteRow, appearanceRow, themesRow, appearanceNoteRow, sidebarSizeRow, layoutRow, layoutNoteRow, windowsRow, colorsNoteRow,
                               columnRow, columnNoteRow, projectsRow, projectsNoteRow, tipsRow, resetRow, tipsNoteRow, privacyRow,
-                              row(blank(), [privacyNote])]
+                              privacyNoteRow]
+        if SupporterProgram.isLive {
+            let section = MainActor.assumeIsolated { SupportSettingsSection(noteWidth: noteWidth, row: row, blank: blank) }
+            supportSection = section
+            rows.append(section)
+        }
         let stack = NSStackView(views: rows)
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -218,6 +228,7 @@ final class GeneralSettingsView: NSView {
         stack.setCustomSpacing(20, after: columnNoteRow)
         stack.setCustomSpacing(20, after: projectsNoteRow)
         stack.setCustomSpacing(20, after: tipsNoteRow)
+        stack.setCustomSpacing(20, after: privacyNoteRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
@@ -238,6 +249,14 @@ final class GeneralSettingsView: NSView {
         NotificationCenter.default.addObserver(self, selector: #selector(importChanged), name: AppDelegate.windowColumnChanged, object: nil)
         // Help › Show Tips Again, or tips turned off elsewhere, while this shows.
         NotificationCenter.default.addObserver(self, selector: #selector(importChanged), name: HintCenter.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(revealSupport), name: Self.showSupport, object: nil)
+    }
+
+    /// Support in view, its license field with the keyboard.
+    @objc private func revealSupport() {
+        guard let section = supportSection else { return }
+        section.scrollToVisible(section.bounds)
+        window?.makeFirstResponder(section.licenseField)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }

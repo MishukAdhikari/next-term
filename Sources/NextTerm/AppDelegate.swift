@@ -718,6 +718,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // `nxtrm` in other terminals: linked where that needs no password, else offered once with one.
         CommandLineTool.registerQuietly()
         MainActor.assumeIsolated { Updater.shared.start() }
+        // The supporter program (plan 051): the first launch on record, the monthly reminder's looks, the weekly refresh.
+        // Dormant, showing and fetching nothing, while SupporterProgram.isLive is false.
+        MainActor.assumeIsolated { Supporter.shared.start() }
         // An update's disk image and folder that a quit or a crash left mid-staging.
         Updater.removeLeftovers()
         // Images pasted as a path a day ago or more.
@@ -2659,7 +2662,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let main = NSMenu()
 
         let app = submenu(main, "Next Term")
-        app.addItem(withTitle: "About Next Term", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        item(app, "About Next Term", #selector(showAbout(_:)), "", target: self) // the standard panel; "Supporter since …" for a supporter
         item(app, "Acknowledgements", #selector(showAcknowledgements(_:)), "", target: self)
         app.addItem(.separator())
         item(app, "Settings…", #selector(showSettings(_:)), ",", target: self)
