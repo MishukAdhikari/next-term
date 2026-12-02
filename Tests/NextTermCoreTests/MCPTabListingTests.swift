@@ -10,7 +10,8 @@ import Testing
         "tab_bar_position": 2, "question": "Allow edit?", "choices": ["Yes", "No"], "question_id": "q1", "you": true,
         "opened_by": "b2", "note": "Another agent started this tab: open no tabs unless the user asks you to, here.",
         "pinned": true, "needs_restart": true, "checkout": "/p", "sync": "same", "branch": "main", "worktree_offer": "offered",
-        "restored": ["action": "resumed", "reason": "update", "outcome": "a long sentence about what happened", "held_because": ["typed"]],
+        "restored": ["action": "applied", "reason": "update", "outcome": "agent_on_the_line", "line_held": true, "held_because": ["typed"],
+                     "state_before": "working", "interrupted": true, "note": "a long sentence about what happened"],
         "host": "web-1", "host_id": "h1", "login_prompt": true, "agent_version": "2.1.0", "model": "opus", "view": "chat",
         "herdr_agents": [["id": "a1/w1:p1", "pane": "w1:p1", "name": "codex", "agent": "codex", "state": "blocked", "workspace": "w1",
                           "tab": "t1", "focused": false, "question": "Run?", "question_id": "q2"]],
@@ -36,13 +37,15 @@ import Testing
         let concise = MCPTabListing.shaped(Self.answer, .concise)
         let tab = try firstTab(concise)
         for key in ["id", "title", "directory", "state", "program", "agent", "question", "choices", "question_id", "you", "opened_by",
-                    "note", "pinned", "needs_restart", "sync", "branch", "worktree_offer", "host", "login_prompt", "model", "view"] {
+                    "note", "pinned", "needs_restart", "sync", "branch", "worktree_offer", "host", "login_prompt", "model", "view",
+                    "tab_bar_position"] {
             #expect(tab[key] != nil, "\(key)")
         }
-        for key in ["command", "context", "tab_bar_position", "host_id", "agent_version", "checkout"] { #expect(tab[key] == nil, "\(key)") }
-        // A restored tab says what the restart did and why; a herdr agent keeps its id, pane, state and question.
+        for key in ["command", "context", "host_id", "agent_version", "checkout"] { #expect(tab[key] == nil, "\(key)") }
+        // A restored tab says what the restart did and why, and whether its line is held (send_to_tab refuses one);
+        // a herdr agent keeps its id, pane, state and question.
         let restored = try #require(tab["restored"] as? [String: Any])
-        #expect(Set(restored.keys) == ["action", "reason"])
+        #expect(Set(restored.keys) == ["action", "reason", "outcome", "line_held", "held_because"])
         let agent = try #require((tab["herdr_agents"] as? [[String: Any]])?.first)
         #expect(agent["id"] as? String == "a1/w1:p1" && agent["pane"] != nil && agent["question_id"] as? String == "q2")
         #expect(agent["workspace"] == nil && agent["tab"] == nil && agent["focused"] == nil)

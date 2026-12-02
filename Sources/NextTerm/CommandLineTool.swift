@@ -365,9 +365,10 @@ enum MCPBridge {
                     // The tool list and the instructions are where the hub shows: they wait for the plan (MCPBridgeHub.planWait
                     // at most), so the agent is told which of the user's servers it has, and has their tools.
                     let method = message["method"] as? String
+                    // The client's own name settles whether its direct tools are deferred (Claude Code) or loaded: kept by
+                    // the hub, so a session made after this (the app slow to answer) takes it too.
+                    if method == "initialize" { hub.adopt(clientName: MCPHubClient.clientName(message)) }
                     let session = method == "tools/list" || method == "initialize" ? hub.session : nil
-                    // The client's own name settles whether its direct tools are deferred (Claude Code) or loaded.
-                    if method == "initialize" { session?.adopt(clientName: MCPHubClient.clientName(message)) }
                     let instructions = MCPServer.instructions(inTab: inTab, offeringTabs: offering, hubServers: session?.serverNames ?? [],
                                                                   callOnly: session?.callOnlyNames ?? [])
                     if let response = MCPServer.respond(to: message, version: version, instructions: instructions,
@@ -486,13 +487,30 @@ final class MCPBridgeHub: @unchecked Sendable {
     private let lock = NSLock()
     private var made: MCPHubSession?
     private var terminate: DispatchSourceSignal?
+    /// The client `initialize` named, once it came (MCPHubClient): applied to the session whenever that is made.
+    private var clientName: String?
+    private var named = false
+    /// What the bridge asks the app as (`client`): Claude Code's from its environment, then from `initialize`'s word.
+    private let asking: Asking
+
+    /// The `client` the app is asked as, which `initialize` can change: later plans are made for the client it named.
+    final class Asking: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: String?
+        init(_ value: String?) { self.value = value }
+        var client: String? {
+            get { lock.lock(); defer { lock.unlock() }; return value }
+            set { lock.lock(); value = newValue; lock.unlock() }
+        }
+    }
 
     init(socket: String, version: String, environment: [String: String]) {
         // Where the agent works, for an agent outside Next Term's tabs: the app takes its tab's folder for one in a tab.
         let folder = FileManager.default.currentDirectoryPath
         // Claude Code's environment: the app plans for it as for a `claude` tab, whatever runs it (MCPHubClient).
-        let client = MCPHubClient.isClaudeCode(environment: environment) ? MCPHubClient.claude : nil
-        let fetch: MCPHubSession.Refresh = { Self.plan(socket: socket, folder: folder, client: client) }
+        let asking = Asking(MCPHubClient.isClaudeCode(environment: environment) ? MCPHubClient.claude : nil)
+        self.asking = asking
+        let fetch: MCPHubSession.Refresh = { Self.plan(socket: socket, folder: folder, client: asking.client) }
         let nxtrm = [Bundle.main.executablePath ?? CommandLine.arguments[0], "--cli"]
         // No list of the user's, no server (R17): the app isn't asked, and nothing waits. The file is made with the first
         // server the user adds (MCPHubScope.save); a project's list starts nothing until the user approves it, and that
@@ -534,18 +552,34 @@ final class MCPBridgeHub: @unchecked Sendable {
         }
         DispatchQueue.global(qos: .userInitiated).async {
             // Only an app that didn't answer leaves the catalog on: one that answered with no plan has no server here.
-            let asked = Self.ask(socket: socket, folder: folder, client: client)
+            let asked = Self.ask(socket: socket, folder: folder, client: asking.client)
             let session = MCPHubSession(plan: asked.plan, refresh: fetch, nxtrm: nxtrm, environment: environment, version: version,
                                         report: report, remote: remote, remember: remember, assumeActive: !asked.answered)
             self.lock.lock()
             self.made = session
+            let name = self.named ? self.clientName : nil
             self.lock.unlock()
+            // initialize came while the app was being asked: its word applies before the first tool list.
+            if let name { session.adopt(clientName: name) }
             if session.isActive {
                 self.stopOnTerminate()
                 session.warm(seconds: Self.warmWait)
             }
             self.ready.signal()
         }
+    }
+
+    /// What `initialize` said the client is: later asks for the plan go as that client, and the session takes it, now
+    /// or as it is made.
+    func adopt(clientName name: String?) {
+        guard let claude = MCPHubClient.isClaudeCode(clientName: name) else { return }
+        asking.client = claude ? MCPHubClient.claude : nil
+        lock.lock()
+        clientName = name
+        named = true
+        let session = made
+        lock.unlock()
+        session?.adopt(clientName: name)
     }
 
     /// The session, once the plan came or its wait ran out (then, one with no plan: the catalog stays out).

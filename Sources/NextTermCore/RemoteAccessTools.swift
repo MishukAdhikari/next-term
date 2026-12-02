@@ -44,7 +44,13 @@ public enum RemoteAccessTools {
                 half.contains { options[$0] }
             }
         }
-        return admitted.map { (tool: MCPServer.Tool) -> MCPServer.Tool in remote(tool, options: options) }
+        // Every tool the user let a connection have is kept loaded (`anthropic/alwaysLoad`): the door's set is small and
+        // picked by the user, and its instructions don't name tools for a client's tool search to find.
+        return admitted.map { (tool: MCPServer.Tool) -> MCPServer.Tool in
+            var listed = remote(tool, options: options)
+            listed.alwaysLoad = true
+            return listed
+        }
     }
 
     // MARK: remote schemas

@@ -102,11 +102,30 @@ public final class MCPHubSession: @unchecked Sendable {
     /// What `initialize` said the client is (MCPHubClient): Claude Code's session lists its direct tools deferred, any
     /// other's loaded, whatever the plan assumed. Call it before `tools` is first read; a client that gives no name
     /// leaves the plan as the app made it. Later plans (`renew`) are taken the same way.
+    /// A plan made loaded holds only the tools that fit the standard budget: for Claude Code the app is asked again
+    /// (`refresh`, which the bridge then makes as Claude Code's), so every server's tools are its direct tools.
     public func adopt(clientName: String?) {
         guard let claude = MCPHubClient.isClaudeCode(clientName: clientName) else { return }
         lock.lock()
         client = claude
-        let adopted = plan.adopted(deferring: claude)
+        let trimmed = claude && plan.deferred != true
+            && plan.servers.contains { (server: MCPHubPlan.Server) -> Bool in server.state == .ready && server.tools == nil && server.cachedTools != nil }
+        lock.unlock()
+        let fresh = trimmed ? refresh() : nil
+        lock.lock()
+        var base = plan
+        if var fresh {
+            // A server warmed in this session keeps the tools it listed, which the app's cached lists may not have yet.
+            for index in fresh.servers.indices where fresh.servers[index].tools == nil {
+                if let warmed = plan.server(named: fresh.servers[index].name), let tools = warmed.tools {
+                    fresh.servers[index].tools = tools
+                    fresh.servers[index].cachedTools = warmed.cachedTools
+                    fresh.servers[index].manifest = warmed.manifest
+                }
+            }
+            base = fresh
+        }
+        let adopted = base.adopted(deferring: claude)
         if adopted != plan {
             plan = adopted
             allot(adopted)

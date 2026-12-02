@@ -57,4 +57,29 @@ import Testing
         unnamed.adopt(clientName: nil)
         #expect(loaded(unnamed) == [true, true])
     }
+
+    /// A plan the app made loaded holds only the tools that fit the standard budget; Claude Code's word in initialize asks
+    /// the app again, so every server's tools are its direct tools, deferred.
+    @Test func claudeCodeNamedLateGetsEveryServersTools() {
+        var trimmed = Self.plan(servers: 3, tools: 30)
+        for index in 1..<3 {
+            trimmed.servers[index].tools = nil
+            trimmed.servers[index].cachedTools = 30
+        }
+        let asked = Asked()
+        let session = MCPHubSession(plan: trimmed, refresh: { asked.count += 1; return Self.plan(servers: 3, tools: 30) },
+                                    nxtrm: ["nxtrm"], environment: [:], version: "t")
+        func direct() -> [MCPServer.Tool] { session.tools.filter { (tool: MCPServer.Tool) -> Bool in MCPHubDirect.isDirectName(tool.name) } }
+        #expect(direct().count == 30)
+        session.adopt(clientName: "claude-code")
+        #expect(asked.count == 1)
+        #expect(direct().count == 90 && direct().allSatisfy { (tool: MCPServer.Tool) -> Bool in !tool.alwaysLoad })
+        #expect(session.callOnlyNames.isEmpty)
+        // Another client keeps the plan as made, without asking.
+        let other = MCPHubSession(plan: trimmed, refresh: { asked.count += 1; return nil }, nxtrm: ["nxtrm"], environment: [:], version: "t")
+        other.adopt(clientName: "codex-mcp-client")
+        #expect(asked.count == 1)
+    }
+
+    final class Asked: @unchecked Sendable { var count = 0 }
 }
