@@ -19,7 +19,8 @@ import Testing
         #expect(!watch.abandoned(now: start.addingTimeInterval(ApprovalSlot.unwatchedGrace - 1)))
         #expect(watch.abandoned(now: start.addingTimeInterval(ApprovalSlot.unwatchedGrace)))
         #expect(watch.checkAt == start.addingTimeInterval(ApprovalSlot.unwatchedGrace))
-        #expect(ApprovalSlot.unwatchedGrace <= 60, "well under the ten minutes a panel stayed")
+        #expect(ApprovalSlot.unwatchedGrace >= 90, "longer than an agent's slow next turn between polls")
+        #expect(ApprovalSlot.unwatchedGrace <= 180, "well under the ten minutes a panel stayed")
     }
 
     @Test func anAgentThatKeepsPollingKeepsItsRequest() {
@@ -127,5 +128,35 @@ extension ApprovalSlotTests {
         cancelled.attach(call)
         cancelled.leave(call, .cancelled, now: start)
         #expect(cancelled.abandoned(now: start.addingTimeInterval(1)))
+    }
+}
+
+extension ApprovalSlotTests {
+    /// A window the user is working in (unticking rows) is not closed under them: the grace starts again.
+    @Test func aWindowInUseIsPostponed() {
+        var watch = ApprovalWatch(unwatchedGrace: 120, cancelledGrace: 5)
+        let call = UUID()
+        watch.attach(call)
+        watch.leave(call, .answeredPending, now: start)
+        let later = start.addingTimeInterval(120)
+        #expect(watch.abandoned(now: later))
+        watch.postpone(now: later)
+        #expect(!watch.abandoned(now: later.addingTimeInterval(119)))
+        #expect(watch.abandoned(now: later.addingTimeInterval(120)))
+        // While a call waits there is nothing to postpone.
+        var waiting = ApprovalWatch()
+        waiting.attach(call)
+        waiting.postpone(now: start)
+        #expect(waiting.checkAt == nil)
+    }
+
+    /// A skill request waits for the user (no time limit), so a refusal naming it does not promise it closes by itself.
+    @Test func aHolderThatDoesNotCloseByItselfIsNotSaidTo() {
+        let skill = ApprovalSlot.Holder(title: "An agent asks to install a skill", requester: "the agent in the tab “claude”",
+                                        since: start, closesByItself: false)
+        let text = ApprovalSlot.busyText(skill, now: start.addingTimeInterval(10))
+        #expect(text.contains("“An agent asks to install a skill”"))
+        #expect(!text.contains("closes by itself"))
+        #expect(text.hasSuffix("then ask again."))
     }
 }

@@ -53,7 +53,7 @@ enum SkillsMCP {
         var holder: ApprovalSlot.Holder {
             let fallback = key.hasPrefix("remove:") ? "An agent asks to remove a skill" : "An agent asks to install a skill"
             let title = window?.window?.title ?? ""
-            return ApprovalSlot.Holder(title: title.isEmpty ? fallback : title, requester: requester, since: since)
+            return ApprovalSlot.Holder(title: title.isEmpty ? fallback : title, requester: requester, since: since, closesByItself: false)
         }
 
         init(key: String, asker: String, callerTab: UUID?, granted: Bool = false) {

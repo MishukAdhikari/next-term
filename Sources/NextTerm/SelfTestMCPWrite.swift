@@ -838,6 +838,10 @@ extension SelfTest {
         client.cancel(setupID)
         let setupClosed = await wait(8) { MCPSetupControl.window == nil && MCPImportControl.open == nil }
         _ = await setupCall.value
+        // The cancelled call's own connection ends too: its serve thread is answered, not left waiting until the quit.
+        let callsEnded = await wait(5) { MCPControlServer.shared.openCalls == 0 }
+        check(callsEnded, "approval slot: a cancelled apply_setup call's connection ends, freeing its thread",
+              "\(MCPControlServer.shared.openCalls) still open")
         let after = await client.asked("set_layout", ["sidebar": app.sidebarVisible ? "hidden" : "shown"], .decline) // nothing waits now
         check(setupClosed && Int(app.fontSize) != size && after.window != nil && after.text.contains("Declined on the Mac"),
               "approval slot: Esc on apply_setup closes its window within seconds and the next approval asks again", after.text)

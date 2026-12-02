@@ -20,6 +20,8 @@ final class MCPControlServer: @unchecked Sendable {
     private let calls = MCPCalls()
 
     var isRunning: Bool { listenSocket >= 0 }
+    /// Connections being served now (the self-test checks that a cancelled call's ends).
+    var openCalls: Int { calls.openCount }
 
     func start(path: String? = nil) {
         guard !isRunning else { return }

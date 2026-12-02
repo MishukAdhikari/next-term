@@ -119,6 +119,13 @@ public final class MCPCalls: @unchecked Sendable {
 
     public init() {}
 
+    /// How many connections are open now (accepted and not ended): a call whose caller hung up ends too.
+    public var openCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return calls.count
+    }
+
     /// A connection was accepted.
     public func begin(_ fd: Int32) -> Call {
         let call = Call(fd: fd)

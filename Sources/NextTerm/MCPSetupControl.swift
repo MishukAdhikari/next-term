@@ -116,7 +116,7 @@ enum MCPSetupControl {
             return reply(MCPImportControl.ok(MCPImportControl.status("declined", note), hiding: hiding))
         }
         if let open = MCPImportControl.open, open.key == key {
-            window?.present() // the same ask again (a new conversation in the same tab): its window comes to the front again
+            open.front?() // the same ask again (a new conversation in the same tab): its window comes to the front again
             return MCPImportControl.wait(open, reply: reply)
         }
         if let busy = MCPImportControl.busyReason() { return reply(MCPImportControl.ok(MCPImportControl.status("busy", busy), hiding: hiding)) }
@@ -159,7 +159,7 @@ enum MCPSetupControl {
                                      })
         window = setup
         setup.present()
-        MCPImportControl.closeLater(request) { setup.close() }
+        MCPImportControl.closeLater(request, front: { window?.present() }, inUse: { MCPImportControl.isInUse(window?.window) }) { setup.close() }
         MCPImportControl.wait(request, reply: reply)
     }
 

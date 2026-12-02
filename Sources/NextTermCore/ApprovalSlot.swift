@@ -16,17 +16,23 @@ public enum ApprovalSlot {
         /// Who asked, as the window names it.
         public var requester: String
         public var since: Date
+        /// Whether it closes by itself once its agent stops waiting (a write, import, undo or setup ask); a skill request
+        /// waits for the user.
+        public var closesByItself: Bool
 
-        public init(title: String, requester: String, since: Date) {
+        public init(title: String, requester: String, since: Date, closesByItself: Bool = true) {
             self.title = title
             self.requester = requester
             self.since = since
+            self.closesByItself = closesByItself
         }
     }
 
     /// How long a request may stay open with no call waiting on it, after its last call was answered `pending`, before
-    /// its window closes as given up: an agent that keeps waiting calls again with the request id within a second or two.
-    public static let unwatchedGrace: TimeInterval = 30
+    /// its window closes as given up. An agent that keeps waiting calls again with the request id after its next model
+    /// turn, which can take a while with a long context or when it first tells the user; two minutes covers that, and is
+    /// still far under the ten minutes a forgotten window used to stay. A window the user is working in is kept longer.
+    public static let unwatchedGrace: TimeInterval = 120
     /// The same after the agent cancelled its call (Esc in Claude Code) or its MCP connection closed.
     public static let cancelledGrace: TimeInterval = 5
 
@@ -34,8 +40,8 @@ public enum ApprovalSlot {
     public static func busyText(_ holder: Holder, now: Date) -> String {
         let title = holder.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return "Another approval is waiting for the user on the Mac: “\(title)”, asked by \(holder.requester) \(ago(holder.since, now: now)). "
-            + "Nothing was asked or changed. Ask the user to answer that window, then ask again; "
-            + "it also closes by itself once its agent stops waiting."
+            + "Nothing was asked or changed. Ask the user to answer that window, then ask again"
+            + (holder.closesByItself ? "; it also closes by itself once its agent stops waiting." : ".")
     }
 
     /// “just now”, “40 seconds ago”, “3 minutes ago”.
@@ -86,6 +92,12 @@ public struct ApprovalWatch: Sendable {
     public mutating func leave(_ call: UUID, _ how: Leaving, now: Date) {
         guard waiting.remove(call) != nil, waiting.isEmpty else { return }
         unwatched = (now, how == .cancelled ? cancelledGrace : unwatchedGrace)
+    }
+
+    /// The user is working in its window: the grace starts again from `now`, so the window does not close under them.
+    public mutating func postpone(now: Date) {
+        guard let current = unwatched, waiting.isEmpty else { return }
+        unwatched = (now, current.grace)
     }
 
     /// When to look again whether it was given up; nil while a call waits.

@@ -131,8 +131,9 @@ enum MCPWriteControl {
                         change: @escaping (_ approved: String, _ window: AgentApprovalWindow?) -> Void) {
         if case .preApprovedByGrant(let grant) = context.approval { return change("by grant \(grant)", nil) }
         if isStopped(context) { return reply(MCPControl.fail(stoppedText)) }
-        // One request at a time, an import, setup or skill request included: refused at once, naming the one waiting.
-        if let busy = ApprovalSlotHolder.busyText() { return reply(MCPControl.fail(busy)) }
+        // One request at a time, an import or setup request included: refused at once, naming the one waiting. A skill
+        // request, which has no time limit, does not count here (ApprovalSlotHolder).
+        if let busy = ApprovalSlotHolder.busyText(countingSkills: false) { return reply(MCPControl.fail(busy)) }
         let asking = Asking(asker: context.asker, holder: .init(title: ask.title, requester: context.who, since: Date()))
         pending = asking
         let request = AgentApprovalWindow.Request(title: ask.title, requester: context.who, agentWords: context.reason, details: ask.details,

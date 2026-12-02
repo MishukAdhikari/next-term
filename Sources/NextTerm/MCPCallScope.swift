@@ -48,14 +48,19 @@ enum MCPCallScope {
 
 /// The request that holds the one approval slot now (ApprovalSlot): a write tool's window, an import, undo or setup
 /// request, or a skill request. A request asked meanwhile is refused at once with `busyText`, naming it.
+///
+/// A skill request has no time limit (the user may be reviewing its files), so it never blocks the write tools'
+/// asks (`countingSkills: false`): a forgotten skill window would otherwise refuse every set_layout or settings_set.
 @MainActor
 enum ApprovalSlotHolder {
-    static func current() -> ApprovalSlot.Holder? {
+    static func current(countingSkills: Bool = true) -> ApprovalSlot.Holder? {
         if let pending = MCPWriteControl.pending { return pending.holder }
         if let open = MCPImportControl.open { return open.holder }
-        if let skill = SkillsMCP.open { return skill.holder }
+        if countingSkills, let skill = SkillsMCP.open { return skill.holder }
         return nil
     }
 
-    static func busyText() -> String? { current().map { ApprovalSlot.busyText($0, now: Date()) } }
+    static func busyText(countingSkills: Bool = true) -> String? {
+        current(countingSkills: countingSkills).map { ApprovalSlot.busyText($0, now: Date()) }
+    }
 }

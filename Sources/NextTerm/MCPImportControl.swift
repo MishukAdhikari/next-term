@@ -42,6 +42,10 @@ enum MCPImportControl {
         var watch: ApprovalWatch
         /// Closes its window as a decline (`closeLater` sets it).
         var close: (() -> Void)?
+        /// Brings its window to the front again, for the same ask asked again (`closeLater` sets it).
+        var front: (() -> Void)?
+        /// Whether the user is working in its window now: it is not given up under them (`abandonLater`).
+        var inUse: (() -> Bool)?
         /// It closed because its agent stopped waiting.
         var abandoned = false
 
@@ -328,7 +332,10 @@ enum MCPImportControl {
         if declined.contains(key) {
             return reply(ok(status("declined", "The user declined this earlier; it stays declined until Next Term quits."), hiding: hiding))
         }
-        if let open, open.key == key { return wait(open, reply: reply) }
+        if let open, open.key == key {
+            open.front?() // the same ask again (a new conversation in the same tab): its window comes to the front again
+            return wait(open, reply: reply)
+        }
         if let busy = busyReason() { return reply(ok(status("busy", busy), hiding: hiding)) }
         let request = Request(key: key, asker: asker, hiding: hiding, title: "An agent asks to import settings from \(prepared.found.name)", requester: who)
         requests[request.id] = request
@@ -348,7 +355,8 @@ enum MCPImportControl {
             MainActor.assumeIsolated { answered(request, outcome: outcome, asked: ticks, plan: prepared) }
         }
         ImportWindowController.shared.showAgentRequest(for: prepared.found, plan: prepared.raw, ask: windowAsk)
-        closeLater(request) { ImportWindowController.shared.endAgentRequest() }
+        closeLater(request, front: { ImportWindowController.shared.window?.orderFrontRegardless() },
+                   inUse: { Self.isInUse(ImportWindowController.shared.window) }) { ImportWindowController.shared.endAgentRequest() }
         wait(request, reply: reply)
     }
 
@@ -412,7 +420,10 @@ enum MCPImportControl {
         if declined.contains(key) {
             return reply(ok(status("declined", "The user declined this earlier; it stays declined until Next Term quits.")))
         }
-        if let open, open.key == key { return wait(open, reply: reply) }
+        if let open, open.key == key {
+            open.front?()
+            return wait(open, reply: reply)
+        }
         if let busy = busyReason() { return reply(ok(status("busy", busy))) }
         let title = "An agent asks to undo your import from \(last.source)"
         let request = Request(key: key, asker: asker, hiding: [], title: title, requester: who)
@@ -434,7 +445,7 @@ enum MCPImportControl {
                                          })
         request.approval = window
         window.present()
-        closeLater(request) { window.close() }
+        closeLater(request, front: { window.present() }, inUse: { Self.isInUse(window.window) }) { window.close() }
         wait(request, reply: reply)
     }
 
@@ -484,6 +495,8 @@ enum MCPImportControl {
             request.waiters.remove(at: index)
             request.watch.leave(token, .cancelled, now: Date())
             abandonLater(request)
+            // Answered, though its caller has gone: the socket call ends, so its thread and connection are freed.
+            reply(fail("The call was cancelled; the request stops waiting for it."))
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + answerWithin) {
             MainActor.assumeIsolated {
@@ -503,6 +516,11 @@ enum MCPImportControl {
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0, checkAt.timeIntervalSinceNow) + 0.05) {
             MainActor.assumeIsolated {
                 guard request.answer == nil, request.watch.abandoned(now: Date()) else { return }
+                // The user is working in the window (unticking rows): it waits for them, and is looked at again later.
+                if request.inUse?() == true {
+                    request.watch.postpone(now: Date())
+                    return abandonLater(request)
+                }
                 request.abandoned = true
                 request.close?()
             }
@@ -511,8 +529,10 @@ enum MCPImportControl {
 
     /// Closes a request left unanswered for `openFor` seconds, as a decline. `close` is also how it closes when its agent
     /// stops waiting (`abandonLater`).
-    static func closeLater(_ request: Request, close: @escaping () -> Void) {
+    static func closeLater(_ request: Request, front: (() -> Void)? = nil, inUse: (() -> Bool)? = nil, close: @escaping () -> Void) {
         request.close = close
+        request.front = front
+        request.inUse = inUse
         DispatchQueue.main.asyncAfter(deadline: .now() + openFor) {
             MainActor.assumeIsolated {
                 guard request.answer == nil else { return }
@@ -520,6 +540,12 @@ enum MCPImportControl {
                 close()
             }
         }
+    }
+
+    /// Whether the user is working in `window`: Next Term is in front and the window has the keyboard.
+    static func isInUse(_ window: NSWindow?) -> Bool {
+        guard let window else { return false }
+        return NSApp.isActive && window.isVisible && window.isKeyWindow
     }
 
     static func resolve(_ request: Request, _ answer: [String: Any]) {
