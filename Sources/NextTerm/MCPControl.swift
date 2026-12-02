@@ -369,6 +369,7 @@ enum MCPControl {
         case "read_tab":
             if let gone = MainActor.assumeIsolated({ CommandPaneAutoClose.closedAnswer(arguments["tab_id"]) }) { return reply(gone) }
             guard let tab = findTab(arguments["tab_id"]) else { return reply(fail("No tab with that id; list_tabs shows them.")) }
+            if arguments["last_command"] as? Bool == true { return readLastCommand(tab, reply: reply) }
             readTab(tab, lines: arguments["lines"] as? Int ?? 80, reply: reply)
         case "wait_for_tab":
             if let gone = MainActor.assumeIsolated({ CommandPaneAutoClose.closedAnswer(arguments["tab_id"]) }) { return reply(gone) }
@@ -593,6 +594,13 @@ enum MCPControl {
             info.merge(screenFields(tab, lines: min(2000, max(1, lines)))) { $1 }
             reply(ok(info))
         }
+    }
+
+    /// read_tab with `last_command`: the last command that finished, from the shell's prompt marks, instead of the screen.
+    private static func readLastCommand(_ tab: TerminalTab, reply: @escaping Reply) {
+        var info: [String: Any] = ["id": tab.id.uuidString.lowercased(), "state": state(tab)]
+        info.merge(CommandOutput.answer(tab.lastFinishedCommand(), mask: field)) { $1 }
+        reply(ok(info))
     }
 
     /// Done when the agent stops working (or the command ends). Input sent just before counts: the

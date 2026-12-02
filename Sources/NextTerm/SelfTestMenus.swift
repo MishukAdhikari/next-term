@@ -89,7 +89,8 @@ extension SelfTest {
         let view = tab.view
         view.selectNone()
         let plain = w.terminalMenu(for: tab, link: nil)
-        check(titles(plain) == ["Copy", "Paste", "Select All", "Clear", "Find…", "Split Right", "Split Down"],
+        check(titles(plain).filter { $0 != CommandOutput.noMarksLine } == ["Copy", "Paste", "Select All", "Copy Output", "Copy Command and Output",
+                                                                          "Select Output", "Clear", "Find…", "Split Right", "Split Down"],
               "menus: the terminal's menu", titles(plain).joined(separator: ", "))
         check(plain.items.first { $0.title == "Copy" }?.isEnabled == false, "menus: Copy is off with nothing selected")
         // Paste follows what is on the clipboard, read from a pasteboard of the self-test's own.
@@ -182,7 +183,8 @@ extension SelfTest {
         let top = view.getTerminal().buffer.yDisp
         view.selection.setSelection(start: Position(col: 0, row: top), end: Position(col: 11, row: top + 1))
         let menu = w.terminalMenu(for: tab, link: nil)
-        check(w.agentTab === agent && titles(menu).last == "Send Selection to Agent", "menus: Send Selection to Agent with a selection and an agent",
+        check(w.agentTab === agent && Array(titles(menu).suffix(2)) == ["Send Selection to Agent", "Send Command and Output to Agent"],
+              "menus: Send Selection to Agent with a selection and an agent, before Send Command and Output to Agent",
               titles(menu).joined(separator: ", "))
         agent.view.feed(text: "\u{1b}[?2004h") // the agent takes pastes, as agents do
         _ = run("Send Selection to Agent", in: menu)

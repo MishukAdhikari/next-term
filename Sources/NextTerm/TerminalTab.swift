@@ -630,12 +630,14 @@ final class NextTermView: LocalProcessTerminalView {
         guard let controller = window?.windowController as? TerminalWindowController,
               let tab = controller.tabs.first(where: { $0.view === self }) else { return super.menu(for: event) }
         var link: String?
+        var row: Int?
         if event.type == .rightMouseDown || event.type == .leftMouseDown { // a right-click, or a Control-click
             let point = convert(event.locationInWindow, from: nil)
             lastClickPoint = point // the row a traceback's line number is read from
             link = self.link(at: point)
+            row = invariantRow(at: point) // the command there, for Copy Output and the rest
         }
-        return controller.terminalMenu(for: tab, link: link)
+        return controller.terminalMenu(for: tab, link: link, row: row)
     }
 
     /// The link or path at `point` (in the view), as ⌘-click finds it: an OSC 8 hyperlink, or a URL or
@@ -1727,6 +1729,12 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
     /// command's own output is read, once, when it ends; nothing is typed in the shell.
     private var gitOutputStart: Int?
 
+    /// The commands the integration's marks told of, newest last (TerminalCommandOutput): what the rows can't say of one,
+    /// its line as typed, its exit status and its folder.
+    var commandRuns: [CommandRun] = []
+    /// The recent commands as last read, and what the rows were then (TerminalCommandOutput.recentCommands).
+    var recentCommandsCache: (key: CommandRowsKey, value: RecentCommands?)?
+
     private func gitCommandEnded(_ code: Int32) {
         guard let start = gitOutputStart else { return }
         gitOutputStart = nil
@@ -2275,6 +2283,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             pendingServingStart = (lastTextRow() ?? 0) + 1
             gitOutputStart = remote == nil && GitOutput.isGitCommand(expanded ?? line) ? pendingServingStart : nil
             noteEcho(line, expanded: expanded)
+            commandRunStarted(line)
             status.commandStarted(line, expanded: expanded, at: Self.now)
             sessionsMayHaveEnded()
             // An agent starting here: one installed since the last look along PATH is added for its next start.
@@ -2283,6 +2292,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             if ["gemini", "gemini-cli", "qwen", "qwen-code"].contains(status.program) { AppDelegate.shared.enableAgentIDEModes() }
         case .commandFinished(let code):
             onCommandMark?(event)
+            commandRunEnded(code)
             ghost.commandEnded(yours: runEnded(exit: code))
             ownLine = nil
             history.prompted(at: Self.now)

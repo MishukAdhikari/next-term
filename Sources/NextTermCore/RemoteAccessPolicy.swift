@@ -376,7 +376,7 @@ public enum RemoteAccessPolicy {
             }
         }
         // A string read only in part says so, however short masking made it. A cut selection says so already.
-        if tally.cut, notes.isEmpty { notes.append(capNote(tool)) }
+        if tally.cut, notes.isEmpty { notes.append(capNote(tool, shaped)) }
         if tally.count > 0 { shaped = counted(shaped, tally.count) }
         return capped(shaped, notes: notes, tool: tool)
     }
@@ -542,10 +542,12 @@ public enum RemoteAccessPolicy {
         return object
     }
 
-    /// What a cut result says about reading the rest.
-    static func capNote(_ tool: String) -> String {
+    /// What a cut result says about reading the rest. read_tab's `last_command` reads no lines, so asking for fewer won't help.
+    static func capNote(_ tool: String, _ value: Any? = nil) -> String {
         let lead = "Cut to fit 64,000 characters"
         switch tool {
+        case "read_tab" where (value as? [String: Any])?["last_command"] != nil:
+            return "\(lead): the command's output keeps its end. To read all of it remotely, run it again with its output sent to a file and read_file it."
         case "read_tab": return "\(lead): the screen's first lines are left out. Ask for fewer lines."
         case "wait_for_tab": return "\(lead): the screen's first lines are left out. read_tab can ask for fewer lines."
         case "read_file": return "\(lead), so the text stops before end_line. Ask again with a smaller limit."
@@ -564,7 +566,7 @@ public enum RemoteAccessPolicy {
         var value = notes.isEmpty ? value : noted(value, notes)
         var text = MCPServer.json(value)
         guard text.unicodeScalars.count > cap else { return text }
-        let cutNote = capNote(tool)
+        let cutNote = capNote(tool, value)
         value = noted(value, notes.contains(cutNote) ? notes : notes + [cutNote])
         let keepEnd = keepsEnd(tool)
         // A second round only when the first cut every string to nothing, and then only to find that out.

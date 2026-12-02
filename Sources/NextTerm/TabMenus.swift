@@ -67,7 +67,8 @@ extension TerminalWindowController {
 
     /// The terminal's right-click menu. The pane clicked takes the keyboard first, as a click there would,
     /// so the menu acts where you clicked. `link`: the link or path under the pointer.
-    func terminalMenu(for tab: TerminalTab, link: String?) -> NSMenu {
+    /// `row`: the scroll-invariant row clicked, for the command there (TerminalCommandOutput); else the last one.
+    func terminalMenu(for tab: TerminalTab, link: String?, row: Int? = nil) -> NSMenu {
         show(tab)
         let view = tab.view
         let menu = NSMenu()
@@ -82,6 +83,9 @@ extension TerminalWindowController {
         menu.addCommand("Copy", "copy:", enabled: selected) { view.copy(view) }
         menu.addCommand("Paste", "paste:", enabled: pasteable) { view.paste(view) }
         menu.addCommand("Select All", "selectAll:") { view.selectAll(nil) }
+        menu.addItem(.separator())
+        let lookup = tab.command(at: row) // read once, for these items and Send Command and Output to Agent
+        addCommandItems(to: menu, for: tab, lookup: lookup)
         if tab.ghost.isShowing {
             menu.addItem(.separator())
             menu.addCommand("Forget This Suggestion", "forgetSuggestion:") { tab.ghost.forget() }
@@ -100,9 +104,15 @@ extension TerminalWindowController {
             menu.addItem(.separator())
             menu.addCommand("Show as Chat", "toggleLiveChat:") { group.paneView(tab).setChat(shown: true) } // plan 041
         }
-        if selected, agentTab != nil {
+        // Send Command and Output to Agent only to another tab's agent: the agent in this tab would get its own screen back.
+        let sendsSelection = selected && agentTab(receivingFrom: tab) != nil
+        let sendsCommand = agentTab(receivingFrom: tab).map { $0 !== tab } ?? false
+        if sendsSelection || sendsCommand {
             menu.addItem(.separator())
-            menu.addCommand("Send Selection to Agent", "sendToAgent:") { [weak self] in self?.sendSelection(of: tab) }
+            if sendsSelection {
+                menu.addCommand("Send Selection to Agent", "sendToAgent:") { [weak self] in self?.sendSelection(of: tab) }
+            }
+            if sendsCommand { addSendCommandItem(to: menu, for: tab, lookup: lookup) }
         }
         return menu
     }
@@ -137,13 +147,18 @@ extension TerminalWindowController {
     /// Send to Agent from a terminal: the text selected in `tab`, typed into the agent's prompt as a quote it
     /// reads as output. Enter is left to you. Up to 200 lines (16 KB), as for code from the editor.
     func sendSelection(of tab: TerminalTab) {
-        guard let window, let text = tab.view.getSelection(), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return NSSound.beep()
-        }
+        guard let text = tab.view.getSelection() else { return NSSound.beep() }
+        sendTerminalText(text, from: tab, what: "The selection is", instead: "Select less, or copy it.")
+    }
+
+    /// Terminal text from `tab` typed into the agent's prompt as a quote (Send Selection to Agent, Send Command and Output
+    /// to Agent). `what` names it where it is too long ("The selection is"), and `instead` says what to do then.
+    func sendTerminalText(_ text: String, from tab: TerminalTab, what: String, instead: String) {
+        guard let window, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return NSSound.beep() }
         guard !AgentPrompt.isTooLargeToInline(text) else {
             let alert = NSAlert()
-            alert.messageText = "The selection is too long to send"
-            alert.informativeText = "Send to Agent types up to \(AgentPrompt.maxInlineLines) lines (16 KB) of terminal text. Select less, or copy it."
+            alert.messageText = "\(what) too long to send"
+            alert.informativeText = "Send to Agent types up to \(AgentPrompt.maxInlineLines) lines (16 KB) of terminal text. \(instead)"
             return alert.beginSheetModal(for: window)
         }
         guard let agent = agentTab(receivingFrom: tab) else { return noAgentAlert().beginSheetModal(for: window) }

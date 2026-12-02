@@ -122,6 +122,8 @@ enum HerdrMCP {
             case .success(let pair): found = pair
             }
             switch tool {
+            case "read_tab" where arguments["last_command"] as? Bool == true: // a herdr pane has no prompt marks Next Term reads
+                reply(ok(CommandOutput.answer(.noMarks).merging(["id": target.id]) { $1 }))
             case "read_tab": readTab(found.ref, found.agent, lines: arguments["lines"] as? Int ?? 80, reply: reply)
             case "wait_for_tab": waitFor(found.ref, arguments, reply: reply)
             case "send_to_tab": sendToTab(found.ref, found.agent, arguments, reply: reply)
