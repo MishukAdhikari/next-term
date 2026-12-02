@@ -68,7 +68,7 @@ enum MCPSetupControl {
         guard let importAsked = asked.importAsked else {
             return ask(asked, layout: layout, importing: nil, asker: asker, who: who, reply: reply)
         }
-        MCPImportControl.prepare(importAsked, caller: caller) { result in
+        func prepared(_ result: Result<MCPImportControl.Prepared, MCPToolError>) {
             switch result {
             case .failure(let error): reply(MCPImportControl.fail(error.text))
             case .success(let prepared):
@@ -81,6 +81,10 @@ enum MCPSetupControl {
                     ask(asked, layout: layout, importing: ImportPart(prepared: prepared, selection: selection), asker: asker, who: who, reply: reply)
                 }
             }
+        }
+        let scope = MCPCallScope.current // the import is read off the main thread: its agent's cancel still reaches the ask
+        MCPImportControl.prepare(importAsked, caller: caller) { result in
+            MCPCallScope.resume(scope) { prepared(result) }
         }
     }
 
@@ -111,9 +115,12 @@ enum MCPSetupControl {
             let note = "The user cancelled this earlier; it stays cancelled until Next Term quits."
             return reply(MCPImportControl.ok(MCPImportControl.status("declined", note), hiding: hiding))
         }
-        if let open = MCPImportControl.open, open.key == key { return MCPImportControl.wait(open, reply: reply) }
+        if let open = MCPImportControl.open, open.key == key {
+            open.front?() // the same ask again (a new conversation in the same tab): its window comes to the front again
+            return MCPImportControl.wait(open, reply: reply)
+        }
         if let busy = MCPImportControl.busyReason() { return reply(MCPImportControl.ok(MCPImportControl.status("busy", busy), hiding: hiding)) }
-        let request = MCPImportControl.Request(key: key, asker: asker, hiding: hiding)
+        let request = MCPImportControl.Request(key: key, asker: asker, hiding: hiding, title: AgentSetupWindow.title, requester: who)
         MCPImportControl.requests[request.id] = request
 
         var ticked = Set(rows.map(\.id))
@@ -142,17 +149,17 @@ enum MCPSetupControl {
                                      },
                                      cancel: {
                                          UpdateHolds.shared.close(decision)
-                                         MCPImportControl.declined.insert(key)
+                                         if !request.closedUnanswered { MCPImportControl.declined.insert(key) }
                                          let minutes = Int(MCPImportControl.openFor / 60)
-                                         let note = request.timedOut
-                                             ? "No answer on the Mac within \(minutes) minutes, so the window closed and nothing changed."
+                                         let note = request.abandoned ? ApprovalSlot.abandonedNote
+                                             : request.timedOut ? "No answer on the Mac within \(minutes) minutes, so the window closed and nothing changed."
                                              : "Cancelled on the Mac; nothing changed. It stays cancelled until Next Term quits."
                                          MCPImportControl.resolve(request, MCPImportControl.status("declined", note))
                                          window = nil
                                      })
         window = setup
         setup.present()
-        MCPImportControl.closeLater(request) { setup.close() }
+        MCPImportControl.closeLater(request, front: { window?.present() }, inUse: { MCPImportControl.isInUse(window?.window) }) { setup.close() }
         MCPImportControl.wait(request, reply: reply)
     }
 

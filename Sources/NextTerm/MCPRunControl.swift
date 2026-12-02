@@ -79,7 +79,7 @@ extension MCPWriteControl {
                       command: command, approveTitle: "Run")
         // Asked on the Mac under any policy: a grant lets a connection change things, not start what the user runs.
         let asked = Context(caller: caller, approval: .askOnMac, reason: context.reason, asker: context.asker, who: context.who,
-                            projects: context.projects, isRemote: context.isRemote)
+                            projects: context.projects, isRemote: context.isRemote, call: context.call)
         let started = TerminalTab.now
         approve(ask, asked, reply: reply) { _, window in
             window?.finish()

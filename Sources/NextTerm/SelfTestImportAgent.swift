@@ -180,8 +180,8 @@ extension SelfTest {
             meanwhile = await importRawCall("settings_set", ["values": ["soft_wrap": !app.softWrap]])
             importButton(window, "Don’t Ask Again")?.performClick(nil)
         }
-        check(meanwhile.isError && meanwhile.text.contains("Another change is waiting"),
-              "import tools: another write tool waits while an import request is open", meanwhile.text)
+        check(meanwhile.isError && meanwhile.text.contains("Another approval is waiting") && meanwhile.text.contains("An agent asks to import settings"),
+              "import tools: another write tool is refused at once while an import request is open, naming it", meanwhile.text)
         let afterStop = await importToolCall("apply_import", ["source": "nt-agent-editor", "items": ["set:softWrap"]])
         let settingsAfter = await importRawCall("settings_set", ["values": ["soft_wrap": !app.softWrap]])
         check(stopped.json["status"] as? String == "declined" && afterStop.json["status"] as? String == "stopped" && window.agentAsk == nil

@@ -341,6 +341,8 @@ enum MCPBridge {
         let progressEvery = MCPProgress.interval
         #endif
         let progress = MCPProgress.Tickers(every: progressEvery, send: send)
+        // The agent's cancel shuts its call's socket down, so a request waiting on the Mac for it stops waiting (MCPCallCancels).
+        let cancels = MCPCallCancels()
         let hub = MCPBridgeHub(socket: socket, version: version, environment: environment)
         while let line = readLine(strippingNewline: true) {
             guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
@@ -351,15 +353,18 @@ enum MCPBridge {
             let messages = (object as? [[String: Any]]) ?? [(object as? [String: Any]) ?? [:]]
             for message in messages {
                 progress.cancel(message) // notifications/cancelled: that call's progress stops
+                cancels.cancel(message) // and its socket to the app closes
                 if message["method"] as? String == "tools/call" {
+                    let cancel = cancels.begin(message)
                     // Calls can take long (wait_for_tab): answer pings and other calls meanwhile. One that carries a
                     // progress token gets progress until its answer is sent (MCPProgress).
                     progress.answer(message, in: calls) {
+                        defer { cancels.end(cancel) }
                         // Only a catalog or direct tool's call waits for the hub's plan; Next Term's own go to the app as they did.
                         let called = MCPBridgeHub.toolName(message)
                         let session = MCPHubCatalog.isCatalogTool(called) || MCPHubDirect.isDirectName(called) ? hub.session : nil
                         return MCPServer.respond(to: message, version: version, extra: session?.tools ?? [],
-                                                 callExtra: { session?.call($0, $1) ?? [:] }, call: { forward($0, $1, socket: socket) })
+                                                 callExtra: { session?.call($0, $1) ?? [:] }, call: { forward($0, $1, socket: socket, cancel: cancel) })
                     }
                 } else {
                     // The tool list and the instructions are where the hub shows: they wait for the plan (MCPBridgeHub.planWait
@@ -396,15 +401,18 @@ enum MCPBridge {
     /// One tool call through the app's socket. While Next Term restarts (its socket refuses, or a connection ends with no
     /// answer), a tool that only reads is tried again for about 20 seconds, and one that changes anything fails at once
     /// (MCPServer.retryDelay, KTD17).
-    static func forward(_ tool: String, _ arguments: [String: Any], socket path: String) -> MCPServer.CallResult {
+    /// A call the agent cancelled (`cancel`) is not tried again: its answer goes to no one.
+    static func forward(_ tool: String, _ arguments: [String: Any], socket path: String,
+                        cancel: MCPCallCancels.Handle? = nil) -> MCPServer.CallResult {
         // When a try first found Next Term restarting: the retries are counted from then.
         var restartedAt: Date?
         while true {
             let failure: MCPServer.SocketFailure
-            switch attempt(tool, arguments, socket: path) {
+            switch attempt(tool, arguments, socket: path, cancel: cancel) {
             case .success(let result): return result
             case .failure(let failed): failure = failed
             }
+            if cancel?.isCancelled == true { return MCPServer.CallResult(text: "The agent cancelled this call.", isError: true) }
             if failure.meansRestarting && restartedAt == nil { restartedAt = Date() }
             let elapsed = restartedAt.map { (since: Date) -> TimeInterval in Date().timeIntervalSince(since) } ?? 0
             let restarting = restartedAt != nil
@@ -424,14 +432,19 @@ enum MCPBridge {
     }
 
     /// One try: the app's answer, or how the socket failed. `wait`: how long the answer may take (the tool's own by default).
+    /// `cancel`: the call's handle, which shuts this try's socket down when the agent cancels the call.
     static func attempt(_ tool: String, _ arguments: [String: Any], socket path: String,
-                        wait: TimeInterval? = nil) -> Result<MCPServer.CallResult, MCPServer.SocketFailure> {
+                        wait: TimeInterval? = nil, cancel: MCPCallCancels.Handle? = nil) -> Result<MCPServer.CallResult, MCPServer.SocketFailure> {
         let fd: Int32
         switch connect(path) {
         case .success(let connected): fd = connected
         case .failure(let failure): return .failure(failure)
         }
-        defer { close(fd) }
+        defer {
+            cancel?.release()
+            close(fd)
+        }
+        if let cancel, !cancel.use(fd) { return .failure(.endedWithoutAnswer) }
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         let waitSeconds = tool == "wait_for_tab" ? Double(min(300, arguments["timeout_seconds"] as? Int ?? 50)) : (MCPServer.tool(named: tool)?.timeout ?? 30)

@@ -123,9 +123,11 @@ final class AgentSetupWindow: NSWindowController, NSWindowDelegate {
     /// Shows the window in front without taking the keyboard; bounces the Dock icon if Next Term is not the active app.
     func present() {
         guard let window else { return }
+        // Like AgentApprovalWindow: above other apps' windows, in front even while Next Term is not the active app.
+        window.level = .floating
         window.layoutIfNeeded()
         window.center()
-        window.orderFront(nil)
+        window.orderFrontRegardless()
         WaitingApprovals.note(window) // Go to Next Agent Needing You visits it
         if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
     }

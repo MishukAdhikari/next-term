@@ -37,6 +37,8 @@ enum MCPWriteControl {
         let projects: MCPProjects
         /// Whether the remote door asks (`requester` was given).
         let isRemote: Bool
+        /// The socket call it runs for (MCPCallScope), so an ask closes when its agent cancels the call; nil for the remote door.
+        var call: UUID? = nil
     }
 
     static func call(_ tool: String, _ arguments: [String: Any], caller: TerminalTab?, approval: MCPApproval, requester: String?,
@@ -68,7 +70,8 @@ enum MCPWriteControl {
         let projects = MCPProjects(open: AppDelegate.shared.controllers.compactMap { $0.project }, preferred: preferred)
         let asker = Self.asker(connection: connection, requester: requester, caller: caller)
         return Context(caller: caller, approval: approval, reason: arguments["reason"] as? String, asker: asker,
-                       who: requester ?? SkillsMCP.describe(caller), projects: projects, isRemote: requester != nil)
+                       who: requester ?? SkillsMCP.describe(caller), projects: projects, isRemote: requester != nil,
+                       call: MCPCallScope.current)
     }
 
     /// Who Don’t Ask Again stops (here and in SkillsMCP): a remote connection by its grant id
@@ -84,11 +87,18 @@ enum MCPWriteControl {
     /// A change waiting for the user.
     final class Asking {
         let asker: String
+        /// What the window asks and who asks, for a refusal that names it (ApprovalSlot.busyText).
+        let holder: ApprovalSlot.Holder
         var window: AgentApprovalWindow?
         var answered = false
         var timedOut = false
+        /// Its agent stopped waiting: the call was cancelled, or its connection closed.
+        var abandoned = false
 
-        init(asker: String) { self.asker = asker }
+        init(asker: String, holder: ApprovalSlot.Holder) {
+            self.asker = asker
+            self.holder = holder
+        }
     }
 
     /// The change the user is asked about now.
@@ -121,11 +131,10 @@ enum MCPWriteControl {
                         change: @escaping (_ approved: String, _ window: AgentApprovalWindow?) -> Void) {
         if case .preApprovedByGrant(let grant) = context.approval { return change("by grant \(grant)", nil) }
         if isStopped(context) { return reply(MCPControl.fail(stoppedText)) }
-        // One request at a time, an import request included.
-        if pending != nil || MCPImportControl.open != nil {
-            return reply(MCPControl.fail("Another change is waiting for the user's answer on the Mac; nothing changed. Try again once it is answered."))
-        }
-        let asking = Asking(asker: context.asker)
+        // One request at a time, an import or setup request included: refused at once, naming the one waiting. A skill
+        // request, which has no time limit, does not count here (ApprovalSlotHolder).
+        if let busy = ApprovalSlotHolder.busyText(countingSkills: false) { return reply(MCPControl.fail(busy)) }
+        let asking = Asking(asker: context.asker, holder: .init(title: ask.title, requester: context.who, since: Date()))
         pending = asking
         let request = AgentApprovalWindow.Request(title: ask.title, requester: context.who, agentWords: context.reason, details: ask.details,
                                                   approveTitle: ask.approveTitle, stopTitle: "Don’t Ask Again", command: ask.command)
@@ -140,10 +149,18 @@ enum MCPWriteControl {
             if pending === asking { pending = nil }
             if stop { stopped.insert(asking.asker) }
             let seconds = Int(answerWithin)
-            reply(MCPControl.fail(asking.timedOut ? "No answer on the Mac within \(seconds) seconds, so nothing changed." : "Declined on the Mac; nothing changed."))
+            let why = asking.abandoned ? ApprovalSlot.abandonedNote
+                : asking.timedOut ? "No answer on the Mac within \(seconds) seconds, so nothing changed." : "Declined on the Mac; nothing changed."
+            reply(MCPControl.fail(why))
         })
         asking.window = window
         window.present()
+        // The agent cancelled its call (Esc) or went: the window closes at once and the slot is free.
+        MCPCallScope.onCancel(context.call) {
+            guard !asking.answered else { return }
+            asking.abandoned = true
+            window.close() // a close is a decline
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + answerWithin) {
             MainActor.assumeIsolated {
                 guard !asking.answered else { return }

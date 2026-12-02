@@ -225,7 +225,7 @@ public struct BuiltInSkill: Sendable, Equatable {
 
         ## How to answer
 
-        1. Say what you are about to change, then change what you can, in as few asks as you can. Count a change as made only when Next Term's answer says so; when the user declines or doesn't answer, say that.
+        1. Say what you are about to change, then change what you can, in as few asks as you can. Count a change as made only when Next Term's answer says so; when the user declines or doesn't answer, say that. Next Term asks one thing on the Mac at a time: a request made while another waits is refused at once (busy), naming the window that waits; tell the user to answer that window, then ask again, never in a loop. An ask you stop waiting on (you cancel the call, or don't call again with its request_id) closes by itself within about two minutes (seconds once you cancel the call).
         2. For the rest, `show_settings` with its tab (general, editor, terminal, notifications, keys, import, skills, mcp, tasks or secrets), so it is open in front of the user.
         3. Answer with one table, the key first, of what the user asked about:
 
