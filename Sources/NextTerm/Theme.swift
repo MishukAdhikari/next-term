@@ -282,7 +282,33 @@ enum Theme {
     static func editorFont(size: CGFloat) -> NSFont { font(family: Preferences.editorFontFamily, size: size) }
 
     /// The terminal's face: the family chosen in Settings › Terminal, else the one above.
-    static func terminalFont(size: CGFloat) -> NSFont { font(family: Preferences.terminalFontFamily, size: size) }
+    /// With the bundled symbols font after it, for the prompt icons the face lacks (SymbolFallback).
+    static func terminalFont(size: CGFloat) -> NSFont {
+        withSymbols(font(family: Preferences.terminalFontFamily, size: size))
+    }
+
+    /// `font` with the symbols font in its cascade list; read from the app the first time, and `font` as it is
+    /// when the file is not there.
+    static func withSymbols(_ font: NSFont) -> NSFont {
+        SymbolFallback.font(font as CTFont, cascade: SymbolFallback.cascade(from: symbolsFontURL), styles: terminalStyles) as NSFont
+    }
+
+    /// The bold, italic and bold italic SwiftTerm makes from the terminal's face, as it makes them.
+    static func terminalStyles(_ font: CTFont) -> [CTFont] {
+        let traits: [NSFontTraitMask] = [.boldFontMask, .italicFontMask, [.boldFontMask, .italicFontMask]]
+        return traits.map { NSFontManager.shared.convert(font as NSFont, toHaveTrait: $0) as CTFont }
+    }
+
+    /// Contents/Resources/Fonts in the app; the source tree's copy for `swift run`. Only a path: nothing is read here.
+    static let symbolsFontURL: URL? = {
+        let candidates = [
+            Bundle.main.resourceURL?.appendingPathComponent("Fonts"),
+            URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appendingPathComponent("Resources/Fonts"),
+        ]
+        return candidates.compactMap { $0?.appendingPathComponent(SymbolFallback.fileName) }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
+    }()
 
     /// A chosen family's regular face (its nearest one when it has no regular weight), or the default face
     /// when none is chosen or the family is no longer installed. Safe off the main thread (notebooks lay out

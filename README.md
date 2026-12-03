@@ -666,7 +666,9 @@ Terminal emulation by [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) (M
 permissive licence ([list](Resources/Highlighting/GRAMMARS.md)). File icons from the
 [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT), whose icons
 draw on Pictogrammers' Material Design Icons and Google's Material Symbols (Apache 2.0), rendered with
-[SwiftDraw](https://github.com/swhitty/SwiftDraw) (zlib).
+[SwiftDraw](https://github.com/swhitty/SwiftDraw) (zlib). Prompt icons the terminal's font lacks come from the symbols-only
+[Nerd Font](https://github.com/ryanoasis/nerd-fonts) (MIT; its icon sets each under their own licence, listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ## License
 

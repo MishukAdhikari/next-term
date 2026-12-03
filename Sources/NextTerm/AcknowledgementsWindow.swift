@@ -11,8 +11,9 @@ final class AcknowledgementsWindowController: NSWindowController {
         Next Term is free software under the MIT License. It includes SwiftTerm (MIT), code from libsixel (MIT), \
         Unicode data (Unicode License v3), shiki-swift (MIT) with Oniguruma (BSD-2-Clause), TextMate grammars under \
         their own permissive licences, Material Icon Theme (MIT; icons from Pictogrammers MDI and Google Material \
-        Symbols, Apache-2.0) and SwiftDraw (Zlib). Product and technology logos are trademarks of their owners and \
-        are used only to identify file types.
+        Symbols, Apache-2.0), SwiftDraw (Zlib) and the Symbols Nerd Font for prompt icons (MIT; its icon sets under \
+        MIT, Apache-2.0, CC BY 4.0, SIL OFL 1.1 and the Unlicense). Product and technology logos are trademarks of \
+        their owners and are used only to identify file types and tools.
         """
 
     let textView = NSTextView()
@@ -76,7 +77,7 @@ extension SelfTest {
         AcknowledgementsWindowController.show()
         let shown = AcknowledgementsWindowController.shared
         let text = shown?.textView.string ?? ""
-        check(shown?.window?.isVisible == true && text.contains("SwiftTerm (MIT)") && text.contains("trademarks of their owners"),
+        check(shown?.window?.isVisible == true && text.contains("SwiftTerm (MIT)") && text.contains("Symbols Nerd Font") && text.contains("trademarks of their owners"),
               "acknowledgements: the window shows the components, their licences and the trademark note", String(text.prefix(80)))
         shown?.close()
     }
