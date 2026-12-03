@@ -194,21 +194,22 @@ extension SelfTest {
     }
 
     /// A prompt from the far side of ssh, tmux or herdr: the pty here is raw, so only the screen says. A stand-in for ssh
-    /// (`sh`, named as the relay) puts the tty raw and shows sudo's prompt, as ssh does with the far side's; ordinary
+    /// (`bash`, named as the relay) puts the tty raw and shows sudo's prompt, as ssh does with the far side's; ordinary
     /// output with the word in it first, which must not count.
     private static func macKeysRelayedPromptChecks(_ tab: TerminalTab, active: Bool) async {
         let view = tab.view
-        SecureKeyboard.relayStandIn = "sh"
+        SecureKeyboard.relayStandIn = "bash"
         defer { SecureKeyboard.relayStandIn = nil }
         let script = "stty raw -echo; printf 'the password: line is only output\\r\\n'; sleep 1; printf '[sudo] password for ann: '; "
             + "dd bs=1 count=1 >/dev/null 2>&1; printf '\\r\\nrelay-done\\r\\n'; stty sane"
-        view.send(txt: "sh -c \(ShellQuote.quote(script))\r")
+        view.send(txt: "/bin/bash -c \(ShellQuote.quote(script))\r")
         let outputOnly = await wait(3) { tab.screenTail(3).contains { $0.contains("is only output") } }
         let quietFirst = outputOnly && !SecureKeyboard.asksForPassword(view)
         let asked = await wait(5) { SecureKeyboard.asksForPassword(view) }
         SecureKeyboard.update()
         check(quietFirst && asked, "mac keys R19: a password prompt on the screen behind ssh counts (output that only mentions one does not)",
-              "output \(outputOnly), quiet \(quietFirst), asks \(asked), line \(tab.screenTail(1).first ?? "")")
+              "output \(outputOnly), quiet \(quietFirst), asks \(asked), screen \(SecureKeyboard.showsPasswordPrompt(view)), front "
+                + "\(ProcessInspector.processName(tcgetpgrp(view.process.childfd)) ?? "none"), line \(tab.screenTail(1).first ?? "")")
         if active, NSApp.isActive {
             check(SecureKeyboard.isOn && SecureKeyboard.isAutomatic, "mac keys R19: at a prompt from the far side of ssh, Secure Keyboard Entry is on by itself",
                   "on \(SecureKeyboard.isOn)")
