@@ -25,6 +25,7 @@ extension SelfTest {
         await macKeysSecureChecks(tab, window: window)
         macKeysServicesChecks(tab)
         await macKeysOptionCommandOChecks(c, tab: tab, window: window)
+        await macKeysAgentNewlineChecks(c, window: window, proj: proj)
         c.requestClose(tab)
         await endSheets(over: window, with: .alertFirstButtonReturn)
     }
@@ -219,6 +220,45 @@ extension SelfTest {
         SecureKeyboard.update()
         check(ended && !SecureKeyboard.isOn, "mac keys R19: once the relayed password line is submitted, it goes off again",
               "ended \(ended), on \(SecureKeyboard.isOn)")
+    }
+
+    /// ⇧↩ and ⌥↩ in a terminal tab where an agent runs (a stand-in `claude` that keeps the bytes it reads, raw): Esc
+    /// Return each, its prompt's new line; ↩ alone still a Return.
+    private static func macKeysAgentNewlineChecks(_ c: TerminalWindowController, window: NSWindow, proj: URL) async {
+        let fm = FileManager.default
+        let base = canonicalPath(NSTemporaryDirectory()) + "/nt-mackeys-newline-\(getpid())"
+        let bin = base + "/bin", out = base + "/read.bin"
+        try? fm.removeItem(atPath: base)
+        try? fm.createDirectory(atPath: bin, withIntermediateDirectories: true)
+        try? "#!/bin/sh\nstty raw -echo\nprintf 'stand-in agent ready\\r\\n'\nexec cat > \(ShellQuote.quote(out))\n"
+            .write(toFile: bin + "/claude", atomically: true, encoding: .utf8)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin + "/claude")
+        let savedChat = LiveChatView.isOn
+        LiveChatView.isOn = false
+        let tab = c.addTab(directory: proj.path)
+        defer {
+            let group = tcgetpgrp(tab.view.process.childfd)
+            if group > 0, group != tab.view.process.shellPid { kill(-group, SIGTERM) }
+            LiveChatView.isOn = savedChat
+            c.requestClose(tab)
+            try? fm.removeItem(atPath: base)
+        }
+        guard await wait(20, { tab.status.integrated }) else { return check(false, "mac keys ⇧↩: a tab's shell starts") }
+        tab.view.send(txt: ShellQuote.quote(bin + "/claude") + "\r")
+        guard await wait(10, { tab.status.running && tab.status.kind == .agent && tab.screenTail(3).contains { $0.contains("stand-in agent ready") } }) else {
+            return check(false, "mac keys ⇧↩: the stand-in agent runs in the tab", "kind \(tab.status.kind), running \(tab.status.running)")
+        }
+        guard await bringToFront(window) else { return note("mac keys ⇧↩: skipped, \(notFrontmost(window))") }
+        c.show(tab)
+        window.makeFirstResponder(tab.view)
+        pressKey(window, code: 36, .shift) // ⇧↩
+        pressKey(window, code: 36, .option) // ⌥↩
+        pressKey(window, code: 36, []) // ↩
+        let expected: [UInt8] = [0x1B, 0x0D, 0x1B, 0x0D, 0x0D]
+        let read = await wait(3) { (fm.contents(atPath: out).map { [UInt8]($0) } ?? []) == expected }
+        let got: [UInt8] = fm.contents(atPath: out).map { [UInt8]($0) } ?? []
+        check(read, "mac keys ⇧↩: ⇧↩ and ⌥↩ reach an agent in a terminal tab as Esc Return (its new line), ↩ as Return",
+              got.map { String(format: "%02x", $0) }.joined(separator: " "))
     }
 
     // MARK: R20

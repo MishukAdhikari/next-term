@@ -104,6 +104,27 @@ extension SelfTest {
         check(await wait(2) { window.firstResponder === composer } && composer.string == "draft",
               "mac keys R12: Escape again goes back to the composer, the draft kept")
         composer.string = ""
+
+        // ⌘+ and ⌘− in the chat: its conversation and composer grow and shrink with the text size, at once.
+        let savedSize = app.fontSize
+        defer { if app.fontSize != savedSize { app.setFontSize(savedSize) } }
+        func shownSize() -> CGFloat {
+            guard let storage = conversation.textStorage, storage.length > 0 else { return 0 }
+            return (storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize ?? 0
+        }
+        func composerSize() -> CGFloat { composer.font?.pointSize ?? 0 }
+        _ = await bringToFront(window)
+        window.makeFirstResponder(composer)
+        let before = shownSize(), composerBefore = composerSize()
+        pressKey(window, code: 24, .command) // ⌘= (View › Bigger, as ⌘+)
+        let grew = await wait(3) { shownSize() > before && composerSize() > composerBefore }
+        check(grew && app.fontSize == savedSize + 1, "mac keys chat: ⌘+ makes the chat's text bigger (the conversation and the composer)",
+              "conversation \(before) → \(shownSize()), composer \(composerBefore) → \(composerSize()), size \(app.fontSize); "
+                + keyRoute("increaseFontSize:"))
+        pressKey(window, code: 27, .command) // ⌘−
+        let shrank = await wait(3) { shownSize() == before && composerSize() == composerBefore }
+        check(shrank && app.fontSize == savedSize, "mac keys chat: ⌘− makes it smaller again",
+              "conversation \(shownSize()), composer \(composerSize()), size \(app.fontSize)")
     }
 }
 #endif

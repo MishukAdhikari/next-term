@@ -444,6 +444,20 @@ final class LiveChatView: NSView {
     private(set) var builds = 0
     #endif
 
+    /// ⌘+, ⌘− or ⌘0 changed the text size: the conversation, the composer and the rows under them take it at once.
+    func applyTextSize() {
+        let sizes = Self.sizes
+        let secondary = CGFloat(sizes.secondary)
+        planRow.font = .monospacedDigitSystemFont(ofSize: secondary, weight: .regular)
+        working.font = .systemFont(ofSize: secondary)
+        workingTail.font = .monospacedSystemFont(ofSize: secondary, weight: .regular)
+        elsewhere.font = .systemFont(ofSize: secondary)
+        usageLine.font = .monospacedDigitSystemFont(ofSize: secondary, weight: .regular)
+        changesPill.font = .monospacedDigitSystemFont(ofSize: secondary, weight: .regular)
+        composer.applyTextSize(CGFloat(sizes.body))
+        refresh()
+    }
+
     /// The transcript from the feed's items, then the state rows.
     func refresh() {
         stale = false

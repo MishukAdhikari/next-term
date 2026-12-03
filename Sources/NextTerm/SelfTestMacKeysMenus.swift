@@ -23,6 +23,50 @@ extension SelfTest {
         await macKeysChangeChecks(c, window: window, proj: proj)
         await macKeysStandardItemChecks(c, window: window, proj: proj)
         await macKeysMoveTabChecks(c, window: window, proj: proj)
+        await macKeysMoveResizeChecks(window)
+    }
+
+    /// Window › Move & Resize (macOS's own items, in the Window menu Next Term hands it): each moves a project window
+    /// as it does any Mac window. Left and Right halves, Fill, and Return to Previous Size, the window's frame put back
+    /// after.
+    private static func macKeysMoveResizeChecks(_ window: NSWindow) async {
+        guard let windows = NSApp.windowsMenu, let screen = window.screen else { return check(false, "mac keys Move & Resize: a Window menu") }
+        windows.update()
+        guard let move = windows.items.first(where: { $0.submenu != nil && $0.title.contains("Move") && $0.title.contains("Resize") })?.submenu else {
+            return note("mac keys Move & Resize: SKIPPED, this macOS adds no Move & Resize to the Window menu")
+        }
+        move.update()
+        guard await bringToFront(window) else { return note("mac keys Move & Resize: skipped, \(notFrontmost(window))") }
+        let saved = window.frame
+        defer { window.setFrame(saved, display: true) }
+        let area = screen.visibleFrame
+        func item(_ title: String) -> NSMenuItem? {
+            move.items.first { $0.title == title && $0.action != nil }
+        }
+        func press(_ title: String) -> Bool {
+            guard let item = item(title), let index = move.items.firstIndex(of: item) else { return false }
+            move.performActionForItem(at: index)
+            return true
+        }
+        func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) <= 24 }
+        let titles = move.items.map(\.title).filter { !$0.isEmpty }
+        // Left: the left half of the screen (a margin between tiles, if the Mac keeps one, allowed).
+        guard press("Left") else { return check(false, "mac keys Move & Resize: the submenu has Left", titles.joined(separator: ", ")) }
+        let left = await wait(3) { near(window.frame.minX, area.minX) && near(window.frame.width, area.width / 2) && near(window.frame.height, area.height) }
+        check(left, "mac keys Move & Resize: Window › Move & Resize › Left puts a project window on the screen's left half",
+              "frame \(window.frame), screen \(area)")
+        if press("Right") {
+            let right = await wait(3) { near(window.frame.maxX, area.maxX) && near(window.frame.width, area.width / 2) }
+            check(right, "mac keys Move & Resize: Right puts it on the right half", "frame \(window.frame), screen \(area)")
+        }
+        if press("Fill") {
+            let fill = await wait(3) { near(window.frame.width, area.width) && near(window.frame.height, area.height) }
+            check(fill, "mac keys Move & Resize: Fill fills the screen", "frame \(window.frame), screen \(area)")
+        }
+        if press("Return to Previous Size") {
+            let back = await wait(3) { !(near(window.frame.width, area.width) && near(window.frame.height, area.height)) }
+            check(back, "mac keys Move & Resize: Return to Previous Size undoes it", "frame \(window.frame)")
+        }
     }
 
     static func macKeys8Checks(_ c: TerminalWindowController, proj: URL) async {

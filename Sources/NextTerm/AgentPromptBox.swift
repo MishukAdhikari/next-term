@@ -106,7 +106,7 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.font = .systemFont(ofSize: 13)
+        textView.font = .systemFont(ofSize: CGFloat(LiveChatView.sizes.body)) // the chat's body size, as ⌘+ and ⌘− set it
         textView.textColor = Theme.system(.text)
         textView.delegate = self
         textView.owner = self
@@ -839,6 +839,16 @@ final class AgentPromptBox: NSView, NSTextViewDelegate {
         send.isEnabled = ready || stop
         send.contentTintColor = stop ? Theme.system(.label) : (ready ? Theme.system(.accent) : Theme.system(.tertiaryLabel))
         textView.needsDisplay = true
+    }
+
+    /// ⌘+ and ⌘−: the chat's body size, the box as tall as its lines.
+    func applyTextSize(_ size: CGFloat) {
+        guard textView.font?.pointSize != size else { return }
+        let font = NSFont.systemFont(ofSize: size)
+        textView.font = font
+        textView.typingAttributes[.font] = font
+        fitHeight()
+        needsDisplay = true
     }
 
     /// One to eight lines tall, then the box scrolls.

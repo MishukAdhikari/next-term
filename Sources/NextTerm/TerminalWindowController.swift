@@ -465,6 +465,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
             if self.ghosts.handle(event, in: view) { return true }
             // The text-editing keys first: Settings may give one of them a key the prompt jumps use.
             if Self.sendTextEditing(event, in: view) { return true }
+            if self.sendAgentNewline(event, in: view) { return true }
             if TerminalPromptKeys.handle(event, in: view) { return true }
             if Self.swallowsOptionCommandO(event) { return true }
             return TerminalLookUp.handle(event, in: view)
@@ -2892,6 +2893,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         let font = Theme.terminalFont(size: AppDelegate.shared.terminalFontSize)
         for tab in tabs { tab.view.font = font }
         editorArea.applyFont()
+        // The chats follow the editor's size (LiveChatView.sizes): each takes the new one now, not at its next update.
+        for tab in tabs { paneView(of: tab)?.liveChat?.applyTextSize() }
         // The session picker follows the chat's sizes while it shows (plan 050 R34).
         if sessionsPanelMade, sessionsPanel.isVisible { sessionsPanel.applySizes() }
     }
