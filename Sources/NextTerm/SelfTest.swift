@@ -715,7 +715,7 @@ enum SelfTest {
               "a self-test's tabs read its own zsh config, never the user's", "test config \(ownConfig): " + zdotTab.screenTail(4).joined(separator: " | "))
         c.remove(zdotTab)
         #if DEBUG
-        // One part on the project set up so far (NEXTTERM_SELFTEST_ONLY=gitAndViewKeys, filePolish, safety, composerButtons, messageQueue, imagePaste, import, rollback, places, held, closeWorktree, moveTab, worktreeStrip, worktrees, markdown, markdownPreview, mcpWrite, parallel (with scrollback), skills, notifications, services, runGroup, localModels, secrets, agentSession, mcpHub, mcpHubSettings, mcpHubOAuth (only when asked), opencode, tasks, welcome, tabList, terminalPosition, completion, ghostText, textEditing, gitRefresh, clicks, mouse, remote, mcp, newTerminal, cellSnap, projectColor, windowNav, windowColumn, hints, settingsSections, commandW, menus, agentsSettings, agentScratch, layoutPicker, copyOutput or database), for its own failures
+        // One part on the project set up so far (NEXTTERM_SELFTEST_ONLY=gitAndViewKeys, filePolish, safety, composerButtons, messageQueue, imagePaste, import, rollback, places, held, closeWorktree, moveTab, worktreeStrip, worktrees, markdown, markdownPreview, mcpWrite, parallel (with scrollback), skills, notifications, services, runGroup, localModels, secrets, agentSession, mcpHub, mcpHubSettings, mcpHubOAuth (only when asked), opencode, tasks, welcome, tabList, terminalPosition, completion, ghostText, textEditing, gitRefresh, clicks, mouse, remote, mcp, newTerminal, cellSnap, projectColor, windowNav, windowColumn, hints, settingsSections, commandW, menus, agentsSettings, agentScratch, layoutPicker, copyOutput, nerdSymbols or database), for its own failures
         // without the whole run's 25 minutes.
         switch ProcessInfo.processInfo.environment["NEXTTERM_SELFTEST_ONLY"] {
         case "gitAndViewKeys": return await gitAndViewKeyChecks(c, proj: proj)
@@ -821,6 +821,7 @@ enum SelfTest {
         case "macKeys7": return await macKeys7Checks(c, proj: proj) // Edit's spelling menus, Duplicate, Save As, Revert, Print, ⌃↩, F7, the ⌥ alternates
         case "macKeys8": return await macKeys8Checks(c, proj: proj) // the shortcut recorder's rules, the commit sheet's ⌘↩, Secrets › Delete…'s keys
         case "copyOutput": return await copyOutputChecks(c, proj: proj) // Copy Output, Copy Command and Output, ⇧⌘A, Send to Agent, read_tab's last_command
+        case "nerdSymbols": return await nerdSymbolsChecks(c, proj: proj) // prompt icons drawn from the bundled symbols font, not LastResort
         case "database": // the SQLite viewer and the data head view: their cells, the value pane, editing a SQLite file
             await databaseChecks(c, proj: proj)
             await databaseCellChecks(c, proj: proj)

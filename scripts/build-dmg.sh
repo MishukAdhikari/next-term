@@ -54,6 +54,9 @@ cp -R .build/arm64-apple-macosx/release/SwiftTerm_SwiftTerm.bundle "$APP/Content
 cp -R Resources/Highlighting "$APP/Contents/Resources/Highlighting"
 # File icons: Material Icon Theme (MIT), packed by scripts/update-icons.py.
 cp -R Resources/Icons "$APP/Contents/Resources/Icons"
+# The symbols-only Nerd Font (MIT and the icon sets' own licences, in THIRD_PARTY_NOTICES.md): the terminal's fallback
+# for prompt icons its font lacks. Never installed; the terminal opens it the first time it makes its font (Theme.swift).
+cp -R Resources/Fonts "$APP/Contents/Resources/Fonts"
 # nxtrm, the command line tool (on PATH in Next Term's tabs; Shell > Install Command Line Tool for others).
 mkdir -p "$APP/Contents/Resources/bin"
 cp scripts/nxtrm "$APP/Contents/Resources/bin/nxtrm"
