@@ -3,7 +3,8 @@ import NextTermCore
 import Quartz
 
 // The project sidebar from the keyboard: View › Focus Project Sidebar (⇧⌘E) gives the file tree the keyboard, keeping its
-// selection; Escape (or Tab) there gives it back to where it came from. Once the tree has it, Finder's keys work: Space
+// selection; Escape (or Tab) there gives it back to where it came from. The tree is also the first stop of the window's
+// Tab / Shift-Tab loop (WindowKeyLoop): reached that way, Tab and Shift-Tab go on along the loop. Once the tree has it, Finder's keys work: Space
 // shows the selected files in Quick Look and closes it again, ↩ renames, ⌘↓ opens, ⌘⌫ moves to the Trash, typing a name
 // selects its row, and View › Show Hidden Files (⇧⌘.) lists what the tree leaves out.
 
@@ -30,6 +31,7 @@ extension ProjectSidebarView {
     func takeKeyboard(from: NSResponder?) -> Bool {
         guard let window, !isHiddenOrHasHiddenAncestor, !showsNoProject else { return false }
         keyboardCameFrom.from = Self.returnable(from, besides: self)
+        keyboardCameFrom.byLoop = false
         if outline.selectedRow < 0, outline.numberOfRows > 0 {
             let first: Int = (0..<outline.numberOfRows).first { outline.item(atRow: $0) is FileNode } ?? 0
             outline.selectRowIndexes(IndexSet(integer: first), byExtendingSelection: false)
@@ -37,6 +39,29 @@ extension ProjectSidebarView {
         guard window.makeFirstResponder(outline) else { return false }
         if outline.selectedRow >= 0 { outline.scrollRowToVisible(outline.selectedRow) }
         return true
+    }
+
+    /// The tree as a stop of the window's Tab loop: showing, with rows, in a window with a project.
+    var loopableTree: SidebarOutlineView? {
+        guard window != nil, !isHiddenOrHasHiddenAncestor, !showsNoProject, !outline.isHiddenOrHasHiddenAncestor,
+              outline.numberOfRows > 0 else { return nil }
+        return outline
+    }
+
+    /// The window's Tab loop reached the tree: it takes the keyboard as ⇧⌘E gives it, and Tab goes on along the loop.
+    func takeKeyboard(fromLoop: Bool) -> Bool {
+        guard takeKeyboard(from: nil) else { return false }
+        keyboardCameFrom.byLoop = fromLoop
+        return true
+    }
+
+    /// Tab or Shift-Tab in the tree: on along the window's loop when the loop brought the keyboard here, else back where
+    /// it came from (as Escape).
+    func tabOut(backwards: Bool) {
+        if SidebarQuickLook.shared.isShown(for: outline) { SidebarQuickLook.shared.close() }
+        guard keyboardCameFrom.byLoop, let window else { return giveKeyboardBack() }
+        keyboardCameFrom.byLoop = false
+        if !WindowKeyLoop.move(in: window, from: outline, forward: !backwards) { giveKeyboardBack() }
     }
 
     /// Escape in the tree: Quick Look first when it shows the tree's files (one press, one layer), then the keyboard back
@@ -74,6 +99,8 @@ extension ProjectSidebarView {
 /// Where the keyboard was before the tree took it: kept weakly, per sidebar.
 final class KeyboardOrigin {
     weak var from: NSResponder?
+    /// The window's Tab loop gave the tree the keyboard (WindowKeyLoop): Tab goes on along it.
+    var byLoop = false
 }
 
 /// Quick Look for the file tree: one panel for the app (QLPreviewPanel's), showing the selected files of the tree that

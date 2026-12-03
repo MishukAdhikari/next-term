@@ -36,6 +36,23 @@ final class TerminalWindow: NSWindow {
         return made
     }
 
+    // Tab and Shift-Tab from a view that passes them on: the window's own loop, the file tree first (WindowKeyLoop).
+    override func selectNextKeyView(_ sender: Any?) {
+        if !WindowKeyLoop.move(in: self, from: nil, forward: true) { super.selectNextKeyView(sender) }
+    }
+
+    override func selectPreviousKeyView(_ sender: Any?) {
+        if !WindowKeyLoop.move(in: self, from: nil, forward: false) { super.selectPreviousKeyView(sender) }
+    }
+
+    override func selectKeyView(following view: NSView) {
+        if !WindowKeyLoop.move(in: self, from: view, forward: true) { super.selectKeyView(following: view) }
+    }
+
+    override func selectKeyView(preceding view: NSView) {
+        if !WindowKeyLoop.move(in: self, from: view, forward: false) { super.selectKeyView(preceding: view) }
+    }
+
     /// macOS names its tab bar item "Show Tab Bar" or "Hide Tab Bar" each time it checks it: here it is the project
     /// tabs' (plan 032), beside the terminal's own tab settings in View.
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -63,6 +80,14 @@ final class TerminalWindow: NSWindow {
         if event.type == .keyDown, event.keyCode == 48 /* Tab */,
            event.modifierFlags.intersection([.command, .option, .control]) == .control {
             onControlTab?(event.modifierFlags.contains(.shift))
+            return
+        }
+        // Tab or Shift-Tab in a read-only text view (a Markdown Preview, a diff, a cell's value): AppKit's text view does
+        // nothing with it there, so the window's loop moves the keyboard on (WindowKeyLoop). The chat keeps its own.
+        if event.type == .keyDown, event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+           let text = firstResponder as? NSTextView, !text.isEditable, !text.isFieldEditor, !(text is ChatTextView),
+           !(text is PromptTextView), !text.hasMarkedText(),
+           WindowKeyLoop.move(in: self, from: text, forward: !event.modifierFlags.contains(.shift)) {
             return
         }
         // A key pressed in a terminal: you are at that tab yourself (SwiftTerm's keyDown cannot be overridden).
@@ -3372,7 +3397,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         sidebar.lookForRunTools() // a tool the Run group offered may have been installed since
         sidebar.lookForServiceTools() // so may a model server the Services group offered
         sidebar.checkServicePorts() // a local service may have started or stopped meanwhile
-        if let view = activeTab?.view, window?.firstResponder !== view, !(window?.firstResponder is NSTextView), !terminalCollapsed {
+        // The file tree keeps the keyboard it had (back from Quick Look, or another window).
+        if let view = activeTab?.view, window?.firstResponder !== view, !(window?.firstResponder is NSTextView),
+           !(window?.firstResponder is SidebarOutlineView), !terminalCollapsed {
             window?.makeFirstResponder(view)
         }
     }

@@ -1,5 +1,6 @@
 import AppKit
 import NextTermCore
+import Quartz
 
 #if DEBUG
 /// Reaching things by keyboard, the real keys pressed (NSApp.sendEvent) with each surface in front and Keyboard navigation
@@ -117,9 +118,78 @@ extension SelfTest {
         check(await wait(3) { listsHidden() == before } && Preferences.showsHiddenFiles == saved, "mac keys R7: ⇧⌘. again hides it")
         if Preferences.showsHiddenFiles != saved { AppDelegate.shared?.toggleHiddenFiles(nil) }
 
+        await macKeysTabLoopChecks(c, window: window, tab: tab, folder: folder)
+
         c.editorArea.closeAll()
         if !wasVisible, c.isSidebarVisible { c.toggleProjectSidebar(nil) }
         window.makeFirstResponder(tab.view)
+    }
+
+    /// The window's Tab loop: from a view that passes Tab on (a Markdown file's Preview), Shift-Tab reaches the file tree
+    /// and Tab from there goes on along the loop; Tab in a terminal stays the shell's and in the editor indents.
+    private static func macKeysTabLoopChecks(_ c: TerminalWindowController, window: NSWindow, tab: TerminalTab, folder: URL) async {
+        let sidebar = c.sidebar
+        // The window in front with the keyboard, Quick Look's panel from the checks above out of the way.
+        if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible { panel.orderOut(nil) }
+        guard await bringToFront(window), await wait(3, { NSApp.keyWindow === window }) else {
+            return note("mac keys tab loop: skipped, \(notFrontmost(window)); key \(String(describing: NSApp.keyWindow))")
+        }
+        let notes = folder.appendingPathComponent("notes-keys.md")
+        try? "# Notes\n\nSome text.\n".write(to: notes, atomically: true, encoding: .utf8)
+        c.openFile(notes)
+        guard let editor = c.editorArea.activeEditor, editor.document.path == canonicalPath(notes.path), let strip = editor.readingStrip else {
+            return check(false, "mac keys tab loop: a Markdown file opens with its Preview control")
+        }
+        strip.chatButton.performClick(nil)
+        guard let reading = editor.reading, await wait(2, { window.firstResponder === reading.textView }) else {
+            return check(false, "mac keys tab loop: the Preview takes the keyboard", "\(String(describing: window.firstResponder))")
+        }
+        let stops = WindowKeyLoop.stops(in: window)
+        check(stops.first === sidebar.outline && stops.contains { $0 === reading.textView },
+              "mac keys tab loop: the file tree is the first stop of the window's loop, the Preview one of the others",
+              stops.map { String(describing: type(of: $0)) }.joined(separator: ", "))
+        // Shift-Tab, as many times as there are stops at most, reaches the tree.
+        var presses = 0
+        while window.firstResponder !== sidebar.outline, presses < stops.count {
+            pressKey(window, code: 48, .shift)
+            presses += 1
+            await pause(0.1)
+        }
+        check(window.firstResponder === sidebar.outline && presses == 1,
+              "mac keys tab loop: Shift-Tab from the Preview gives the file tree the keyboard",
+              "presses \(presses), responder \(String(describing: window.firstResponder))")
+        pressKey(window, code: 48, [])
+        check(await wait(2) { window.firstResponder === reading.textView },
+              "mac keys tab loop: Tab in the tree reached by the loop goes on to the Preview", "\(String(describing: window.firstResponder))")
+        // ⇧⌘E then Tab: back where the keyboard came from, as before.
+        pressKey(window, code: 14, [.command, .shift])
+        _ = await wait(2) { window.firstResponder === sidebar.outline }
+        pressKey(window, code: 48, [])
+        check(await wait(2) { window.firstResponder === reading.textView },
+              "mac keys tab loop: after ⇧⌘E, Tab in the tree gives the keyboard back where it came from",
+              "\(String(describing: window.firstResponder))")
+
+        // The editor keeps Tab: it indents.
+        strip.terminalButton.performClick(nil)
+        window.makeFirstResponder(editor.textView)
+        editor.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        let before = editor.textView.string
+        pressKey(window, code: 48, [])
+        await pause(0.2)
+        check(window.firstResponder === editor.textView && editor.textView.string != before,
+              "mac keys tab loop: Tab in the code editor still indents, the keyboard stays there",
+              "responder \(String(describing: window.firstResponder)), editable \(editor.textView.isEditable), changed \(editor.textView.string != before)")
+        if editor.textView.string != before { editor.textView.undoManager?.undo() }
+
+        // The terminal keeps Tab: it goes to the shell.
+        c.show(tab)
+        window.makeFirstResponder(tab.view)
+        pressKey(window, code: 48, [])
+        await pause(0.2)
+        check(window.firstResponder === tab.view, "mac keys tab loop: Tab in a terminal stays the shell's, the keyboard stays there",
+              "\(String(describing: window.firstResponder))")
+        tab.view.send(txt: "\u{3}")
+        try? FileManager.default.removeItem(at: notes)
     }
 
     private static func escape3(_ window: NSWindow) { pressKey(window, code: 53, []) }
