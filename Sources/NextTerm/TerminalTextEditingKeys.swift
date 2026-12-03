@@ -16,3 +16,19 @@ extension TerminalWindowController {
         return true
     }
 }
+
+extension TerminalWindowController {
+    /// ⇧↩ or ⌥↩ in a terminal where an agent runs: Esc Return, its prompt's new line (AgentNewlineKey).
+    func sendAgentNewline(_ event: NSEvent, in view: NextTermView) -> Bool {
+        guard event.keyCode == 36 || event.keyCode == 76, view.acceptsInput, !view.hasMarkedText() else { return false }
+        let flags = event.modifierFlags
+        let agent = tabs.first { $0.view === view }.map { $0.status.running && $0.status.kind == .agent } ?? false
+        guard let bytes = AgentNewlineKey.bytes(isReturn: true, shift: flags.contains(.shift), option: flags.contains(.option),
+                                                command: flags.contains(.command), control: flags.contains(.control),
+                                                kittyKeyboard: !view.getTerminal().keyboardEnhancementFlags.isEmpty,
+                                                agentInFront: agent) else { return false }
+        view.selectNone()
+        view.send(data: bytes[...])
+        return true
+    }
+}

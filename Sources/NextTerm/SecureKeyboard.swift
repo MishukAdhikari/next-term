@@ -1,6 +1,8 @@
 import AppKit
 import Carbon.HIToolbox
 import Darwin
+import NextTermCore
+import SwiftTerm
 
 extension Preferences {
     /// Next Term › Secure Keyboard Entry, as Terminal.app has it: while Next Term is the app in front, no other app can
@@ -13,9 +15,10 @@ extension Preferences {
 
 /// Secure Keyboard Entry (R19): on while Next Term is active and the menu toggle is on, and on by itself while the
 /// terminal with the keyboard waits for a password (its pty reads a line without echoing it: sudo, ssh, `read -s`), as
-/// iTerm2 does. Off whenever Next Term is not the app in front, so no other app's text field is held by it. Only a
-/// prompt this Mac's pty reads counts: ssh asking for its own password does, but `sudo` on the far side of ssh, or
-/// anything inside tmux or herdr, reads a pty there while the one here stays raw, so those need the menu toggle.
+/// iTerm2 does. Off whenever Next Term is not the app in front, so no other app's text field is held by it. A prompt
+/// from the far side of ssh, or from anything inside tmux or herdr, reads a pty there while the one here stays raw: with
+/// one of those in front of the tab, the screen is read instead, and the cursor's line alone counts when it is the
+/// prompt alone (PasswordPrompt). Once the password line is submitted the cursor leaves it and secure input goes off.
 /// R19, settled in the plan.
 @MainActor
 enum SecureKeyboard {
@@ -53,12 +56,49 @@ enum SecureKeyboard {
     static var terminalInFront: NextTermView? { NSApp.keyWindow?.firstResponder as? NextTermView }
 
     /// Whether `view`'s program reads a line with echo off: a password prompt. A program drawing its own screen (an
-    /// agent, vim) reads keys raw, with ICANON off, and is not one.
+    /// agent, vim) reads keys raw, with ICANON off, and is not one. With ssh, tmux or herdr in front, whose pty here is
+    /// raw whatever the far side asks, the prompt on the screen counts instead (`showsPasswordPrompt`).
     static func asksForPassword(_ view: NextTermView) -> Bool {
         guard view.acceptsInput, let process = view.process, process.running, process.childfd >= 0 else { return false }
         var modes = termios()
         guard tcgetattr(process.childfd, &modes) == 0 else { return false }
-        return modes.c_lflag & tcflag_t(ECHO) == 0 && modes.c_lflag & tcflag_t(ICANON) != 0
+        if modes.c_lflag & tcflag_t(ECHO) == 0 && modes.c_lflag & tcflag_t(ICANON) != 0 { return true }
+        guard relaysPrompts(process.childfd) else { return false }
+        return showsPasswordPrompt(view)
+    }
+
+    /// ssh, tmux, herdr or the like in front of the tab's pty: what asks for a password reads another pty than this one.
+    private static func relaysPrompts(_ fd: Int32) -> Bool {
+        let group = tcgetpgrp(fd)
+        guard group > 0, let name = ProcessInspector.processName(group) else { return false }
+        #if DEBUG
+        if relayStandIn == name { return true }
+        #endif
+        return PasswordPrompt.relays.contains(name)
+    }
+
+    #if DEBUG
+    /// For the self-test: a local program that stands in for ssh (its name), so a prompt on the screen counts.
+    static var relayStandIn: String?
+    #endif
+
+    /// The cursor's line is a password prompt and nothing else (PasswordPrompt), with the view at the bottom.
+    static func showsPasswordPrompt(_ view: NextTermView) -> Bool {
+        guard !view.canScroll || view.scrollPosition >= 1 else { return false }
+        let terminal = view.getTerminal()
+        let cursor = terminal.getCursorLocation()
+        guard let line = terminal.getLine(row: cursor.y) else { return false }
+        let column = min(cursor.x, terminal.cols)
+        var left = line.screenText(trimRight: false, endCol: column)
+        let right = column < terminal.cols ? line.screenText(trimRight: false, startCol: column) : ""
+        var row = cursor.y
+        var current = line
+        while current.isWrapped, row > 0, left.count < 400, let previous = terminal.getLine(row: row - 1) {
+            left = previous.screenText(trimRight: false) + left
+            current = previous
+            row -= 1
+        }
+        return PasswordPrompt.isAsking(left: left, right: right)
     }
 
     static func update() {

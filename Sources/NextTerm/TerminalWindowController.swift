@@ -36,6 +36,23 @@ final class TerminalWindow: NSWindow {
         return made
     }
 
+    // Tab and Shift-Tab from a view that passes them on: the window's own loop, the file tree first (WindowKeyLoop).
+    override func selectNextKeyView(_ sender: Any?) {
+        if !WindowKeyLoop.move(in: self, from: nil, forward: true) { super.selectNextKeyView(sender) }
+    }
+
+    override func selectPreviousKeyView(_ sender: Any?) {
+        if !WindowKeyLoop.move(in: self, from: nil, forward: false) { super.selectPreviousKeyView(sender) }
+    }
+
+    override func selectKeyView(following view: NSView) {
+        if !WindowKeyLoop.move(in: self, from: view, forward: true) { super.selectKeyView(following: view) }
+    }
+
+    override func selectKeyView(preceding view: NSView) {
+        if !WindowKeyLoop.move(in: self, from: view, forward: false) { super.selectKeyView(preceding: view) }
+    }
+
     /// macOS names its tab bar item "Show Tab Bar" or "Hide Tab Bar" each time it checks it: here it is the project
     /// tabs' (plan 032), beside the terminal's own tab settings in View.
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -63,6 +80,14 @@ final class TerminalWindow: NSWindow {
         if event.type == .keyDown, event.keyCode == 48 /* Tab */,
            event.modifierFlags.intersection([.command, .option, .control]) == .control {
             onControlTab?(event.modifierFlags.contains(.shift))
+            return
+        }
+        // Tab or Shift-Tab in a read-only text view (a Markdown Preview, a diff, a cell's value): AppKit's text view does
+        // nothing with it there, so the window's loop moves the keyboard on (WindowKeyLoop). The chat keeps its own.
+        if event.type == .keyDown, event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+           let text = firstResponder as? NSTextView, !text.isEditable, !text.isFieldEditor, !(text is ChatTextView),
+           !(text is PromptTextView), !text.hasMarkedText(),
+           WindowKeyLoop.move(in: self, from: text, forward: !event.modifierFlags.contains(.shift)) {
             return
         }
         // A key pressed in a terminal: you are at that tab yourself (SwiftTerm's keyDown cannot be overridden).
@@ -440,6 +465,7 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
             if self.ghosts.handle(event, in: view) { return true }
             // The text-editing keys first: Settings may give one of them a key the prompt jumps use.
             if Self.sendTextEditing(event, in: view) { return true }
+            if self.sendAgentNewline(event, in: view) { return true }
             if TerminalPromptKeys.handle(event, in: view) { return true }
             if Self.swallowsOptionCommandO(event) { return true }
             return TerminalLookUp.handle(event, in: view)
@@ -2867,6 +2893,8 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         let font = Theme.terminalFont(size: AppDelegate.shared.terminalFontSize)
         for tab in tabs { tab.view.font = font }
         editorArea.applyFont()
+        // The chats follow the editor's size (LiveChatView.sizes): each takes the new one now, not at its next update.
+        for tab in tabs { paneView(of: tab)?.liveChat?.applyTextSize() }
         // The session picker follows the chat's sizes while it shows (plan 050 R34).
         if sessionsPanelMade, sessionsPanel.isVisible { sessionsPanel.applySizes() }
     }
@@ -3372,7 +3400,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         sidebar.lookForRunTools() // a tool the Run group offered may have been installed since
         sidebar.lookForServiceTools() // so may a model server the Services group offered
         sidebar.checkServicePorts() // a local service may have started or stopped meanwhile
-        if let view = activeTab?.view, window?.firstResponder !== view, !(window?.firstResponder is NSTextView), !terminalCollapsed {
+        // The file tree keeps the keyboard it had (back from Quick Look, or another window).
+        if let view = activeTab?.view, window?.firstResponder !== view, !(window?.firstResponder is NSTextView),
+           !(window?.firstResponder is SidebarOutlineView), !terminalCollapsed {
             window?.makeFirstResponder(view)
         }
     }

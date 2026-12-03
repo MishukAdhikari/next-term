@@ -243,6 +243,43 @@ extension SelfTest {
         }
         progress.close()
         _ = await bringToFront(window)
+        await macKeysUpdaterCancelChecks(window)
+    }
+
+    /// The Updater's own download (its network stood in for, `Updater.downloadStandIn`): Escape in its progress window
+    /// cancels the download under way, the window goes, nothing is staged and nothing is said.
+    private static func macKeysUpdaterCancelChecks(_ window: NSWindow) async {
+        let updater = Updater.shared
+        guard !updater.installing else { return note("mac keys R4: skipped the Updater's own download, one is under way") }
+        final class Seen { var started = false; var cancelled = false }
+        let seen = Seen()
+        updater.downloadStandIn = {
+            seen.started = true
+            do {
+                try await Task.sleep(nanoseconds: 30_000_000_000)
+            } catch {
+                seen.cancelled = true
+                throw error
+            }
+        }
+        defer { updater.downloadStandIn = nil }
+        let base = "https://github.com/\(Updater.repository)/releases/download/v99.9.0/"
+        let release = ReleaseInfo(version: AppVersion("99.9.0")!, tag: "v99.9.0",
+                                  pageURL: URL(string: "https://github.com/\(Updater.repository)/releases/tag/v99.9.0")!,
+                                  dmgURL: URL(string: base + "NextTerm-99.9.0.dmg"), checksumURL: URL(string: base + "NextTerm-99.9.0.dmg.sha256"),
+                                  notes: "")
+        updater.download(release)
+        guard await wait(3, { seen.started && updater.progressWindow?.window.isKeyWindow == true }),
+              let progress = updater.progressWindow else {
+            updater.progressWindow?.window.close()
+            return check(false, "mac keys R4: the Updater's download window shows and takes the keyboard", "started \(seen.started)")
+        }
+        escape(progress.window)
+        let stopped = await wait(3) { seen.cancelled && !updater.installing && updater.progressWindow == nil }
+        check(stopped && NSApp.modalWindow == nil && updater.badge != .relaunch(release.version),
+              "mac keys R4: Escape in the Updater's download window cancels the download itself: the window goes, nothing staged or said",
+              "cancelled \(seen.cancelled), installing \(updater.installing), window \(updater.progressWindow != nil), modal \(NSApp.modalWindow != nil)")
+        _ = await bringToFront(window)
     }
 
     // MARK: R5

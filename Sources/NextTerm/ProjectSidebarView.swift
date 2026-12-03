@@ -54,8 +54,10 @@ final class SidebarOutlineView: NSOutlineView {
     var onCommand: ((String) -> Void)?
     /// Space: Quick Look (SidebarKeyboard.swift).
     var onQuickLook: (() -> Void)?
-    /// Escape, Tab or Shift-Tab: the keyboard back where it came from.
+    /// Escape: the keyboard back where it came from.
     var onLeave: (() -> Void)?
+    /// Tab or Shift-Tab (`backwards`): back where it came from, or on along the window's key-view loop.
+    var onTab: ((_ backwards: Bool) -> Void)?
     /// The tree whose files the Edit menu's Cut, Copy and Paste act on while this has the keyboard.
     weak var files: ProjectSidebarView?
     /// The row the last click went down on (a click released over another row dragged across rows).
@@ -75,6 +77,7 @@ final class SidebarOutlineView: NSOutlineView {
     override func mouseDown(with event: NSEvent) {
         mouseDownRow = row(at: convert(event.locationInWindow, from: nil))
         presses &+= 1
+        files?.keyboardCameFrom.byLoop = false // clicked into: Tab gives the keyboard back, as before
         let responder = window?.firstResponder as? NSView
         let renaming = responder is NSTextView && responder?.isDescendant(of: self) == true
         let endedRename = renameEndedBy.map { $0.type == .leftMouseDown && $0.timestamp == event.timestamp } ?? false
@@ -105,7 +108,7 @@ final class SidebarOutlineView: NSOutlineView {
         // Access has it): the keyboard back to the editor or terminal it came from.
         if flags.isEmpty, event.charactersIgnoringModifiers == " ", let onQuickLook { return onQuickLook() }
         if flags.isEmpty, event.keyCode == 53, let onLeave { return onLeave() }
-        if flags.subtracting(.shift).isEmpty, event.keyCode == 48, let onLeave { return onLeave() }
+        if flags.subtracting(.shift).isEmpty, event.keyCode == 48, let onTab { return onTab(flags.contains(.shift)) }
         super.keyDown(with: event)
     }
 
@@ -272,6 +275,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         outline.onCommand = { [weak self] id in self?.perform(command: id) }
         outline.onQuickLook = { [weak self] in self?.toggleQuickLook() }
         outline.onLeave = { [weak self] in self?.giveKeyboardBack() }
+        outline.onTab = { [weak self] backwards in self?.tabOut(backwards: backwards) }
         outline.files = self
         let menu = NSMenu()
         menu.delegate = self
