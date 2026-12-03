@@ -331,6 +331,17 @@ final class Updater {
         downloadTask = Task {
             var signed = false
             do {
+                #if DEBUG
+                // The self-test's stand-in for the network: it returns or throws as the download would, and Cancel
+                // (or Escape) in the progress window cancels it as it does the real one.
+                if let standIn = downloadStandIn {
+                    try await standIn()
+                    if Task.isCancelled { throw CancellationError() }
+                    installing = false
+                    hideProgress()
+                    return
+                }
+                #endif
                 // The checksum and its signature first: nothing big is downloaded for a release that is not signed yet.
                 guard let expected = try await ReleaseSignature.signedChecksum(of: release) else {
                     installing = false
@@ -648,6 +659,13 @@ final class Updater {
     }
 
     #if DEBUG
+    /// For the self-test: stands in for the signed checksum and the download, so a download can be under way with no
+    /// network and nothing staged. It ends as the download would: returning (nothing is staged), or throwing; a cancel
+    /// reaches it as Task cancellation.
+    var downloadStandIn: (@MainActor () async throws -> Void)?
+    /// For the self-test: the progress window of the download under way, nil when none shows.
+    var progressWindow: UpdateProgressWindow? { progress }
+
     /// The relaunch harness's install path and stub opener: its install moves only these, in the harness's folder, never
     /// `Bundle.main.bundleURL`, and opens no app.
     private var standIn: (app: URL, opener: URL)?

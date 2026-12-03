@@ -178,6 +178,7 @@ extension SelfTest {
         let ended = await wait(5) { !SecureKeyboard.asksForPassword(view) && tab.screenTail(4).contains { $0.contains("read-done") } }
         SecureKeyboard.update()
         check(ended && !SecureKeyboard.isOn, "mac keys R19: once the password is in, it goes off again", "on \(SecureKeyboard.isOn)")
+        await macKeysRelayedPromptChecks(tab, active: active && NSApp.isActive)
         // The toggle: on while Next Term is in front, the menu checked.
         Preferences.secureKeyboardEntry = true
         SecureKeyboard.update()
@@ -190,6 +191,33 @@ extension SelfTest {
             check(item?.state == .on, "mac keys R19: Next Term › Secure Keyboard Entry is checked in the menu")
             note("mac keys R19: SKIPPED the toggle's secure-input check: Next Term is not the active app; re-run")
         }
+    }
+
+    /// A prompt from the far side of ssh, tmux or herdr: the pty here is raw, so only the screen says. A stand-in for ssh
+    /// (`sh`, named as the relay) puts the tty raw and shows sudo's prompt, as ssh does with the far side's; ordinary
+    /// output with the word in it first, which must not count.
+    private static func macKeysRelayedPromptChecks(_ tab: TerminalTab, active: Bool) async {
+        let view = tab.view
+        SecureKeyboard.relayStandIn = "sh"
+        defer { SecureKeyboard.relayStandIn = nil }
+        let script = "stty raw -echo; printf 'the password: line is only output\\r\\n'; sleep 1; printf '[sudo] password for ann: '; "
+            + "dd bs=1 count=1 >/dev/null 2>&1; printf '\\r\\nrelay-done\\r\\n'; stty sane"
+        view.send(txt: "sh -c \(ShellQuote.quote(script))\r")
+        let outputOnly = await wait(3) { tab.screenTail(3).contains { $0.contains("is only output") } }
+        let quietFirst = outputOnly && !SecureKeyboard.asksForPassword(view)
+        let asked = await wait(5) { SecureKeyboard.asksForPassword(view) }
+        SecureKeyboard.update()
+        check(quietFirst && asked, "mac keys R19: a password prompt on the screen behind ssh counts (output that only mentions one does not)",
+              "output \(outputOnly), quiet \(quietFirst), asks \(asked), line \(tab.screenTail(1).first ?? "")")
+        if active, NSApp.isActive {
+            check(SecureKeyboard.isOn && SecureKeyboard.isAutomatic, "mac keys R19: at a prompt from the far side of ssh, Secure Keyboard Entry is on by itself",
+                  "on \(SecureKeyboard.isOn)")
+        }
+        view.send(txt: "\r")
+        let ended = await wait(5) { !SecureKeyboard.asksForPassword(view) && tab.screenTail(4).contains { $0.contains("relay-done") } }
+        SecureKeyboard.update()
+        check(ended && !SecureKeyboard.isOn, "mac keys R19: once the relayed password line is submitted, it goes off again",
+              "ended \(ended), on \(SecureKeyboard.isOn)")
     }
 
     // MARK: R20
