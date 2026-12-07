@@ -1,5 +1,6 @@
 import AppKit
 import NextTermCore
+import NextTermScreen
 import SwiftTerm
 
 /// One tab's side of suggestions while typing: its line's state (GhostState), the overlay (GhostTextView), the record's
@@ -332,15 +333,7 @@ final class GhostSession {
 
     /// The first column right of the cursor with something drawn in it (a right prompt), or the row's end.
     private func rightEdge(of terminal: Terminal, row: Int, after column: Int) -> Int {
-        guard let line = terminal.getLine(row: row) else { return terminal.cols }
-        let end = min(terminal.cols, line.count)
-        var x = column + 1
-        while x < end {
-            let character = line[x].getCharacter()
-            if character != "\u{0}", character != " " { return x }
-            x += 1
-        }
-        return terminal.cols
+        terminal.drawnColumn(row: row, after: column)
     }
 
     /// The suggestion's colour for the terminal's theme (GhostColour), made again only when the theme or Increase Contrast

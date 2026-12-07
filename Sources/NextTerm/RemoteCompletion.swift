@@ -1,5 +1,6 @@
 import AppKit
 import NextTermCore
+import NextTermScreen
 import SwiftTerm
 
 /// Tab completion's folders and files on servers (Connect VPS), over a tab's own connection: a script that lists
@@ -144,7 +145,7 @@ extension TerminalTab {
         let atBottom = !view.canScroll || view.scrollPosition >= 1
         guard atBottom, let line = terminal.getLine(row: cursor.y) else { return nil }
         func text(_ line: BufferLine, to end: Int) -> String {
-            line.screenText(trimRight: false, endCol: end)
+            line.screenText(in: terminal, trimRight: false, endCol: end)
         }
         var left = text(line, to: min(cursor.x, terminal.cols))
         var row = cursor.y

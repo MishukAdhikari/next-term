@@ -105,16 +105,53 @@ final class KeyboardOrigin {
 
 /// Quick Look for the file tree: one panel for the app (QLPreviewPanel's), showing the selected files of the tree that
 /// opened it. The panel comes forward without taking the keyboard, so the tree keeps it: ↑ ↓ move the selection and the
-/// panel follows, Space or Escape closes it.
+/// panel follows, Space, Escape or ⌘W closes it.
+///
+/// The panel asks the responder chain of the key window who controls it, and drops a data source no controller set:
+/// the tree that opened it takes control (SidebarOutlineView's accepts/begin/endPreviewPanelControl), and whether it is
+/// open is this object's own record, so a panel that lost its data source still closes.
 @MainActor
-final class SidebarQuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
+final class SidebarQuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPanelDelegate, ClosesOnCommandW {
     static let shared = SidebarQuickLook()
     private var urls: [URL] = []
     private weak var tree: NSOutlineView?
+    /// Opened from a tree and not closed since.
+    private var open = false
+
+    /// The panel when it exists and is on the screen.
+    private var visiblePanel: QLPreviewPanel? {
+        guard QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible else { return nil }
+        return panel
+    }
 
     func isShown(for tree: NSOutlineView) -> Bool {
-        guard self.tree === tree, QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared() else { return false }
-        return panel.isVisible && panel.dataSource === self
+        open && self.tree === tree && visiblePanel != nil
+    }
+
+    /// The panel showing a tree of `window`'s files, for ⌘W with that window in front.
+    func panel(over window: NSWindow) -> QLPreviewPanel? {
+        guard open, let tree, tree.window === window else { return nil }
+        return visiblePanel
+    }
+
+    /// The panel while it shows a tree's files.
+    var openPanel: NSWindow? { open ? visiblePanel : nil }
+
+    /// The tree takes control of the panel: only the one that opened it, and only while it is open.
+    func controls(_ tree: NSOutlineView) -> Bool { open && self.tree === tree }
+
+    /// Called by the controlling tree (beginPreviewPanelControl).
+    func attach(_ panel: QLPreviewPanel) {
+        panel.dataSource = self
+        panel.delegate = self
+        panel.reloadData()
+        panel.currentPreviewItemIndex = 0
+    }
+
+    /// Called by the controlling tree (endPreviewPanelControl).
+    func detach(_ panel: QLPreviewPanel) {
+        if panel.dataSource === self { panel.dataSource = nil }
+        if panel.delegate === self { panel.delegate = nil }
     }
 
     func toggle(_ urls: [URL], for tree: NSOutlineView) {
@@ -122,24 +159,36 @@ final class SidebarQuickLook: NSObject, QLPreviewPanelDataSource, QLPreviewPanel
         guard !urls.isEmpty, let panel = QLPreviewPanel.shared() else { return NSSound.beep() }
         self.urls = urls
         self.tree = tree
-        panel.dataSource = self
-        panel.delegate = self
-        panel.reloadData()
-        panel.currentPreviewItemIndex = 0
-        panel.orderFront(nil)
+        open = true
+        // The tree in the key window's responder chain takes control as the panel comes up; set here too, for when it
+        // is up already and keeps its controller.
+        attach(panel)
+        if panel.isVisible { panel.updateController() } else { panel.orderFront(nil) }
     }
 
     func update(_ urls: [URL]) {
-        guard !urls.isEmpty, let panel = QLPreviewPanel.shared() else { return }
+        guard open, !urls.isEmpty, let panel = visiblePanel else { return }
         self.urls = urls
         panel.reloadData()
         panel.currentPreviewItemIndex = 0
     }
 
     func close() {
-        guard QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.dataSource === self else { return }
-        panel.orderOut(nil)
+        guard open else { return }
+        open = false
         tree = nil
+        urls = []
+        visiblePanel?.orderOut(nil)
+    }
+
+    func closeForCommandW() { close() }
+
+    /// The panel's own close box: the record follows.
+    nonisolated func windowWillClose(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            open = false
+            tree = nil
+        }
     }
 
     /// For the self-test: what the panel shows now, nil while it is closed.

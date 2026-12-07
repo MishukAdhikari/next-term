@@ -12,8 +12,9 @@ protocol ClosesOnCommandW: AnyObject {
 /// 1. an open popover (Agent Peek, a review note, Secrets' reveal): its Done when it has one, else it closes;
 /// 2. a sheet (Rename Project, a commit, an alert): its Cancel, as Escape does. Save and Open panels are AppKit's own and
 ///    are left alone;
-/// 3. a window or panel of Next Term's own (Settings, Skills, Find in Files, an approval, Go to Anything, Go to File):
-///    it closes, through its close box when it has one;
+/// 3. a window or panel of Next Term's own (Settings, Skills, Find in Files, an approval, Go to Anything, Go to File),
+///    or Quick Look on the file tree's files, which floats in front without the keyboard: it closes, through its close
+///    box when it has one;
 /// 4. only with the project window itself in front does it close the project's tab, file or pane
 ///    (TerminalWindowController.closeTab).
 /// Panels, sheets and popovers become key but never main, so AppKit hands ⌘W to the project window behind them: its
@@ -87,7 +88,11 @@ enum CommandW {
             return .popover(popover)
         }
         if key.sheetParent != nil { return key is NSSavePanel ? nil : .sheet(key) }
-        if key === project { return nil }
+        if key === project {
+            // Quick Look on the tree's files floats in front without taking the keyboard: it closes first.
+            if let panel = SidebarQuickLook.shared.panel(over: key) { return .window(panel) }
+            return nil
+        }
         return .window(key)
     }
 
@@ -120,6 +125,7 @@ enum CommandW {
     /// (ClosesOnCommandW), then its close box (an approval's counts as Decline, as a click on it does), then what Escape
     /// does; a window with none of these (a download's progress) beeps.
     static func close(_ window: NSWindow, _ sender: Any?) {
+        if window === SidebarQuickLook.shared.openPanel { return SidebarQuickLook.shared.close() }
         if let own = (window as? ClosesOnCommandW) ?? (window.delegate as? ClosesOnCommandW) ?? (window.windowController as? ClosesOnCommandW) {
             return own.closeForCommandW()
         }

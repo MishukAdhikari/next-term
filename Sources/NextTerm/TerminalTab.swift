@@ -1,5 +1,6 @@
 import AppKit
 import NextTermCore
+import NextTermScreen
 import SwiftTerm
 
 /// SwiftTerm's local-process view, with hooks for the activity the status machine needs.
@@ -667,9 +668,9 @@ final class NextTermView: LocalProcessTerminalView {
         while row < rows {
             guard let first = terminal.getLine(row: row) else { row += 1; continue }
             var end = row
-            var text = first.screenText(trimRight: false)
+            var text = first.screenText(in: terminal, trimRight: false)
             while let next = terminal.getLine(row: end + 1), next.isWrapped {
-                text += next.screenText(trimRight: false)
+                text += next.screenText(in: terminal, trimRight: false)
                 end += 1
             }
             if text.contains(link) {
@@ -1518,11 +1519,12 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
     /// A scroll-invariant row's text, trimmed at its right, without the cells of `ghost` on it: what is left of them and
     /// right of them, the right part trimmed, then the whole.
     private func rowText(_ row: Int, excluding ghost: [GhostScreen.Span]) -> String {
-        guard let line = view.getTerminal().getScrollInvariantLine(row: row) else { return "" }
-        guard let cut = ghost.first(where: { $0.row == row }) else { return line.screenText() }
+        let terminal = view.getTerminal()
+        guard let line = terminal.getScrollInvariantLine(row: row) else { return "" }
+        guard let cut = ghost.first(where: { $0.row == row }) else { return line.screenText(in: terminal) }
         let end = min(cut.columns.upperBound, line.count)
-        let left = line.screenText(trimRight: false, endCol: min(cut.columns.lowerBound, line.count))
-        let right = end < line.count ? line.screenText(startCol: end) : ""
+        let left = line.screenText(in: terminal, trimRight: false, endCol: min(cut.columns.lowerBound, line.count))
+        let right = end < line.count ? line.screenText(in: terminal, startCol: end) : ""
         return ScreenText.trimmedLine(left + right)
     }
 
@@ -1531,7 +1533,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         let terminal = view.getTerminal()
         guard let last = lastTextRow() else { return (0, []) }
         let first = max(terminal.buffer.totalLinesTrimmed, last - count + 1)
-        return (first, (first...last).map { terminal.getScrollInvariantLine(row: $0)?.screenText() ?? "" })
+        return (first, (first...last).map { terminal.getScrollInvariantLine(row: $0)?.screenText(in: terminal) ?? "" })
     }
 
     /// The last line that exists, in scroll-invariant rows, found by bisection (SwiftTerm keeps the line count internal).
@@ -1567,7 +1569,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         // Skip blank rows at the bottom (at most one screen of them).
         var last = low
         while last > top, low - last < terminal.rows,
-              terminal.getScrollInvariantLine(row: last)?.screenText().isEmpty ?? true {
+              terminal.getScrollInvariantLine(row: last)?.screenText(in: terminal).isEmpty ?? true {
             last -= 1
         }
         return last
@@ -1629,7 +1631,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             guard let line = terminal.getScrollInvariantLine(row: span.row) else { break }
             let end = min(span.columns.upperBound, line.count)
             guard span.columns.lowerBound < end else { break }
-            read += line.screenText(trimRight: false, startCol: span.columns.lowerBound, endCol: end)
+            read += line.screenText(in: terminal, trimRight: false, startCol: span.columns.lowerBound, endCol: end)
             shown.append(GhostScreen.Span(row: span.row, columns: span.columns.lowerBound..<end))
         }
         let width = shown.reduce(0) { $0 + $1.columns.count }
@@ -1744,7 +1746,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         var lines: [String] = []
         for row in max(start, last - 60)...last {
             guard let line = terminal.getScrollInvariantLine(row: row) else { continue }
-            let text = line.screenText()
+            let text = line.screenText(in: terminal)
             if line.isWrapped, !lines.isEmpty { lines[lines.count - 1] += text } else { lines.append(text) }
         }
         guard let held = GitOutput.heldBranch(lines.joined(separator: "\n")) else { return }
@@ -1795,7 +1797,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         let terminal = view.getTerminal()
         let command = status.command.trimmingCharacters(in: .whitespaces)
         for row in first...last {
-            guard let text = terminal.getScrollInvariantLine(row: row)?.screenText(), !text.isEmpty else { continue }
+            guard let text = terminal.getScrollInvariantLine(row: row)?.screenText(in: terminal), !text.isEmpty else { continue }
             if command.count >= 6 && text.contains(command) { continue } // a URL typed in the command line is not served
             if let url = ServedURL.find(in: text) {
                 servedURL = url

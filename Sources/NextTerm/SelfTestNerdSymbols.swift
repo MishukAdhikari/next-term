@@ -1,5 +1,6 @@
 import AppKit
 import NextTermCore
+import NextTermScreen
 import SwiftTerm
 
 #if DEBUG
@@ -16,7 +17,7 @@ extension SelfTest {
         view.send(txt: "echo $'NERD \\ue0a0 \\ue0b1 \\ue0b3 \\uf1d3 \\uf07c \\U000f0a1a END'; echo $'\\e[1mBOLD \\ue0a0 \\uf1d3 \\U000f0a1a END\\e[0m'\r")
         let terminal = view.getTerminal()
         func row(_ start: String) -> Int? {
-            (0..<terminal.rows).first { terminal.getLine(row: $0)?.screenText().hasPrefix(start + " ") == true }
+            (0..<terminal.rows).first { terminal.getLine(row: $0)?.screenText(in: terminal).hasPrefix(start + " ") == true }
         }
         guard await wait(10, { row("NERD") != nil && row("BOLD") != nil }) else {
             return check(false, "nerd symbols: the icons are printed", tab.screenTail(8).joined(separator: " | "))

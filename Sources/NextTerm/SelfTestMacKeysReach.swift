@@ -89,13 +89,31 @@ extension SelfTest {
         pressKey(window, code: 126, []) // ↑
         check(await wait(2) { SidebarQuickLook.shared.shownURLs?.first?.lastPathComponent == "beta-keys.txt" },
               "mac keys R7: ↑ moves the selection and Quick Look shows the new one", "\(SidebarQuickLook.shared.shownURLs?.map(\.lastPathComponent) ?? [])")
+        // Closed means off the screen: the panel itself, not only the app's record of it, and the keyboard with the project
+        // window's tree.
+        func closedForReal() -> Bool {
+            SidebarQuickLook.shared.shownURLs == nil && !quickLookPanelUp() && NSApp.keyWindow === window && window.firstResponder === sidebar.outline
+        }
+        func closedState() -> String {
+            "record \(SidebarQuickLook.shared.shownURLs?.map(\.lastPathComponent) ?? []), panel up \(quickLookPanelUp()), key \(String(describing: NSApp.keyWindow)), "
+                + "responder \(String(describing: window.firstResponder))"
+        }
         pressKey(window, code: 49, [])
-        check(await wait(2) { SidebarQuickLook.shared.shownURLs == nil }, "mac keys R7: Space again closes Quick Look")
+        check(await wait(2) { closedForReal() }, "mac keys R7: Space again closes Quick Look, its panel off the screen", closedState())
         pressKey(window, code: 49, [])
-        _ = await wait(2) { SidebarQuickLook.shared.shownURLs != nil }
+        let reopened = await wait(2) { SidebarQuickLook.shared.shownURLs != nil && quickLookPanelUp() }
+        check(reopened, "mac keys R7: Space opens Quick Look again", closedState())
         escape3(window)
-        check(await wait(2) { SidebarQuickLook.shared.shownURLs == nil } && window.firstResponder === sidebar.outline,
-              "mac keys R6: Escape with Quick Look open closes it, the tree keeps the keyboard (one press, one layer)")
+        check(await wait(2) { closedForReal() },
+              "mac keys R6: Escape with Quick Look open closes it, its panel off the screen, the tree keeps the keyboard (one press, one layer)",
+              closedState())
+        // ⌘W with Quick Look up closes Quick Look, as any panel in front, and nothing of the project behind it.
+        let tabs = c.tabs.count
+        pressKey(window, code: 49, [])
+        _ = await wait(2) { SidebarQuickLook.shared.shownURLs != nil && quickLookPanelUp() }
+        pressKey(window, code: 13, .command) // ⌘W
+        check(await wait(2) { closedForReal() } && c.tabs.count == tabs,
+              "mac keys R7: ⌘W with Quick Look open closes it, its panel off the screen, no tab closed", closedState() + ", tabs \(c.tabs.count) of \(tabs)")
         escape3(window)
         check(await wait(2) { window.firstResponder === terminal }, "mac keys R6: Escape in the tree gives the keyboard back to the terminal it came from",
               "\(String(describing: window.firstResponder))")
@@ -129,8 +147,7 @@ extension SelfTest {
     /// and Tab from there goes on along the loop; Tab in a terminal stays the shell's and in the editor indents.
     private static func macKeysTabLoopChecks(_ c: TerminalWindowController, window: NSWindow, tab: TerminalTab, folder: URL) async {
         let sidebar = c.sidebar
-        // The window in front with the keyboard, Quick Look's panel from the checks above out of the way.
-        if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible { panel.orderOut(nil) }
+        // The window in front with the keyboard.
         guard await bringToFront(window), await wait(3, { NSApp.keyWindow === window }) else {
             return note("mac keys tab loop: skipped, \(notFrontmost(window)); key \(String(describing: NSApp.keyWindow))")
         }
@@ -193,6 +210,11 @@ extension SelfTest {
     }
 
     private static func escape3(_ window: NSWindow) { pressKey(window, code: 53, []) }
+
+    /// Quick Look's panel on the screen, whoever opened it.
+    private static func quickLookPanelUp() -> Bool {
+        QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared()?.isVisible == true
+    }
 
     // MARK: R8
 
