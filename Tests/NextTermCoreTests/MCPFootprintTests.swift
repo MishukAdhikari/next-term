@@ -30,8 +30,9 @@ import Testing
 
     /// The always-loaded tools' JSON, for Claude Code (BEFORE this budget: 84,295 characters across 60 tools).
     static let loadedBudget = 16_000
-    /// Every tool's JSON, for an agent that loads them all (BEFORE: 97,646).
-    static let totalBudget = 86_000
+    /// Every tool's JSON, for an agent that loads them all (BEFORE: 97,646). 87,000 since list_worktrees and
+    /// remove_worktrees (86,354 with them).
+    static let totalBudget = 87_000
     /// Each description, and each tool's whole JSON (BEFORE: settings_set's description 2,916; new_tab's JSON 4,010).
     static let descriptionBudget = 1_100
     static let toolBudget = 3_200

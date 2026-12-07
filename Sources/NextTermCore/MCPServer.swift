@@ -54,14 +54,15 @@ public enum MCPServer {
         More Next Term tools load when you search for them (by name, or by task): projects and the editor (list_projects, \
         read_file, find_in_files, git_status, get_diff, get_editor_selection, get_open_files, open_in_editor, propose_edit, \
         write_file, create_file, stage, commit); tabs and panes (show_tab, focus_tab, press_keys, close_tab, rename_tab, \
-        split_pane, close_pane, zoom_pane, switch_view, set_token_budget, open_project, reopen_before_update); hosts over ssh \
+        split_pane, close_pane, zoom_pane, switch_view, set_token_budget, open_project, reopen_before_update); git worktrees, to see what each \
+        holds and free disk space (list_worktrees, remove_worktrees); hosts over ssh \
         (list_hosts, add_host, edit_host, remove_host, check_host, new_remote_tab, host_sessions, host_changes, end_session) \
         and herdr (start_agent); skills (list_skills, install_skill, remove_skill); settings, layout and shortcuts \
         (settings_get, settings_set, set_layout, list_shortcuts, show_settings, apply_setup, list_agent_clis); another \
         app's settings (list_import_sources, preview_import, apply_import, undo_import; never its files); a task for the \
         user (add_task); MCP servers (list_mcp_servers, add_mcp_server); keys (request_secret, store_secret, \
         import_secrets); a command the user must run (run_command); Remote access (remote_access_guide); prompts meant for \
-        another tab (forward_prompt). write_file, create_file, stage, commit, focus_tab, split_pane, close_pane, zoom_pane, \
+        another tab (forward_prompt). write_file, create_file, stage, commit, remove_worktrees, focus_tab, split_pane, close_pane, zoom_pane, \
         set_layout, settings_set, install_skill, remove_skill, apply_import, undo_import, apply_setup, add_task and \
         add_mcp_server ask the user on the Mac first.
         """
@@ -352,7 +353,7 @@ public enum MCPServer {
     /// Next Term's tools, the core set kept loaded. Joined one list at a time, so Swift 6.1 type-checks it in time.
     public static let tools: [Tool] = {
         var all: [Tool] = ownTools
-        let groups: [[Tool]] = [controlTools, handoverTools, hubTools, importTools, setupTools, taskTools, secretTools]
+        let groups: [[Tool]] = [controlTools, handoverTools, hubTools, worktreeTools, importTools, setupTools, taskTools, secretTools]
         for group in groups { all.append(contentsOf: group) }
         return all.map { (tool: Tool) -> Tool in
             var tool = tool
