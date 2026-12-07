@@ -783,8 +783,8 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
     private(set) var directory: String {
         didSet { if !leftStartFolder, remote == nil, canonicalPath(directory) != canonicalPath(oldValue) { leftStartFolder = true } }
     }
-    /// The shell has been in another folder than the one it started in. Without the zsh integration (bash,
-    /// fish) a `cd` is not a command anyone sees, so this is what says the tab was used.
+    /// The shell has been in another folder than the one it started in. Without an integration (another shell, or
+    /// one whose startup replaced it) a `cd` is not a command anyone sees, so this is what says the tab was used.
     private(set) var leftStartFolder = false
     private(set) var exited = false
     /// The shell ended by itself (`exit`, Ctrl-D), so the tab goes. A shell that failed or was killed has
@@ -959,13 +959,10 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         // SwiftTerm's forkpty and execve close nothing: without this the shell would hold every earlier tab's pty
         // master (and the MCP socket), and after a crash or Force Quit the kernel could hang none of those tabs up.
         DescriptorSweep.markCloseOnExec()
-        view.startProcess(
-            executable: shellPath,
-            args: [],
-            environment: environment(shellName: shellName),
-            execName: "-" + shellName, // leading dash: a login shell, like Terminal.app
-            currentDirectory: directory
-        )
+        var args: [String] = []
+        var execName = "-" + shellName // leading dash: a login shell, like Terminal.app
+        let env = environment(shellName: shellName, args: &args, execName: &execName)
+        view.startProcess(executable: shellPath, args: args, environment: env, execName: execName, currentDirectory: directory)
         // The kernel tells us when the shell process becomes something else. Text cannot: `omz reload`
         // and `alias reload='exec zsh'` hide the exec, and the new shell has no integration.
         let pid = view.process.shellPid
@@ -2305,6 +2302,8 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             if !dir.isEmpty { directory = dir }
         case .jobs(let count, let summary):
             status.jobsChanged(count: count, summary: summary)
+        case .outputEnded:
+            return commandRunOutputEnded()
         }
         delegate?.tabDidChange(self)
     }
@@ -2759,7 +2758,8 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
     /// suggestions were chosen for it, so its hook turned the plugin's off (GhostSession).
     private(set) var ghostStart: String?
 
-    private func environment(shellName: String) -> [String] {
+    /// The shell's environment, and how it starts: bash with its integration's arguments (BashIntegrationScript.launch).
+    private func environment(shellName: String, args: inout [String], execName: inout String) -> [String] {
         // A fresh terminal, not a child of whatever launched Next Term (see TerminalEnvironment).
         var env = TerminalEnvironment.clean(ProcessInfo.processInfo.environment)
         env["TERM"] = "xterm-256color"
@@ -2792,12 +2792,38 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             ghostStart = GhostPreferences.startValue
             if let ghostStart { env[ShellIntegration.ghostVariable] = ghostStart }
         }
+        #if DEBUG
+        // A self-test's bash or fish tab reads the startup files of a home folder of its own, never the user's.
+        if let home = Self.testShell?.home { env["HOME"] = home }
+        #endif
+        // bash and fish: the prompt marks and the integration's own marks too (BashIntegrationScript,
+        // FishIntegrationScript), loaded without editing a file of the user's.
+        if shellName == "bash", let zdotdir = AppSupport.zshIntegrationDirectory {
+            let launch = BashIntegrationScript.launch(bash: shellPath, script: ShellIntegration.bashScript(zdotdir: zdotdir).path,
+                                                      environment: env)
+            env.merge(launch.environment) { $1 }
+            env[ShellIntegration.nonceVariable] = nonce
+            args = launch.arguments
+            execName = launch.execName
+        } else if shellName == "fish", let zdotdir = AppSupport.zshIntegrationDirectory {
+            env.merge(FishIntegrationScript.environment(dataDirectory: ShellIntegration.fishDataDirectory(zdotdir: zdotdir).path,
+                                                        environment: env)) { $1 }
+            env[ShellIntegration.nonceVariable] = nonce
+        }
         environmentPath = env["PATH"] ?? ""
         claudePort = env["CLAUDE_CODE_SSE_PORT"]
         return env.map { "\($0.key)=\($0.value)" }
     }
 
+    #if DEBUG
+    /// A self-test's shell for the tabs it opens (a bash or fish), with a home folder of its own; nil: the login shell.
+    nonisolated(unsafe) static var testShell: (path: String, home: String)?
+    #endif
+
     private static func loginShell() -> String {
+        #if DEBUG
+        if let testShell { return testShell.path }
+        #endif
         if let pw = getpwuid(getuid()), let shell = pw.pointee.pw_shell {
             let path = String(cString: shell)
             if FileManager.default.isExecutableFile(atPath: path) { return path }

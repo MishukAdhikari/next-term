@@ -42,6 +42,11 @@ jobs:
         # 150 ms window, and a failure here is a real one.
         run: python3 -u scripts/zsh-integration-test.py
 
+      - name: bash and fish integration test
+        timeout-minutes: 10 # under a minute: zsh's partial-line mark, then every bash here (macOS's 3.2, Homebrew's when the
+        # image has it); fish only where one is installed (NT_FISH names others)
+        run: python3 -u scripts/shell-marks-test.py
+
       # Releases are signed with one self-signed certificate (docs/signing.md), so macOS keeps a user's privacy answers
       # from one update to the next. Its .p12 goes into a keychain of this job's own, deleted below even on a failure.
       # Without the secrets (a fork's pull request) the build is signed ad hoc, as before.

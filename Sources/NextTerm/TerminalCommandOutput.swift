@@ -13,6 +13,9 @@ struct CommandRun {
     let command: String
     let directory: String
     var exit: Int32?
+    /// Where its output ended (the integration's `eol` mark): the cursor's line and column before the shell drew its
+    /// partial-line mark after output with no newline at its end (zsh's `%`, fish's `⏎`), which Copy Output leaves out.
+    var outputEnd: (line: BufferLine, column: Int)?
 }
 
 extension TerminalTab {
@@ -34,6 +37,14 @@ extension TerminalTab {
         commandRuns[last].exit = code
     }
 
+    /// The running command's output ended at the cursor (`eol`), before the shell draws anything of its own after it.
+    func commandRunOutputEnded() {
+        guard let last = commandRuns.indices.last, commandRuns[last].exit == nil, commandRuns[last].outputEnd == nil,
+              !view.getTerminal().isCurrentBufferAlternate, let row = cursorRow(),
+              let line = view.getTerminal().getScrollInvariantLine(row: row) else { return }
+        commandRuns[last].outputEnd = (line, view.getTerminal().getCursorLocation().x)
+    }
+
     /// The run that started at `prompt`'s row, if its line is still there.
     func commandRun(at prompt: Int) -> CommandRun? {
         guard let line = view.getTerminal().getScrollInvariantLine(row: prompt) else { return nil }
@@ -47,9 +58,12 @@ extension TerminalTab {
         let first: Int
         let block: CommandOutput.Block
         let run: CommandRun?
+        /// Where its output ended, when the shell said (CommandRun.outputEnd): the row in `rows` and its text up to there.
+        var end: CommandOutput.End?
 
-        var command: String { run?.command ?? block.typed }
-        var output: String { CommandOutput.output(of: block, in: rows) }
+        /// Its line as the shell named it; read from the rows where it named none (bash, for a line kept out of history).
+        var command: String { run.map(\.command).flatMap { $0.isEmpty ? nil : $0 } ?? block.typed }
+        var output: String { CommandOutput.output(of: block, in: rows, end: end) }
         var commandAndOutput: String { CommandOutput.commandAndOutput(command: command, output: output) }
         /// Its output's rows, in scroll-invariant rows (empty when it printed nothing).
         var outputRows: Range<Int> { (first + block.output.lowerBound)..<(first + block.output.upperBound) }
@@ -194,7 +208,14 @@ extension TerminalTab {
     private func found(_ block: CommandOutput.Block, rows: [CommandOutput.Row], first: Int) -> FoundCommand {
         // Output whose prompt has gone: the run that started last above the rows' first prompt.
         let run = block.headless ? commandRuns.last { $0.row < first + block.end } : commandRun(at: first + block.prompt)
-        return FoundCommand(rows: rows, first: first, block: block, run: run)
+        var found = FoundCommand(rows: rows, first: first, block: block, run: run)
+        // Output with no newline at its end: the row where it ended, up to the column, without the shell's mark after it.
+        let terminal = view.getTerminal()
+        if let end = run?.outputEnd, end.column > 0, end.column < min(end.line.count, terminal.cols),
+           let row = block.output.last(where: { terminal.getScrollInvariantLine(row: first + $0) === end.line }) {
+            found.end = CommandOutput.End(row: row, text: end.line.screenText(trimRight: false, endCol: end.column))
+        }
+        return found
     }
 }
 

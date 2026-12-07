@@ -19,7 +19,7 @@ extension SelfTest {
         /// Runs `line` and waits for its prompt after it.
         func run(_ line: String) async -> Bool {
             let before = tab.commandRuns.last.map(runID)
-            view.send(txt: line + "\r")
+            view.send(txt: "\u{15}" + line + "\r") // Ctrl-U first: a key pressed on the shared screen is not part of the line
             let ended = await wait(10) { tab.commandRuns.last.map(runID) != before && tab.commandRuns.last?.exit != nil }
             await pause(0.4)
             return ended
@@ -94,11 +94,123 @@ extension SelfTest {
 
         await sendCommandChecks(c, tab: tab, proj: proj)
         await clearChecks(c, tab: tab, run: run)
+        await partialLineChecks(c, tab: tab, run: run, shell: "zsh")
         await fullScreenChecks(c, tab: tab, edit: edit)
+        await foreignMarksChecks(c, tab: tab)
         await noMarksChecks(c, tab: tab)
 
         c.requestClose(tab)
         await endSheets(over: window, with: .alertFirstButtonReturn)
+
+        for bash in ["/bin/bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash"] where FileManager.default.isExecutableFile(atPath: bash) {
+            await otherShellChecks(c, shell: bash, proj: proj)
+        }
+        let fishes = [ProcessInfo.processInfo.environment["NT_FISH"] ?? "", "/opt/homebrew/bin/fish", "/usr/local/bin/fish"]
+        if let fish = fishes.first(where: { !$0.isEmpty && FileManager.default.isExecutableFile(atPath: $0) }) {
+            await otherShellChecks(c, shell: fish, proj: proj)
+        } else {
+            note("copy output: no fish on this Mac, its tab not checked (scripts/shell-marks-test.py runs one given NT_FISH)")
+        }
+    }
+
+    /// Output with no newline at its end: Copy Output gives it without the shell's partial-line mark after it (zsh's `%`,
+    /// fish's `⏎`), and a `%` the command printed itself stays.
+    private static func partialLineChecks(_ c: TerminalWindowController, tab: TerminalTab, run: (String) async -> Bool,
+                                          shell: String) async {
+        let board = NSPasteboard.general
+        let ran = await run("printf 'no newline'")
+        board.clearContents()
+        c.copyCommandOutput(nil)
+        check(ran && board.string(forType: .string) == "no newline",
+              "copy output (\(shell)): output with no newline at its end, without the shell's mark after it",
+              (board.string(forType: .string) ?? "nothing") + " | " + tab.screenTail(3).joined(separator: " | "))
+        let percent = await run("printf 'done 100%%'")
+        board.clearContents()
+        c.copyCommandOutput(nil)
+        check(percent && board.string(forType: .string) == "done 100%", "copy output (\(shell)): a `%` the command printed itself stays",
+              board.string(forType: .string) ?? "nothing")
+    }
+
+    /// A shell elsewhere with prompt marks of its own (over ssh): plain OSC 133 marks, no nonce, no run of Next Term's.
+    /// The items work on them as on Next Term's own, the line read from the cells typed after B.
+    private static func foreignMarksChecks(_ c: TerminalWindowController, tab: TerminalTab) async {
+        let view = tab.view
+        c.show(tab)
+        tab.commandRuns = []
+        view.feed(text: "\u{1b}[H\u{1b}[2J\u{1b}[3J")
+        view.feed(text: "\u{1b}]133;A\u{07}remote$ \u{1b}]133;B\u{07}uname -s\r\n\u{1b}]133;C\u{07}Linux\r\n\u{1b}]133;D;0\u{07}"
+                      + "\u{1b}]133;A\u{07}remote$ \u{1b}]133;B\u{07}")
+        tab.recentCommandsCache = nil
+        let board = NSPasteboard.general
+        board.clearContents()
+        c.copyCommandAndOutput(nil)
+        check(board.string(forType: .string) == "uname -s\nLinux",
+              "copy output: a remote shell's own prompt marks (no nonce) find its command and output", board.string(forType: .string) ?? "nothing")
+        let answer = await mcpCall("read_tab", ["tab_id": tab.id.uuidString, "last_command": true])
+        let last = (jsonObject(answer.text)?["last_command"] as? [String: Any]) ?? [:]
+        check(last["command"] as? String == "uname -s" && last["output"] as? String == "Linux" && last["exit_status"] is NSNull,
+              "copy output: and read_tab's last_command, its exit status unknown rather than guessed", answer.text)
+    }
+
+    /// A local bash or fish tab, with real commands: its integration marks them, so Copy Output and the rest work there as
+    /// in zsh. Its startup files are a home folder of the test's own, never the user's.
+    private static func otherShellChecks(_ c: TerminalWindowController, shell: String, proj: URL) async {
+        let name = (shell as NSString).lastPathComponent
+        let home = proj.appendingPathComponent(".copy-output-\(name)-home")
+        try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try? Data("PS1='\\W \\$ '\nHISTFILE=\"$HOME/.bash_history\"\n".utf8).write(to: home.appendingPathComponent(".bash_profile"))
+        try? FileManager.default.createDirectory(at: home.appendingPathComponent(".config/fish"), withIntermediateDirectories: true)
+        try? Data("function fish_greeting; end\nfunction fish_prompt; printf '%s> ' (basename $PWD); end\n".utf8)
+            .write(to: home.appendingPathComponent(".config/fish/config.fish"))
+        defer { try? FileManager.default.removeItem(at: home) }
+        TerminalTab.testShell = (shell, home.path)
+        defer { TerminalTab.testShell = nil }
+        let tab = c.addTab(directory: proj.path)
+        let label = "copy output (\(shell))"
+        guard await wait(20, { tab.status.integrated }) else {
+            return check(false, "\(label): the tab's shell reports in", tab.screenTail(6).joined(separator: " | "))
+        }
+        c.window?.makeFirstResponder(tab.view)
+        func run(_ line: String) async -> Bool {
+            let before = tab.commandRuns.last.map(runID)
+            tab.view.send(txt: "\u{15}" + line + "\r")
+            let ended = await wait(10) { tab.commandRuns.last.map(runID) != before && tab.commandRuns.last?.exit != nil }
+            await pause(0.4)
+            return ended
+        }
+        let board = NSPasteboard.general
+        let first = await run("printf 'alpha one\\nalpha two\\n'")
+        let second = await run("printf 'beta one\\n\\nbeta two\\n\\n\\n'")
+        board.clearContents()
+        c.copyCommandAndOutput(nil)
+        check(first && second && board.string(forType: .string) == "printf 'beta one\\n\\nbeta two\\n\\n\\n'\nbeta one\n\nbeta two",
+              "\(label): Copy Command and Output gives the last command's line, then its output only",
+              (board.string(forType: .string) ?? "nothing") + " | " + tab.screenTail(6).joined(separator: " | "))
+        // The older command, as a right-click on its output finds it.
+        let terminal = tab.view.getTerminal()
+        let top = terminal.buffer.totalLinesTrimmed + terminal.buffer.yDisp
+        if let alpha = (0..<terminal.rows).first(where: { terminal.getLine(row: $0)?.screenText() == "alpha two" }) {
+            board.clearContents()
+            let menu = c.terminalMenu(for: tab, link: nil, row: top + alpha)
+            _ = perform("Copy Output", in: menu)
+            check(board.string(forType: .string) == "alpha one\nalpha two", "\(label): right-click › Copy Output on an older command's output",
+                  board.string(forType: .string) ?? "nothing")
+        } else {
+            check(false, "\(label): the first output is on screen", tab.screenTail(10).joined(separator: " | "))
+        }
+        c.selectCommandOutput(nil)
+        check(tab.view.getSelection()?.trimmingCharacters(in: .whitespacesAndNewlines) == "beta one\n\nbeta two",
+              "\(label): Select Output selects the last output", tab.view.getSelection() ?? "nothing")
+        tab.view.selectNone()
+        await partialLineChecks(c, tab: tab, run: run, shell: shell)
+        _ = await run("false")
+        let answer = await mcpCall("read_tab", ["tab_id": tab.id.uuidString, "last_command": true])
+        let last = (jsonObject(answer.text)?["last_command"] as? [String: Any]) ?? [:]
+        check(last["command"] as? String == "false" && last["output"] as? String == "" && last["exit_status"] as? Int == 1
+              && (last["directory"] as? String).map { canonicalPath($0) == canonicalPath(proj.path) } == true,
+              "\(label): read_tab's last_command after `false`: its line, no output, exit status 1 and the folder", answer.text)
+        c.requestClose(tab)
+        if let window = c.window { await endSheets(over: window, with: .alertFirstButtonReturn) }
     }
 
     /// A clear leaves the prompt marks of the rows it blanks: output that later passes over them is still one command's,

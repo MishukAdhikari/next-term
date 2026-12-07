@@ -1,6 +1,6 @@
 import Foundation
 
-/// The zsh integration and the private OSC 6973 protocol it speaks.
+/// The shell integrations (zsh, bash, fish) and the private OSC 6973 protocol they speak.
 ///
 /// Next Term starts zsh with `ZDOTDIR` pointing at a directory holding `zshenvScript` as `.zshenv`.
 /// That script restores the user's own `ZDOTDIR`, sources their `.zshenv`, and adds two hooks:
@@ -9,6 +9,14 @@ import Foundation
 ///     ESC ] 6973 ; <nonce> ; end ; <exit status> BEL                         precmd, the command finished
 ///     ESC ] 6973 ; <nonce> ; cwd ; <base64 directory> BEL                    precmd, the working directory
 ///     ESC ] 6973 ; <nonce> ; jobs ; <count> ; <base64 job list> BEL          precmd, suspended/background jobs
+///     ESC ] 6973 ; <nonce> ; eol ; BEL                                       the command's output ended at the cursor
+///
+/// `eol` comes before the shell draws its partial-line mark after output with no newline at its end (zsh's PROMPT_SP
+/// `%`, fish's `⏎`), so Copy Output leaves that mark out (CommandRun.outputEnd). zsh draws it before precmd runs, so the
+/// mark goes at the start of PROMPT_EOL_MARK, zero width; fish sends it from fish_postexec.
+///
+/// bash (BashIntegrationScript) and fish (FishIntegrationScript) send `cmd` (the typed text alone), `end`, `cwd`, `jobs`
+/// and `eol` the same way, with the standard prompt marks (OSC 133) where the shell doesn't write them itself.
 ///
 /// Tab completion's hook (ZshCompletionScript) adds arm, tab, comp, done and line (see CompletionProtocol), the history
 /// hook (ZshHistoryScript) one more, at each new line:
@@ -51,6 +59,8 @@ public enum ShellIntegration {
         case history(version: Int)
         /// The ghost hook's marks: the line as it is edited (GhostProtocol).
         case ghost(GhostProtocol.Message)
+        /// The command's output ended where the cursor is now, before the shell draws anything of its own (`eol`).
+        case outputEnded
     }
 
     /// Parses an OSC 6973 payload (everything after `6973;`). Returns nil unless it carries `nonce`.
@@ -76,6 +86,8 @@ public enum ShellIntegration {
         case "cwd":
             guard let dir = decode(value), dir.hasPrefix("/"), dir.utf8.count <= 4096 else { return nil }
             return .directory(dir)
+        case "eol":
+            return value.isEmpty ? .outputEnded : nil
         case "hist":
             guard value.count <= 9, let version = Int(value), version >= 1 else { return nil }
             return .history(version: version)
@@ -95,24 +107,40 @@ public enum ShellIntegration {
     }
 
     /// Writes `.zshenv`, and beside it Tab completion's `completion.zsh`, the history hook's `history.zsh` and the ghost
-    /// hook's `ghost.zsh`, under `directory` (each only if it changed) and returns the directory to use as `ZDOTDIR`.
+    /// hook's `ghost.zsh`, under `directory` (each only if it changed) and returns the directory to use as `ZDOTDIR`. The
+    /// bash and fish integrations go beside it (`bashScript(zdotdir:)`, `fishDataDirectory(zdotdir:)`).
     public static func install(in directory: URL) throws -> URL {
         let zdotdir = directory.appendingPathComponent("shell/zsh", isDirectory: true)
-        try FileManager.default.createDirectory(at: zdotdir, withIntermediateDirectories: true)
-        let files: [(name: String, script: String)] = [
-            (".zshenv", zshenvScript),
-            ("completion.zsh", ZshCompletionScript.script),
-            ("history.zsh", ZshHistoryScript.script),
-            ("ghost.zsh", ZshGhostScript.script),
+        let files: [(file: URL, script: String)] = [
+            (zdotdir.appendingPathComponent(".zshenv"), zshenvScript),
+            (zdotdir.appendingPathComponent("completion.zsh"), ZshCompletionScript.script),
+            (zdotdir.appendingPathComponent("history.zsh"), ZshHistoryScript.script),
+            (zdotdir.appendingPathComponent("ghost.zsh"), ZshGhostScript.script),
+            (bashScript(zdotdir: zdotdir), BashIntegrationScript.script),
+            (fishScript(zdotdir: zdotdir), FishIntegrationScript.script),
         ]
-        for (name, script) in files {
-            let file = zdotdir.appendingPathComponent(name)
+        for (file, script) in files {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = Data(script.utf8)
             if (try? Data(contentsOf: file)) != data {
                 try data.write(to: file, options: .atomic)
             }
         }
         return zdotdir
+    }
+
+    /// The bash integration's file, beside the zsh one: what a bash tab's `ENV` (bash 4 and later) or `--rcfile` (3.2) names.
+    public static func bashScript(zdotdir: URL) -> URL {
+        zdotdir.deletingLastPathComponent().appendingPathComponent("bash/next-term.bash")
+    }
+
+    /// The folder a fish tab finds first in `XDG_DATA_DIRS`: fish sources `fish/vendor_conf.d/*.fish` from each.
+    public static func fishDataDirectory(zdotdir: URL) -> URL {
+        zdotdir.deletingLastPathComponent().appendingPathComponent("fish-data", isDirectory: true)
+    }
+
+    static func fishScript(zdotdir: URL) -> URL {
+        fishDataDirectory(zdotdir: zdotdir).appendingPathComponent("fish/vendor_conf.d/next-term-shell-integration.fish")
     }
 
     public static let zshenvScript = #"""
@@ -194,6 +222,17 @@ if [[ -o interactive && -n "${__nextterm_nonce-}" && -z "${__nextterm_hooked-}" 
     # starts here. ⌘↑ and ⌘↓ jump between prompts, and ⌥-click on the line being typed moves the cursor there (cl=line:
     # arrow keys along that line). The input starts at zle-line-init (history.zsh), after the prompt is drawn.
     builtin printf '\033]133;D;%s\007\033]133;A;cl=line\007' "$ret"
+    # zsh draws its partial-line mark (PROMPT_SP: the `%` after output with no newline at its end) before precmd runs. A
+    # mark of ours at its start, zero width so the padding after it stays right, says where the output ended, so Copy
+    # Output leaves the `%` out. Not where PROMPT_EOL_MARK is exported: the programs this shell runs would see the nonce.
+    if [[ ${(t)PROMPT_EOL_MARK-} != *export* ]]; then
+      local eol=$'%{\e]6973;'$__nextterm_nonce$';eol;\a%}'
+      if (( ! ${+PROMPT_EOL_MARK} )); then
+        PROMPT_EOL_MARK=$eol'%B%S%#%s%b'
+      elif [[ $PROMPT_EOL_MARK != $eol* ]]; then
+        PROMPT_EOL_MARK=$eol$PROMPT_EOL_MARK
+      fi
+    fi
     # Tab completion's hook, once, now that the user's config and plugins have loaded.
     if [[ -n $__nextterm_completion ]]; then
       typeset -g __nextterm_cstart=$__nextterm_completion
