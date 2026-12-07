@@ -1,5 +1,6 @@
 import AppKit
 import NextTermCore
+import NextTermScreen
 import SwiftTerm
 
 /// A command the integration's marks told of (OSC 6973 cmd, then end): where its prompt was, its line, its folder and,
@@ -213,7 +214,7 @@ extension TerminalTab {
         let terminal = view.getTerminal()
         if let end = run?.outputEnd, end.column > 0, end.column < min(end.line.count, terminal.cols),
            let row = block.output.last(where: { terminal.getScrollInvariantLine(row: first + $0) === end.line }) {
-            found.end = CommandOutput.End(row: row, text: end.line.screenText(trimRight: false, endCol: end.column))
+            found.end = CommandOutput.End(row: row, text: end.line.screenText(in: terminal, trimRight: false, endCol: end.column))
         }
         return found
     }
@@ -280,16 +281,15 @@ extension NextTermView {
                     marked = true
                 case .input:
                     marked = true
-                    if !line.isWideHalf(column) { input.append(ScreenText.character(cell.getCharacter())) }
+                    if !line.isWideHalf(column) { input.append(ScreenText.character(terminal.getCharacter(for: cell))) }
                 case .output:
-                    let character = cell.getCharacter()
-                    if character != " ", character != "\u{0}" { output = true }
+                    if terminal.isDrawn(cell) { output = true }
                 case .none:
                     break
                 }
             }
             let prompt = promptStarts(at: row)
-            return CommandOutput.Row(text: line.screenText(trimRight: !continued), wrapped: line.isWrapped, prompt: prompt,
+            return CommandOutput.Row(text: line.screenText(in: terminal, trimRight: !continued), wrapped: line.isWrapped, prompt: prompt,
                                      marked: marked || prompt, output: output, input: continued ? input : CommandOutput.trimmedRight(input))
         }
     }

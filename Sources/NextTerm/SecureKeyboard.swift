@@ -2,6 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import Darwin
 import NextTermCore
+import NextTermScreen
 import SwiftTerm
 
 extension Preferences {
@@ -89,12 +90,12 @@ enum SecureKeyboard {
         let cursor = terminal.getCursorLocation()
         guard let line = terminal.getLine(row: cursor.y) else { return false }
         let column = min(cursor.x, terminal.cols)
-        var left = line.screenText(trimRight: false, endCol: column)
-        let right = column < terminal.cols ? line.screenText(trimRight: false, startCol: column) : ""
+        var left = line.screenText(in: terminal, trimRight: false, endCol: column)
+        let right = column < terminal.cols ? line.screenText(in: terminal, trimRight: false, startCol: column) : ""
         var row = cursor.y
         var current = line
         while current.isWrapped, row > 0, left.count < 400, let previous = terminal.getLine(row: row - 1) {
-            left = previous.screenText(trimRight: false) + left
+            left = previous.screenText(in: terminal, trimRight: false) + left
             current = previous
             row -= 1
         }

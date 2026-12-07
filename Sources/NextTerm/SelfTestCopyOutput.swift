@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import NextTermCore
+import NextTermScreen
 import SwiftTerm
 
 #if DEBUG
@@ -32,7 +33,7 @@ extension SelfTest {
         // AE1: a right-click on the first command's output, as a hand does: Copy Output takes that one's output only.
         let board = NSPasteboard.general
         let terminal = view.getTerminal()
-        guard let alphaRow = (0..<terminal.rows).first(where: { terminal.getLine(row: $0)?.screenText() == "alpha two" }) else {
+        guard let alphaRow = (0..<terminal.rows).first(where: { terminal.getLine(row: $0)?.screenText(in: terminal) == "alpha two" }) else {
             return check(false, "copy output: the first output is on screen", tab.screenTail(12).joined(separator: " | "))
         }
         let cell = view.cellSize
@@ -189,7 +190,7 @@ extension SelfTest {
         // The older command, as a right-click on its output finds it.
         let terminal = tab.view.getTerminal()
         let top = terminal.buffer.totalLinesTrimmed + terminal.buffer.yDisp
-        if let alpha = (0..<terminal.rows).first(where: { terminal.getLine(row: $0)?.screenText() == "alpha two" }) {
+        if let alpha = (0..<terminal.rows).first(where: { terminal.getLine(row: $0)?.screenText(in: terminal) == "alpha two" }) {
             board.clearContents()
             let menu = c.terminalMenu(for: tab, link: nil, row: top + alpha)
             _ = perform("Copy Output", in: menu)

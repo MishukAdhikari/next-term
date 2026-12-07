@@ -1,5 +1,6 @@
 import AppKit
 import NextTermCore
+import NextTermScreen
 
 /// Each restored pane's action, applied once (KTD3, KTD6). A note was shown before the shell started, and a tab on a
 /// server connects by itself, so neither waits. A line put back, or an automatic resume, waits until the shell is ready:
@@ -549,7 +550,7 @@ final class StartWatcher {
         var lines: [String] = []
         for row in from...last {
             guard let line = terminal.getScrollInvariantLine(row: row) else { continue }
-            let text = line.screenText()
+            let text = line.screenText(in: terminal)
             if line.isWrapped, !lines.isEmpty {
                 lines[lines.count - 1] += text
             } else {
