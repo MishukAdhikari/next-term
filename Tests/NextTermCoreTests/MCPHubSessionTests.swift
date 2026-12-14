@@ -143,7 +143,7 @@ import Testing
                 answer("prompts/list"),
             ]
             let data = try JSONSerialization.data(withJSONObject: answers, options: [.sortedKeys, .withoutEscapingSlashes])
-            #expect(SecretRun.digest(data) == "59b537f0e31250cd756cbdbfa5a2cba60bdd64fbeb2a0b82893da79c104e89f8")
+            #expect(SecretRun.digest(data) == "3b123f39fda3c3534a8032401245828816c5da37f0c3ab4d93fcacf3a751a097")
             // A catalog tool is unknown, as it was.
             let called = MCPServer.respond(to: ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "mcp_servers"]],
                                            version: "0", extra: hub.tools, callExtra: hub.call) { _, _ in MCPServer.CallResult(text: "") }

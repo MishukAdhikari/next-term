@@ -1,5 +1,6 @@
 import Foundation
 import NextTermCore
+import NextTermScreen
 import SwiftTerm
 
 /// Scrollback on the update and quit paths (R4, KTD9). At an update quit, or a quit under "Resume where I left off", each
@@ -56,7 +57,7 @@ enum SessionScrollback {
         for row in first...last {
             guard let current = line else { break }
             line = terminal.getScrollInvariantLine(row: row + 1)
-            rows.append(ScrollbackText.Row(text(of: current, wrapsOn: line?.isWrapped == true), wrapped: current.isWrapped))
+            rows.append(ScrollbackText.Row(text(of: current, wrapsOn: line?.isWrapped == true, in: terminal), wrapped: current.isWrapped))
         }
         return Capture(rows: rows, firstRow: first, dropped: tab.droppedEchoes, extent: extent)
     }
@@ -76,7 +77,7 @@ enum SessionScrollback {
             var text = ""
             for row in start...end {
                 guard let line = terminal.getScrollInvariantLine(row: row) else { continue }
-                text += Self.text(of: line, wrapsOn: terminal.getScrollInvariantLine(row: row + 1)?.isWrapped == true)
+                text += Self.text(of: line, wrapsOn: terminal.getScrollInvariantLine(row: row + 1)?.isWrapped == true, in: terminal)
             }
             shown.insert(text, at: 0)
             end = start - 1
@@ -86,7 +87,7 @@ enum SessionScrollback {
 
     /// A row's text: the second cell of a wide character skipped, and the cells after its last character kept only when
     /// the line wraps on from it, as the wrapped line holds them.
-    private static func text(of line: BufferLine, wrapsOn: Bool) -> String {
-        line.translateToString(trimRight: !wrapsOn, skipNullCellsFollowingWide: true)
+    private static func text(of line: BufferLine, wrapsOn: Bool, in terminal: Terminal) -> String {
+        line.keptText(in: terminal, trimRight: !wrapsOn)
     }
 }

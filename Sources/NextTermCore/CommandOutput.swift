@@ -1,10 +1,12 @@
 import Foundation
 
-/// A command and its output, found in a terminal's rows by the prompt marks Next Term's zsh writes (OSC 133: A where a
-/// prompt starts, B where the line typed starts, C where the output starts, D where the command ended; see
-/// ShellIntegration): Edit › Copy Output, Copy Command and Output, Select Output, Send Command and Output to Agent, and
-/// read_tab's `last_command`. A tab whose shell writes no marks (bash, fish, ssh, tmux, herdr) has none of them, and
-/// says so instead of guessing.
+/// A command and its output, found in a terminal's rows by the standard prompt marks (OSC 133: A where a prompt starts,
+/// B where the line typed starts, C where the output starts, D where the command ended): Edit › Copy Output, Copy Command
+/// and Output, Select Output, Send Command and Output to Agent, and read_tab's `last_command`. Next Term's zsh, bash and
+/// fish integrations write them (ShellIntegration), and so does a shell on a host over ssh with an integration of its own
+/// (fish 4 does by itself): the marks are read wherever they come from. A tab whose rows hold none (a remote shell
+/// without them, tmux and herdr, which keep them to themselves) has none of these commands, and says so instead of
+/// guessing.
 ///
 /// The rows are read from the terminal as they are now (TerminalCommandOutput), so a resize that wraps them again or a
 /// clear leaves nothing stale: a command is the rows from one primary prompt mark to the next, its line the cells typed
@@ -105,15 +107,34 @@ public enum CommandOutput {
         blocks.last { $0.finished }
     }
 
-    /// `block`'s output as text: rows the terminal wrapped joined again, blank lines at the end left out.
-    public static func output(of block: Block, in rows: [Row]) -> String {
+    /// Where a command's output ended, as the shell said (its `eol` mark): the row, and that row's text up to the column.
+    /// What the row holds after it is the shell's own partial-line mark after output with no newline at its end (zsh's
+    /// `%` and the spaces after it, fish's `⏎`), not the command's.
+    public struct End: Equatable, Sendable {
+        public let row: Int
+        public let text: String
+
+        public init(row: Int, text: String) {
+            self.row = row
+            self.text = text
+        }
+    }
+
+    /// `block`'s output as text: rows the terminal wrapped joined again, blank lines at the end left out. With `end`, the
+    /// row where the output ended stops there: the shell's partial-line mark after it is left out, a `%` the command
+    /// printed itself kept.
+    public static func output(of block: Block, in rows: [Row], end: End? = nil) -> String {
         guard !block.output.isEmpty else { return "" }
+        var rows = rows
+        if let end, block.output.contains(end.row) { rows[end.row].text = end.text }
         return joined(rows, block.output.lowerBound...(block.output.upperBound - 1), \.text)
     }
 
     /// Copy Command and Output, and what Send Command and Output to Agent sends: the line, then what it printed.
+    /// A line nobody named (a remote shell's marks with no B, where the typed cells can't be told from the prompt) is left
+    /// out rather than guessed.
     public static func commandAndOutput(command: String, output: String) -> String {
-        output.isEmpty ? command : command + "\n" + output
+        output.isEmpty || command.isEmpty ? command + output : command + "\n" + output
     }
 
     /// The rows' `part`, a wrapped row joined to the one above, each line trimmed at its right.
@@ -173,7 +194,8 @@ public enum CommandOutput {
 
     /// Said where a tab's shell marks no commands: the right-click menu's line, and read_tab's note.
     public static let noMarksLine = "The shell marks no commands here"
-    public static let noMarksNote = noMarksLine + " (only Next Term's zsh on this Mac does; not bash, fish, ssh, tmux or herdr): read its screen instead."
+    public static let noMarksNote = noMarksLine
+        + " (Next Term's zsh, bash and fish do, and a remote shell with prompt marks of its own; tmux and herdr keep them): read its screen instead."
     public static let noneYetNote = "No command has finished in this tab yet."
     /// Said while a full-screen program covers the shell's rows.
     public static let fullScreenLine = "A full-screen program is running"

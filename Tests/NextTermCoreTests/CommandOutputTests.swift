@@ -140,6 +140,48 @@ import Testing
     @Test func copyCommandAndOutputPutsTheLineFirst() {
         #expect(CommandOutput.commandAndOutput(command: "git status", output: "On branch main") == "git status\nOn branch main")
         #expect(CommandOutput.commandAndOutput(command: "false", output: "") == "false")
+        // A line nobody named (a remote shell's marks without B): the output alone, never a guess and no blank line first.
+        #expect(CommandOutput.commandAndOutput(command: "", output: "a b c") == "a b c")
+    }
+
+    // MARK: zsh's partial-line mark
+
+    /// `printf foo` in zsh: its output, then zsh's PROMPT_SP `%` and the spaces after it on the same row (which wrap to the
+    /// prompt's row), where the integration's `eol` mark said the output ended at column 3.
+    @Test func thePartialLineMarkAfterOutputWithNoNewlineIsLeftOut() {
+        let rows: [Row] = [Self.prompt("printf foo"), Self.out("foo%" + String(repeating: " ", count: 20)), Self.prompt("")]
+        let block = CommandOutput.blocks(rows)[0]
+        #expect(CommandOutput.output(of: block, in: rows) == "foo%") // as the rows hold it
+        #expect(CommandOutput.output(of: block, in: rows, end: CommandOutput.End(row: 1, text: "foo")) == "foo")
+        // A `%` the command printed itself, before zsh's own: kept.
+        let percent: [Row] = [Self.prompt("printf 'foo%%'"), Self.out("foo%%"), Self.prompt("")]
+        let percentBlock = CommandOutput.blocks(percent)[0]
+        #expect(CommandOutput.output(of: percentBlock, in: percent, end: CommandOutput.End(row: 1, text: "foo%")) == "foo%")
+        // Output on several rows ending with no newline: only its last row is cut.
+        let lines: [Row] = [Self.prompt("printf 'a%%\\nb'"), Self.out("a%"), Self.out("b%"), Self.prompt("")]
+        let linesBlock = CommandOutput.blocks(lines)[0]
+        #expect(CommandOutput.output(of: linesBlock, in: lines, end: CommandOutput.End(row: 2, text: "b")) == "a%\nb")
+        // Output ending in a newline has no mark to leave out: an end outside the output changes nothing.
+        let plain: [Row] = [Self.prompt("echo 100%"), Self.out("100%"), Self.prompt("")]
+        let plainBlock = CommandOutput.blocks(plain)[0]
+        #expect(CommandOutput.output(of: plainBlock, in: plain, end: CommandOutput.End(row: 2, text: "~ % ")) == "100%")
+        #expect(CommandOutput.output(of: plainBlock, in: plain, end: nil) == "100%")
+    }
+
+    @Test func theEndMarkIsParsedWithTheTabsNonceOnly() {
+        #expect(ShellIntegration.parse(Array("n0nce;eol;".utf8), nonce: "n0nce") == .outputEnded)
+        #expect(ShellIntegration.parse(Array("n0nce;eol;3".utf8), nonce: "n0nce") == nil)
+        #expect(ShellIntegration.parse(Array("other;eol;".utf8), nonce: "n0nce") == nil)
+    }
+
+    /// The zsh integration puts its `eol` mark at the start of PROMPT_EOL_MARK, zero width, zsh's default after it, and
+    /// leaves an exported one alone.
+    @Test func zshMarksWhereTheOutputEndedBeforeItsPartialLineMark() {
+        let script = ShellIntegration.zshenvScript
+        #expect(script.contains(#"local eol=$'%{\e]6973;'$__nextterm_nonce$';eol;\a%}'"#))
+        #expect(script.contains("PROMPT_EOL_MARK=$eol'%B%S%#%s%b'"))
+        #expect(script.contains("PROMPT_EOL_MARK=$eol$PROMPT_EOL_MARK"))
+        #expect(script.contains("${(t)PROMPT_EOL_MARK-} != *export*"))
     }
 
     // MARK: read_tab's last_command

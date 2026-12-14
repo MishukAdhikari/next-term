@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import NextTermCore
+import NextTermScreen
 import SwiftTerm
 
 #if DEBUG
@@ -125,7 +126,7 @@ extension SelfTest {
         await pause(0.3)
         let terminal = view.getTerminal()
         let cursor = terminal.getCursorLocation()
-        guard let line = terminal.getLine(row: cursor.y)?.screenText(), let range = line.range(of: "echo abcdefgh") else {
+        guard let line = terminal.getLine(row: cursor.y)?.screenText(in: terminal), let range = line.range(of: "echo abcdefgh") else {
             return check(false, "mac keys R21: the line is on screen")
         }
         let column = line.distance(from: line.startIndex, to: range.lowerBound) + 5 // the "a"
@@ -269,7 +270,7 @@ extension SelfTest {
         let terminal = view.getTerminal()
         let rows = terminal.rows
         var found: Int?
-        for y in 0..<rows where terminal.getLine(row: y)?.screenText().contains("services marker text") == true { found = y }
+        for y in 0..<rows where terminal.getLine(row: y)?.screenText(in: terminal).contains("services marker text") == true { found = y }
         guard let y = found else { return check(false, "mac keys R20: the marker is on screen") }
         let row = terminal.buffer.yDisp + y
         view.selection.setSelection(start: Position(col: 0, row: row), end: Position(col: 20, row: row))

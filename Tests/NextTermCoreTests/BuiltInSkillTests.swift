@@ -256,7 +256,7 @@ import Testing
         for words in ["Escape gives the safe answer", "never a button that deletes or goes ahead", "Go to Next Agent Needing You brings the panels",
                       "⌘↑ and ⌘↓ jump to the previous and next prompt", "they scroll a page", "Edit › Navigate", "⌥-click", "These keys are fixed",
                       "once that notice has gone, so has its undo", "Focus Project Sidebar", "Secure Keyboard Entry", "from a server over ssh or inside tmux or herdr",
-                      "first stop of the window's Tab and Shift-Tab loop", "⇧↩ and ⌥↩ start a new line", "text size of the editor and of open chats",
+                      "first stop of the window's Tab and Shift-Tab loop", "Space, Escape or ⌘W close it", "⇧↩ and ⌥↩ start a new line", "text size of the editor and of open chats",
                       "Next Change and Previous Change", "Save As… under ⌥", "Move Tab Left and Right", "a key macOS keeps", "⌘. cancels the recording",
                       // Lists, Find in Files, find bars, Settings, the chat view, a panel's File and Window keys, the ⌥ alternates.
                       "⌘↑ and ⌘↓ to the first and last row", "⌥⌘C, ⌥⌘W and ⌥⌘R", "back to the text it searched", "⌘[ and ⌘]",

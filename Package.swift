@@ -22,10 +22,14 @@ let package = Package(
         // Platform-neutral logic (tab status, command classification). No AppKit, but not ready for iOS as it
         // is: iOS has no Process (how Git.swift runs git) and no homeDirectoryForCurrentUser.
         .target(name: "NextTermCore", dependencies: ["SQLiteConfig"], linkerSettings: [.linkedLibrary("sqlite3")]),
+        // A terminal's screen read as text (SwiftTerm's buffer lines), apart from the app so the tests run it on a
+        // terminal of their own.
+        .target(name: "NextTermScreen", dependencies: ["NextTermCore", .product(name: "SwiftTerm", package: "SwiftTerm")]),
         .executableTarget(
             name: "NextTerm",
             dependencies: [
                 "NextTermCore",
+                "NextTermScreen",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
                 .product(name: "Shiki", package: "shiki-swift"),
                 .product(name: "SwiftDraw", package: "SwiftDraw"),
@@ -33,6 +37,7 @@ let package = Package(
         ),
         // Fixtures: hand-written config files of other apps for the import tests, read from the source tree.
         .testTarget(name: "NextTermCoreTests", dependencies: ["NextTermCore"], exclude: ["Fixtures"]),
+        .testTarget(name: "NextTermScreenTests", dependencies: ["NextTermScreen", .product(name: "SwiftTerm", package: "SwiftTerm")]),
     ],
     swiftLanguageModes: [.v5]
 )

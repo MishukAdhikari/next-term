@@ -1,6 +1,7 @@
 import AppKit
 import CoreServices
 import NextTermCore
+import Quartz
 
 protocol ProjectSidebarDelegate: AnyObject {
     /// Type text into the active terminal.
@@ -87,6 +88,11 @@ final class SidebarOutlineView: NSOutlineView {
         whilePressed?()
         super.mouseDown(with: event) // sends the action on mouse-up, and the double action on a double-click
     }
+
+    // Quick Look's panel asks the key window's responder chain who controls it: the tree that opened it (SidebarQuickLook).
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { SidebarQuickLook.shared.controls(self) }
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) { if let panel { SidebarQuickLook.shared.attach(panel) } }
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) { if let panel { SidebarQuickLook.shared.detach(panel) } }
 
     // The Edit menu's Cut, Copy and Paste: the selected files, as in Finder.
     @objc func cut(_ sender: Any?) { files?.cutSelectedFiles() }

@@ -1,5 +1,6 @@
 import AppKit
 import NextTermCore
+import NextTermScreen
 import SwiftTerm
 
 /// SwiftTerm's local-process view, with hooks for the activity the status machine needs.
@@ -667,9 +668,9 @@ final class NextTermView: LocalProcessTerminalView {
         while row < rows {
             guard let first = terminal.getLine(row: row) else { row += 1; continue }
             var end = row
-            var text = first.screenText(trimRight: false)
+            var text = first.screenText(in: terminal, trimRight: false)
             while let next = terminal.getLine(row: end + 1), next.isWrapped {
-                text += next.screenText(trimRight: false)
+                text += next.screenText(in: terminal, trimRight: false)
                 end += 1
             }
             if text.contains(link) {
@@ -783,8 +784,8 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
     private(set) var directory: String {
         didSet { if !leftStartFolder, remote == nil, canonicalPath(directory) != canonicalPath(oldValue) { leftStartFolder = true } }
     }
-    /// The shell has been in another folder than the one it started in. Without the zsh integration (bash,
-    /// fish) a `cd` is not a command anyone sees, so this is what says the tab was used.
+    /// The shell has been in another folder than the one it started in. Without an integration (another shell, or
+    /// one whose startup replaced it) a `cd` is not a command anyone sees, so this is what says the tab was used.
     private(set) var leftStartFolder = false
     private(set) var exited = false
     /// The shell ended by itself (`exit`, Ctrl-D), so the tab goes. A shell that failed or was killed has
@@ -959,13 +960,10 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         // SwiftTerm's forkpty and execve close nothing: without this the shell would hold every earlier tab's pty
         // master (and the MCP socket), and after a crash or Force Quit the kernel could hang none of those tabs up.
         DescriptorSweep.markCloseOnExec()
-        view.startProcess(
-            executable: shellPath,
-            args: [],
-            environment: environment(shellName: shellName),
-            execName: "-" + shellName, // leading dash: a login shell, like Terminal.app
-            currentDirectory: directory
-        )
+        var args: [String] = []
+        var execName = "-" + shellName // leading dash: a login shell, like Terminal.app
+        let env = environment(shellName: shellName, args: &args, execName: &execName)
+        view.startProcess(executable: shellPath, args: args, environment: env, execName: execName, currentDirectory: directory)
         // The kernel tells us when the shell process becomes something else. Text cannot: `omz reload`
         // and `alias reload='exec zsh'` hide the exec, and the new shell has no integration.
         let pid = view.process.shellPid
@@ -1518,11 +1516,12 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
     /// A scroll-invariant row's text, trimmed at its right, without the cells of `ghost` on it: what is left of them and
     /// right of them, the right part trimmed, then the whole.
     private func rowText(_ row: Int, excluding ghost: [GhostScreen.Span]) -> String {
-        guard let line = view.getTerminal().getScrollInvariantLine(row: row) else { return "" }
-        guard let cut = ghost.first(where: { $0.row == row }) else { return line.screenText() }
+        let terminal = view.getTerminal()
+        guard let line = terminal.getScrollInvariantLine(row: row) else { return "" }
+        guard let cut = ghost.first(where: { $0.row == row }) else { return line.screenText(in: terminal) }
         let end = min(cut.columns.upperBound, line.count)
-        let left = line.screenText(trimRight: false, endCol: min(cut.columns.lowerBound, line.count))
-        let right = end < line.count ? line.screenText(startCol: end) : ""
+        let left = line.screenText(in: terminal, trimRight: false, endCol: min(cut.columns.lowerBound, line.count))
+        let right = end < line.count ? line.screenText(in: terminal, startCol: end) : ""
         return ScreenText.trimmedLine(left + right)
     }
 
@@ -1531,7 +1530,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         let terminal = view.getTerminal()
         guard let last = lastTextRow() else { return (0, []) }
         let first = max(terminal.buffer.totalLinesTrimmed, last - count + 1)
-        return (first, (first...last).map { terminal.getScrollInvariantLine(row: $0)?.screenText() ?? "" })
+        return (first, (first...last).map { terminal.getScrollInvariantLine(row: $0)?.screenText(in: terminal) ?? "" })
     }
 
     /// The last line that exists, in scroll-invariant rows, found by bisection (SwiftTerm keeps the line count internal).
@@ -1567,7 +1566,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         // Skip blank rows at the bottom (at most one screen of them).
         var last = low
         while last > top, low - last < terminal.rows,
-              terminal.getScrollInvariantLine(row: last)?.screenText().isEmpty ?? true {
+              terminal.getScrollInvariantLine(row: last)?.screenText(in: terminal).isEmpty ?? true {
             last -= 1
         }
         return last
@@ -1629,7 +1628,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             guard let line = terminal.getScrollInvariantLine(row: span.row) else { break }
             let end = min(span.columns.upperBound, line.count)
             guard span.columns.lowerBound < end else { break }
-            read += line.screenText(trimRight: false, startCol: span.columns.lowerBound, endCol: end)
+            read += line.screenText(in: terminal, trimRight: false, startCol: span.columns.lowerBound, endCol: end)
             shown.append(GhostScreen.Span(row: span.row, columns: span.columns.lowerBound..<end))
         }
         let width = shown.reduce(0) { $0 + $1.columns.count }
@@ -1744,7 +1743,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         var lines: [String] = []
         for row in max(start, last - 60)...last {
             guard let line = terminal.getScrollInvariantLine(row: row) else { continue }
-            let text = line.screenText()
+            let text = line.screenText(in: terminal)
             if line.isWrapped, !lines.isEmpty { lines[lines.count - 1] += text } else { lines.append(text) }
         }
         guard let held = GitOutput.heldBranch(lines.joined(separator: "\n")) else { return }
@@ -1795,7 +1794,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         let terminal = view.getTerminal()
         let command = status.command.trimmingCharacters(in: .whitespaces)
         for row in first...last {
-            guard let text = terminal.getScrollInvariantLine(row: row)?.screenText(), !text.isEmpty else { continue }
+            guard let text = terminal.getScrollInvariantLine(row: row)?.screenText(in: terminal), !text.isEmpty else { continue }
             if command.count >= 6 && text.contains(command) { continue } // a URL typed in the command line is not served
             if let url = ServedURL.find(in: text) {
                 servedURL = url
@@ -2305,6 +2304,8 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             if !dir.isEmpty { directory = dir }
         case .jobs(let count, let summary):
             status.jobsChanged(count: count, summary: summary)
+        case .outputEnded:
+            return commandRunOutputEnded()
         }
         delegate?.tabDidChange(self)
     }
@@ -2759,7 +2760,8 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
     /// suggestions were chosen for it, so its hook turned the plugin's off (GhostSession).
     private(set) var ghostStart: String?
 
-    private func environment(shellName: String) -> [String] {
+    /// The shell's environment, and how it starts: bash with its integration's arguments (BashIntegrationScript.launch).
+    private func environment(shellName: String, args: inout [String], execName: inout String) -> [String] {
         // A fresh terminal, not a child of whatever launched Next Term (see TerminalEnvironment).
         var env = TerminalEnvironment.clean(ProcessInfo.processInfo.environment)
         env["TERM"] = "xterm-256color"
@@ -2792,12 +2794,38 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             ghostStart = GhostPreferences.startValue
             if let ghostStart { env[ShellIntegration.ghostVariable] = ghostStart }
         }
+        #if DEBUG
+        // A self-test's bash or fish tab reads the startup files of a home folder of its own, never the user's.
+        if let home = Self.testShell?.home { env["HOME"] = home }
+        #endif
+        // bash and fish: the prompt marks and the integration's own marks too (BashIntegrationScript,
+        // FishIntegrationScript), loaded without editing a file of the user's.
+        if shellName == "bash", let zdotdir = AppSupport.zshIntegrationDirectory {
+            let launch = BashIntegrationScript.launch(bash: shellPath, script: ShellIntegration.bashScript(zdotdir: zdotdir).path,
+                                                      environment: env)
+            env.merge(launch.environment) { $1 }
+            env[ShellIntegration.nonceVariable] = nonce
+            args = launch.arguments
+            execName = launch.execName
+        } else if shellName == "fish", let zdotdir = AppSupport.zshIntegrationDirectory {
+            env.merge(FishIntegrationScript.environment(dataDirectory: ShellIntegration.fishDataDirectory(zdotdir: zdotdir).path,
+                                                        environment: env)) { $1 }
+            env[ShellIntegration.nonceVariable] = nonce
+        }
         environmentPath = env["PATH"] ?? ""
         claudePort = env["CLAUDE_CODE_SSE_PORT"]
         return env.map { "\($0.key)=\($0.value)" }
     }
 
+    #if DEBUG
+    /// A self-test's shell for the tabs it opens (a bash or fish), with a home folder of its own; nil: the login shell.
+    nonisolated(unsafe) static var testShell: (path: String, home: String)?
+    #endif
+
     private static func loginShell() -> String {
+        #if DEBUG
+        if let testShell { return testShell.path }
+        #endif
         if let pw = getpwuid(getuid()), let shell = pw.pointee.pw_shell {
             let path = String(cString: shell)
             if FileManager.default.isExecutableFile(atPath: path) { return path }

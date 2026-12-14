@@ -3,8 +3,8 @@ import SwiftTerm
 
 /// The keys every Mac terminal has for moving through what a terminal shows (R18): ⌘↑ / ⌘↓ jump to the previous / next
 /// prompt, ⇧⌘↑ / ⇧⌘↓ select to it, ⌘Home / ⌘End scroll to the top / bottom, ⌘Page Up / ⌘Page Down a page. Prompts are
-/// where the shell integration's standard mark (OSC 133 A) put them. A shell without it (ssh, tmux, herdr, bash or fish
-/// with no integration) has none: there ⌘↑ / ⌘↓ scroll a page, and beep only where there is nothing to scroll (the
+/// where the standard mark (OSC 133 A) put them: Next Term's zsh, bash and fish integrations write it, as does a remote
+/// shell with an integration of its own. A shell without it (tmux, herdr, a remote shell with none) has none: there ⌘↑ / ⌘↓ scroll a page, and beep only where there is nothing to scroll (the
 /// alternate screen, or already at the end). Home, End and Page Up / Down without ⌘ stay the program's.
 enum TerminalPromptKeys {
     enum Key: Equatable {

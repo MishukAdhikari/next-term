@@ -1,4 +1,5 @@
 import NextTermCore
+import NextTermScreen
 import SwiftTerm
 
 /// What a tab's screen shows, as its agent's own shapes read it.
@@ -49,7 +50,7 @@ extension TerminalTab {
         guard let last = lastTextRow() else { return [] }
         let first = max(terminal.buffer.totalLinesTrimmed, last - count + 1)
         let rows: [ScreenRow] = (first...last).map { (row: Int) -> ScreenRow in
-            Self.screenRow(terminal.getScrollInvariantLine(row: row))
+            Self.screenRow(terminal.getScrollInvariantLine(row: row), in: terminal)
         }
         guard let divider = restoreDivider else { return rows }
         let texts: [String] = rows.map { (row: ScreenRow) -> String in row.text }
@@ -57,12 +58,12 @@ extension TerminalTab {
         return Array(rows.suffix(live.count))
     }
 
-    /// A line's text, as `screenText()` gives it, and the background of each of its cells. That text has a character for
+    /// A line's text, as `screenText(in:)` gives it, and the background of each of its cells. That text has a character for
     /// every cell but a wide character's second cell, which has no colour here either, so each colour falls on its own
     /// character (ScreenRowTests); where characters join (a combining mark), the row keeps no colours.
-    static func screenRow(_ line: BufferLine?) -> ScreenRow {
+    static func screenRow(_ line: BufferLine?, in terminal: Terminal) -> ScreenRow {
         guard let line else { return ScreenRow("") }
-        let text = line.screenText()
+        let text = line.screenText(in: terminal)
         let cells = min(line.count, line.getTrimmedLength())
         let colors: [Int] = (0..<max(0, cells)).filter { !line.isWideHalf($0) }.map { (column: Int) -> Int in
             background(line[column].attribute)
