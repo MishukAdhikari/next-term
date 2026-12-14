@@ -148,13 +148,32 @@ public enum ProjectSearch {
     /// Go to File's list: `files(in:git:)`, and the `.env` files git ignores (`.env`, `.env.local` and the like), since
     /// they are the user's own to open. Only this list has them: the MCP tools keep refusing them (MCPProjects.secretReason).
     public static func goToFiles(in root: String, git: String?, protected: ProtectedPlaces = .current) -> [String] {
-        let listed = files(in: root, git: git, protected: protected)
-        guard let git, protected.walk(from: root).skipped.isEmpty else { return listed }
+        adding(envFiles(in: root, git: git, protected: protected), to: files(in: root, git: git, protected: protected))
+    }
+
+    /// `paths` with the `.env` files of `envFiles` among them, in order.
+    public static func adding(_ env: [String], to paths: [String]) -> [String] {
+        env.isEmpty ? paths : Array(Set(paths).union(env)).sorted()
+    }
+
+    /// The `.env` files git ignores. Finding them takes git through every ignored folder (node_modules, vendor): in a
+    /// big repository ten times as long as listing its files, so Go to File lists those first and adds these after.
+    public static func envFiles(in root: String, git: String?, protected: ProtectedPlaces = .current) -> [String] {
+        guard let git, protected.walk(from: root).skipped.isEmpty else { return [] }
         let ignored = ["-C", root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--",
                        ":(glob)**/.env", ":(glob)**/.env.*"]
-        guard let data = GitRunner.run(git, ignored, timeout: 30) else { return listed }
-        let found: [String] = data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }.filter(isEnvFile)
-        return found.isEmpty ? listed : Array(Set(listed).union(found)).sorted()
+        guard let data = GitRunner.run(git, ignored, timeout: 30) else { return [] }
+        return data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }.filter(isEnvFile)
+    }
+
+    /// What Go to File says in place of an empty list, and whether it is still at work (nil: it lists files, or nothing
+    /// is typed and no file was opened lately). `listed`: there is a file list to search; `listing`: one is being read.
+    public static func goToFileMessage(query: String, rows: Int, listed: Bool, listing: Bool, searching: Bool) -> (text: String, working: Bool)? {
+        guard rows == 0 else { return nil }
+        if !listed { return (query.isEmpty ? "Listing the project’s files…" : "Searching…", true) }
+        if query.isEmpty { return nil }
+        // A file made since the last list may be in the one being read: nothing is said to be missing before that.
+        return listing || searching ? ("Searching…", true) : ("No files match “\(query)”", false)
     }
 
     /// `.env`, `.env.local`, `config/.env.production`: a dotenv file by its name.

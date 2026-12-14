@@ -42,10 +42,24 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
     }
     nonisolated(unsafe) private static var catalogs: [String: Catalog] = [:]
     private static let queue = DispatchQueue(label: "nextterm.go-to-file", qos: .userInitiated)
+    /// Reads the file lists, apart from `queue`: a search never waits for one.
+    private static let lister = DispatchQueue(label: "nextterm.go-to-file.list", qos: .userInitiated)
     private static let git = GitRunner.locateGit()
     private var catalog: Catalog?
     /// Each keystroke's search; a newer one makes older results stale.
     private var generation = 0
+    /// The list being read, by its turn, nil when none is; and whether the last keystroke's search is still out.
+    private var listing: Int?
+    private var listings = 0
+    private var searching = false
+    /// While at work for longer than a blink, a spinner takes the magnifier's place.
+    private let glass = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil) ?? NSImage())
+    private let spinner = NSProgressIndicator()
+    private let message = NSTextField(labelWithString: "")
+    #if DEBUG
+    /// For the self-test: how long reading a list takes at least.
+    nonisolated(unsafe) static var listingDelay: TimeInterval = 0
+    #endif
     /// The last search, so a longer query only looks through what the shorter one found.
     private var last: (query: String, catalog: Catalog, matches: [FuzzyIndex.Match])?
 
@@ -69,6 +83,8 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
         self.tasks = tasks
         field.stringValue = query ?? ""
         last = nil
+        rows = [] // another project's, or an older search's
+        table.reloadData()
         catalog = Self.catalogs[self.root]
         position(over: parent)
         if panel.parent == nil { parent.addChildWindow(panel, ordered: .above) }
@@ -81,6 +97,10 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
 
     func close() {
         generation += 1
+        searching = false
+        listing = nil // its list is still kept for the next time
+        workingSince = nil
+        spin(false)
         panel.parent?.removeChildWindow(panel)
         panel.orderOut(nil)
     }
@@ -94,29 +114,44 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
         panel.setFrame(NSRect(x: frame.midX - width / 2, y: parent.contentTop - 72 - height, width: width, height: height), display: false)
     }
 
-    /// The project's files: git's list (tracked and new, without ignored files but with the `.env` files), else a quick walk. Neither goes into a
-    /// protected place below the root (ProtectedPlaces), and a repository that is never a project (dotfiles in ~) is
-    /// walked as a folder.
+    /// The project's files: git's list (tracked and new, without ignored files), then with the `.env` files git ignores,
+    /// which take much longer to find; else a quick walk. Neither goes into a protected place below the root
+    /// (ProtectedPlaces), and a repository that is never a project (dotfiles in ~) is walked as a folder.
     private func reloadCatalog() {
         let root = self.root
-        Self.queue.async { [weak self] in
-            let paths: [String]
-            var complete = true
+        let known = Self.catalogs[root]?.index.paths.filter(ProjectSearch.isEnvFile) ?? []
+        listings += 1
+        let turn = listings
+        listing = turn
+        showProgress()
+        Self.lister.async { [weak self] in
+            #if DEBUG
+            if Self.listingDelay > 0 { Thread.sleep(forTimeInterval: Self.listingDelay) }
+            #endif
             let project: String? = ProjectRoot.project(from: root)
+            var last: Catalog?
+            func publish(_ paths: [String], complete: Bool = true) {
+                let before = last ?? DispatchQueue.main.sync { Self.catalogs[root] }
+                let catalog = before.flatMap { $0.index.paths == paths && $0.complete == complete ? $0 : nil }
+                    ?? Catalog(index: FuzzyIndex(paths: paths), complete: complete)
+                last = catalog
+                DispatchQueue.main.async {
+                    Self.catalogs[root] = catalog
+                    self?.catalogReady(catalog, for: root)
+                }
+            }
             if Self.git != nil, let project, FileManager.default.fileExists(atPath: (project as NSString).appendingPathComponent(".git")) {
-                paths = ProjectSearch.goToFiles(in: root, git: Self.git)
+                let files = ProjectSearch.files(in: root, git: Self.git)
+                publish(ProjectSearch.adding(known, to: files)) // those known from before stay meanwhile
+                publish(ProjectSearch.adding(ProjectSearch.envFiles(in: root, git: Self.git), to: files))
             } else {
-                (paths, complete) = FileWalker.files(in: root)
+                let (paths, complete) = FileWalker.files(in: root)
+                publish(paths, complete: complete)
             }
-            let old = Self.catalogs[root]
-            if let old, old.index.paths == paths {
-                DispatchQueue.main.async { self?.catalogReady(old, for: root) }
-                return
-            }
-            let catalog = Catalog(index: FuzzyIndex(paths: paths), complete: complete)
             DispatchQueue.main.async {
-                Self.catalogs[root] = catalog
-                self?.catalogReady(catalog, for: root)
+                guard let self, self.listing == turn else { return }
+                self.listing = nil
+                self.showProgress()
             }
         }
     }
@@ -125,7 +160,51 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
         guard root == self.root, panel.isVisible, catalog !== self.catalog else { return }
         self.catalog = catalog
         last = nil
-        refreshRows()
+        refreshRows(keeping: rows[safe: table.selectedRow].flatMap { $0.task == nil ? $0.path : nil })
+    }
+
+    /// What the list says while it is empty, and the spinner. Work shows only once it takes longer than a blink, so
+    /// typing in a small project never flickers; what was there stays until then.
+    private func showProgress() {
+        let said = emptyMessage
+        guard searching || said?.working == true else {
+            workingSince = nil
+            spin(false)
+            return show(said?.text)
+        }
+        if said == nil || !spinner.isHidden { show(said?.text) }
+        guard workingSince == nil else { return }
+        let since = Date()
+        workingSince = since
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self, self.workingSince == since else { return }
+            self.show(self.emptyMessage?.text)
+            self.spin(true)
+        }
+    }
+
+    private var workingSince: Date?
+
+    private var emptyMessage: (text: String, working: Bool)? {
+        ProjectSearch.goToFileMessage(query: Typography.shortened(Self.parse(field.stringValue).query, to: 40), rows: rows.count,
+                                      listed: catalog != nil, listing: listing != nil, searching: searching)
+    }
+
+    private func show(_ text: String?) {
+        guard message.stringValue != text ?? "" else { return }
+        message.stringValue = text ?? ""
+        message.isHidden = text == nil
+        if let text {
+            NSAccessibility.post(element: message, notification: .announcementRequested,
+                                 userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        }
+    }
+
+    private func spin(_ on: Bool) {
+        guard spinner.isHidden == on else { return }
+        spinner.isHidden = !on
+        glass.isHidden = on
+        if on { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
     }
 
     // MARK: searching
@@ -138,7 +217,8 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
         return (String(trimmed[..<range.lowerBound]), numbers.first, numbers.count > 1 ? numbers[1] : 1)
     }
 
-    private func refreshRows() {
+    /// `keeping`: the row chosen before, when only the file list changed under it.
+    private func refreshRows(keeping chosen: String? = nil) {
         generation += 1
         let token = generation
         let taskRows = RunTasks.matching(tasks, query: field.stringValue).map { (task: RunTask) -> Row in
@@ -148,9 +228,12 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
         guard let catalog else {
             rows = taskRows
             table.reloadData()
-            footer.stringValue = "Listing the project’s files…"
+            footer.stringValue = ""
+            showProgress()
             return
         }
+        searching = true
+        showProgress()
         let query = Self.parse(field.stringValue).query
         let recent = self.recent
         let root = self.root
@@ -203,10 +286,13 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
                 guard let self, self.generation == token else { return }
                 self.last = query.isEmpty ? nil : (query, catalog, matches)
                 self.rows = taskRows + rows
+                self.searching = false
                 self.table.reloadData()
-                if !rows.isEmpty {
-                    self.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-                    self.table.scrollRowToVisible(0)
+                self.showProgress()
+                if !self.rows.isEmpty {
+                    let row = chosen.flatMap { path in self.rows.firstIndex { $0.task == nil && $0.path == path } } ?? 0
+                    self.table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                    self.table.scrollRowToVisible(row)
                 }
                 let total = NumberFormatter.localizedString(from: NSNumber(value: index.paths.count + extraCount), number: .decimal)
                 if query.isEmpty {
@@ -255,6 +341,10 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
         set { field.stringValue = newValue; refreshRows() }
     }
     var footerText: String { footer.stringValue }
+    var messageText: String { message.isHidden ? "" : message.stringValue }
+    var isSpinning: Bool { !spinner.isHidden }
+    /// Forgets the folder's file list, as if it was never opened.
+    static func forgetList(of root: String) { catalogs[canonicalPath(root)] = nil }
     var panelWindow: NSWindow { panel }
     var selectedIndex: Int { table.selectedRow }
     func openFirst() {
@@ -282,8 +372,17 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
         background.themedBorder(WorkSplitView.line)
         panel.contentView = background
 
-        let glass = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil) ?? NSImage())
         glass.contentTintColor = Theme.textDim
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isIndeterminate = true
+        spinner.isHidden = true
+        spinner.setAccessibilityLabel("Searching")
+        message.font = .systemFont(ofSize: 13)
+        message.textColor = Theme.textDim
+        message.alignment = .center
+        message.lineBreakMode = .byTruncatingMiddle
+        message.isHidden = true
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -330,7 +429,7 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
         hints.font = .systemFont(ofSize: 11)
         hints.textColor = Theme.textDim
 
-        for view in [glass, field, rule, scroll, footer, hints] as [NSView] {
+        for view in [glass, spinner, field, rule, scroll, message, footer, hints] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             background.addSubview(view)
         }
@@ -338,6 +437,11 @@ final class GoToFileController: NSObject, NSTextFieldDelegate, NSTableViewDataSo
             glass.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 16),
             glass.centerYAnchor.constraint(equalTo: field.centerYAnchor),
             glass.widthAnchor.constraint(equalToConstant: 16),
+            spinner.centerXAnchor.constraint(equalTo: glass.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: glass.centerYAnchor),
+            message.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+            message.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+            message.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -48),
             field.topAnchor.constraint(equalTo: background.topAnchor, constant: 14),
             field.leadingAnchor.constraint(equalTo: glass.trailingAnchor, constant: 10),
             field.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -16),
