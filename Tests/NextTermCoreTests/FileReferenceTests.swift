@@ -77,4 +77,31 @@ import Testing
         // A name with regex characters is taken literally.
         #expect(FileReference.definitionLine(of: "$state", in: "const $state = 1") == 1)
     }
+
+    @Test func aRelativePathIsLookedForInEachFolderInTurn() {
+        let there: Set<String> = ["/agent/src/a.ts", "/project/src/a.ts", "/project/b.ts", "/abs/c.ts"]
+        var asked: [String] = []
+        func find(_ link: String) -> FileReference? {
+            asked = []
+            let folders: [() -> String?] = ["/tab", "/agent", "/agent", nil, "/project"].map { folder in
+                { asked.append(folder ?? "none"); return folder }
+            }
+            return FileReference.resolve(link: link, row: nil, folders: folders, exists: { there.contains($0) })
+        }
+        // The first folder that has it, and none after it is asked for.
+        #expect(find("src/a.ts:4:2") == FileReference(path: "/agent/src/a.ts", line: 4, column: 2))
+        #expect(asked == ["/tab", "/agent"])
+        #expect(find("./b.ts") == FileReference(path: "/project/b.ts"))
+        #expect(find("missing.ts") == nil)
+        // An absolute path is itself, whatever the folders.
+        #expect(find("/abs/c.ts")?.path == "/abs/c.ts")
+        #expect(asked.isEmpty)
+    }
+
+    @Test func aPathNotFoundSaysWhere() {
+        #expect(FileReference.notFoundNote(link: "tests/Feature/CreditsTest.php:12", onServer: false)
+            == "Not in this tab’s folder or project: tests/Feature/CreditsTest.php")
+        #expect(FileReference.notFoundNote(link: "/srv/app/a.php", onServer: false) == "Not on this Mac: /srv/app/a.php")
+        #expect(FileReference.notFoundNote(link: "app/a.php:4:2:", onServer: true) == "On the server, not this Mac: app/a.php")
+    }
 }

@@ -48,6 +48,34 @@ public struct FileReference: Equatable, Sendable {
         return nil
     }
 
+    /// `resolve`, a relative path tried in each of `folders` in turn: the first that has it. Each is asked for only when
+    /// those before it do not, and one seen already is passed over.
+    public static func resolve(link: String, row: String?, folders: [() -> String?], exists: (String) -> Bool) -> FileReference? {
+        func absolute(_ printed: String, in folder: String?) -> String {
+            let path = (printed as NSString).expandingTildeInPath
+            guard !path.hasPrefix("/"), let folder else { return path }
+            return ((folder as NSString).appendingPathComponent(path) as NSString).standardizingPath
+        }
+        if (link as NSString).expandingTildeInPath.hasPrefix("/") {
+            return resolve(link: link, row: row, absolute: { absolute($0, in: nil) }, exists: exists)
+        }
+        var tried: Set<String> = []
+        for folder in folders {
+            guard let folder = folder(), tried.insert(folder).inserted else { continue }
+            if let found = resolve(link: link, row: row, absolute: { absolute($0, in: folder) }, exists: exists) { return found }
+        }
+        return nil
+    }
+
+    /// What a ⌘-click that found no file says. `onServer`: the output is a server's, whose files are not this Mac's.
+    public static func notFoundNote(link: String, onServer: Bool) -> String {
+        var path = link
+        // As printed, less the place in it: "src/a.ts:42:7" is src/a.ts.
+        if let range = path.range(of: #":[0-9]+(:[0-9]+|-[0-9]+)?:?$"#, options: .regularExpression) { path = String(path[..<range.lowerBound]) }
+        if onServer { return "On the server, not this Mac: \(path)" }
+        return path.hasPrefix("/") || path.hasPrefix("~") ? "Not on this Mac: \(path)" : "Not in this tab’s folder or project: \(path)"
+    }
+
     /// The line (and column) the row gives for `link`: a traceback's `File "<link>", line N`, or
     /// `<link>:N` / `<link>:N:M` right after it.
     static func place(after link: String, in row: String) -> (line: Int, column: Int?)? {

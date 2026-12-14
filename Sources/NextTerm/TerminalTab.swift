@@ -67,7 +67,8 @@ final class NextTermView: LocalProcessTerminalView {
 
     /// A line over the terminal's top for a few seconds, in the hint's style: what Next Term could not do in a program
     /// that draws the whole screen (herdr), where nothing may be written into the terminal itself.
-    func showNote(_ text: String) {
+    /// `at`: beside that point instead (a click), fading away after.
+    func showNote(_ text: String, at point: NSPoint? = nil) {
         noteView?.removeFromSuperview()
         let note = NSTextField(labelWithString: SecretMask.current.mask(text))
         note.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
@@ -78,24 +79,39 @@ final class NextTermView: LocalProcessTerminalView {
         note.wantsLayer = true
         note.layer?.cornerRadius = 5
         note.layer?.masksToBounds = true
-        note.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(note)
-        NSLayoutConstraint.activate([
-            note.topAnchor.constraint(equalTo: topAnchor, constant: awaitsChoice ? 30 : 6),
-            note.centerXAnchor.constraint(equalTo: centerXAnchor),
-            note.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -16),
-        ])
+        if let point {
+            note.lineBreakMode = .byTruncatingMiddle // a path says the most at its ends
+            note.sizeToFit()
+            let size = NSSize(width: min(note.frame.width, bounds.width - 16), height: note.frame.height)
+            let above = point.y + 12
+            note.frame = NSRect(x: max(8, min(point.x - size.width / 2, bounds.width - size.width - 8)),
+                                y: above + size.height <= bounds.height - 4 ? above : point.y - size.height - 12,
+                                width: size.width, height: size.height)
+            addSubview(note)
+        } else {
+            note.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(note)
+            NSLayoutConstraint.activate([
+                note.topAnchor.constraint(equalTo: topAnchor, constant: awaitsChoice ? 30 : 6),
+                note.centerXAnchor.constraint(equalTo: centerXAnchor),
+                note.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -16),
+            ])
+        }
         noteView = note
         NSAccessibility.post(element: note, notification: .announcementRequested,
                              userInfo: [.announcement: note.stringValue, .priority: NSAccessibilityPriorityLevel.high.rawValue])
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak note] in
             guard let note, self?.noteView === note else { return }
-            note.removeFromSuperview()
             self?.noteView = nil
+            guard point != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return note.removeFromSuperview() }
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.25
+                note.animator().alphaValue = 0
+            }, completionHandler: { note.removeFromSuperview() })
         }
     }
 
-    private var noteView: NSTextField?
+    private(set) var noteView: NSTextField?
 
     /// Suggestions while typing hide on these (GhostSession): a paste, a scroll, a selection, marked text (an input method),
     /// and the screen switched.
@@ -501,16 +517,28 @@ final class NextTermView: LocalProcessTerminalView {
 
     // MARK: links (⌘-click): web and mail links open; files open safely; other schemes are refused
 
-    /// Folder that relative paths in the output are relative to.
-    var linkBaseDirectory: (() -> String)?
+    /// The folders a relative path in the output is looked for in, in order: the tab's, its agent's, the project's.
+    var linkFolders: [() -> String?] = []
     /// False for a tab on a server: paths in its output name the server's files, not this Mac's.
     var opensFiles = true
     /// Opens a file in the editor, at a line and column when the link has them (`src/a.ts:42:7`).
     var openFile: ((URL, _ line: Int?, _ column: Int) -> Void)?
 
     override func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-        guard let target = target(of: link) else { return NSSound.beep() }
+        guard let target = target(of: link) else {
+            NSSound.beep()
+            if let note = notFoundNote(for: link) { showNote(note, at: lastClickPoint) }
+            return
+        }
         open(target)
+    }
+
+    /// Why a ⌘-click on `link` opened nothing, when it is a path: nil for another app's scheme, refused as before.
+    func notFoundNote(for link: String) -> String? {
+        if let url = URL(string: link), let scheme = url.scheme, scheme.count > 1 {
+            return scheme.lowercased() == "file" ? FileReference.notFoundNote(link: url.path, onServer: true) : nil
+        }
+        return FileReference.notFoundNote(link: link, onServer: !opensFiles || loggedInElsewhere?() == true)
     }
 
     /// What a link in the output opens: a web or mail address, or a file on this Mac at a line.
@@ -531,17 +559,11 @@ final class NextTermView: LocalProcessTerminalView {
             default: return nil
             }
         }
-        // A plain path, relative to the tab's folder: "src/main.swift:12:4", a Python traceback's
-        // `File "…/graph.py", line 42`, pytest's "tests/x.py:42:", or a graph's "graph.py:graph".
+        // A plain path, relative to the tab's folder, its agent's or the project's: "src/main.swift:12:4", a Python
+        // traceback's `File "…/graph.py", line 42`, pytest's "tests/x.py:42:", or a graph's "graph.py:graph".
         guard opensFiles else { return nil }
-        let base = linkBaseDirectory?()
         guard let reference = FileReference.resolve(
-            link: link, row: clickedLine(containing: link),
-            absolute: { printed in
-                let path = (printed as NSString).expandingTildeInPath
-                guard !path.hasPrefix("/"), let base else { return path }
-                return ((base as NSString).appendingPathComponent(path) as NSString).standardizingPath
-            },
+            link: link, row: clickedLine(containing: link), folders: linkFolders,
             exists: { FileManager.default.fileExists(atPath: $0) })
         else { return nil }
         let url = URL(fileURLWithPath: reference.path)
@@ -843,7 +865,12 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             self?.ghost.written(data)
             self.map { AgentReadiness.shared.written(data, tab: $0) }
         }
-        view.linkBaseDirectory = { [weak self] in self?.liveDirectory ?? NSHomeDirectory() }
+        // Never another worktree: it could open the wrong copy of a file.
+        view.linkFolders = [
+            { [weak self] in self?.liveDirectory ?? NSHomeDirectory() },
+            { [weak self] in self.map { AgentPlaces.shared.agentFolder(of: $0) } },
+            { [weak self] in self.flatMap { MCPControl.controller(of: $0)?.project } },
+        ]
         view.opensFiles = remote == nil
         // On a server, a drop or a pasted image is copied there first: this Mac's paths mean nothing to it.
         if remote != nil {
