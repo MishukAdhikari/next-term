@@ -748,7 +748,7 @@ final class FileCellView: NSTableCellView {
         if let lines, lines.added + lines.removed > 0 {
             tip += "\n+\(lines.added) −\(lines.removed) lines" + (node.isDirectory ? " in \(lines.files) file\(lines.files == 1 ? "" : "s")" : "")
         }
-        tipText = tip // shown by the sidebar, for visible rows only (see ProjectSidebarView.updateToolTips)
+        tipText = tip // shown by the sidebar, for visible rows only (see ProjectSidebarView.toolTip(ofRow:at:))
         let linked = linkedTo.map { "linked to " + $0 }
         setAccessibilityLabel([node.name, linked, change.map(Self.word(for:)), stats.stringValue.isEmpty ? nil : stats.stringValue]
             .compactMap { $0 }.joined(separator: ", "))
@@ -857,7 +857,7 @@ final class FileCellView: NSTableCellView {
             .font: NSFont.systemFont(ofSize: sizes.body, weight: .regular), .foregroundColor: Theme.textDim,
             .paragraphStyle: Typography.paragraph(.byTruncatingTail),
         ]))
-        // Shown by the sidebar like every row's (see ProjectSidebarView.updateToolTips): a tooltip of the
+        // Shown by the sidebar like every row's (see ProjectSidebarView.toolTip(ofRow:at:)): a tooltip of the
         // cell's own would stay with it when a file's row reuses the cell.
         tipText = "This folder is too large to list in full."
         // Cells are reused: replace the previous file's label, or VoiceOver reads it here.

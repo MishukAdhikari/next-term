@@ -1,17 +1,22 @@
 import AppKit
 
-/// Row tooltips for a list, the way the project sidebar has them: one tooltip area over the rows in view,
+/// Row tooltips for a list: one tooltip area over the rows in view,
 /// which asks for the text of the row under the pointer when the tooltip shows. Tooltips set on the row
 /// views themselves stay live for rows scrolled out of sight, so hovering the search field above a list
 /// could show some hidden row's text.
 final class RowToolTips: NSObject {
     private weak var table: NSTableView?
-    private let text: (Int) -> String
+    private let text: (_ row: Int, _ point: NSPoint) -> String
     private var scheduled = false
 
     /// `text`: a row's tooltip ("" for none). The area follows scrolling and resizing by itself; call
     /// `update()` after the rows change.
-    init(_ table: NSTableView, in scroll: NSScrollView, text: @escaping (Int) -> String) {
+    convenience init(_ table: NSTableView, in scroll: NSScrollView, text: @escaping (Int) -> String) {
+        self.init(table, in: scroll) { row, _ in text(row) }
+    }
+
+    /// The same, for rows whose parts have tooltips of their own: `point` is in the table.
+    init(_ table: NSTableView, in scroll: NSScrollView, textAt text: @escaping (_ row: Int, _ point: NSPoint) -> String) {
         self.table = table
         self.text = text
         super.init()
@@ -50,7 +55,7 @@ final class RowToolTips: NSObject {
         guard let table else { return "" }
         let row = table.row(at: point)
         guard row >= 0, table.visibleRect.contains(point) else { return "" }
-        return text(row)
+        return text(row, point)
     }
 }
 

@@ -14,6 +14,8 @@ protocol ProjectSidebarDelegate: AnyObject {
     func sidebar(_ sidebar: ProjectSidebarView, openFile url: URL)
     /// Open a file in the preview tab, the keyboard staying in the tree (a single click, when clicks open files).
     func sidebar(_ sidebar: ProjectSidebarView, previewFile url: URL)
+    /// A New File was given its name (Return or ⌘S): open it to write in.
+    func sidebar(_ sidebar: ProjectSidebarView, didCreate url: URL)
     /// A file or folder was renamed or moved (open editors follow it).
     func sidebar(_ sidebar: ProjectSidebarView, didMove from: String, to: String)
     /// Hand these files or folders to the agent in a tab.
@@ -317,12 +319,10 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         addSubview(noProject)
         // Row tooltips through one area over the visible rows. Tooltips set on the row views themselves
         // stay live for rows scrolled out of sight, so hovering the header showed some hidden row's path.
-        scrollView.contentView.postsBoundsChangedNotifications = true
+        rowToolTips = RowToolTips(outline, in: scrollView, textAt: { [weak self] row, point in self?.toolTip(ofRow: row, at: point) ?? "" })
         NotificationCenter.default.addObserver(self, selector: #selector(gitActivityChanged), name: GitWriter.activityChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(applyTextSize), name: SidebarSizing.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(fetchedInBackground(_:)), name: BackgroundFetcher.fetched, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(updateToolTips), name: NSView.boundsDidChangeNotification,
-                                               object: scrollView.contentView)
 
         git.onChange = { [weak self] snapshot in self?.gitChanged(snapshot) }
         databaseScans.run = { [weak self] in self?.scanDatabases() }
@@ -364,7 +364,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         if !breadcrumbs.isHidden { top += BreadcrumbBar.height }
         scrollView.frame = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
         noProject.frame = scrollView.frame
-        updateToolTips()
+        refreshToolTips()
     }
 
     /// Open as Project Window under the header, for `folder`; nil takes it away. A window with no project offers it for
@@ -387,17 +387,14 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
     /// Forgets the rows built for `item`, so the outline asks for them again.
     func invalidateRows(of item: AnyObject) { rowCache[ObjectIdentifier(item)] = nil }
 
-    func refreshToolTips() { updateToolTips() }
+    /// After the rows changed. Replaced on the next turn of the run loop (RowToolTips): doing it at once, while AppKit's
+    /// display pass or the mouse's tracking read the one before, crashed the app.
+    func refreshToolTips() { rowToolTips?.update() }
 
-    @objc private func updateToolTips() {
-        outline.removeAllToolTips()
-        outline.addToolTip(outline.visibleRect, owner: self, userData: nil)
-    }
+    private var rowToolTips: RowToolTips?
 
-    /// The tooltip for the row under the pointer (NSViewToolTipOwner).
-    @objc func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        let row = outline.row(at: point)
-        guard row >= 0, outline.visibleRect.contains(point) else { return "" }
+    /// The tooltip for the row under the pointer.
+    func toolTip(ofRow row: Int, at point: NSPoint) -> String {
         if let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? DatabaseCellView {
             return cell.tip(at: cell.convert(point, from: outline))
         }
@@ -446,7 +443,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         showSessions([], tabs: SessionTabs())
         scrollView.isHidden = true
         noProject.isHidden = false
-        updateToolTips()
+        refreshToolTips()
     }
 
     /// Shows `path`'s tree (a no-op if it is already the root). Folders are read in the background. `browsing`: a folder
@@ -618,7 +615,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         }
         // The scan can finish before the project's own folder is listed and opened: the group opens with it then.
         if !hadRows, hasRows { groupAppeared(databasesGroup) }
-        updateToolTips()
+        refreshToolTips()
     }
 
     /// The Services rows of a scan (ProjectServices.scan), shown as the Databases rows are: each row keeps its place,
@@ -636,7 +633,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
             outline.reloadItem(group, reloadChildren: true)
         }
         if !hadRows, hasRows { groupAppeared(servicesGroup) }
-        updateToolTips()
+        refreshToolTips()
         lookForServiceTools()
         checkServicePorts()
     }
@@ -716,7 +713,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
             }
         }
         if !hadRows, hasRows { groupAppeared(group) }
-        updateToolTips()
+        refreshToolTips()
     }
 
     /// The row of a session, for the self-test.
@@ -751,6 +748,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         let target = canonicalPath(path)
         guard let root, target.hasPrefix(root.path + "/") else { return }
         let names = target.dropFirst(root.path.count + 1).split(separator: "/").map(String.init)
+        reveals += 1
         // Selecting another row would take the selection from a name being edited.
         whenNotRenaming("reveal") { [weak self] in
             guard let self, self.root === root else { return }
@@ -758,9 +756,21 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         }
     }
 
-    private func revealStep(_ node: FileNode, _ rest: ArraySlice<String>, expanding: Bool = false) {
+    /// Reveals asked for so far: one that had to read a folder again gives way to a later one.
+    private var reveals = 0
+
+    private func revealStep(_ node: FileNode, _ rest: ArraySlice<String>, expanding: Bool = false, readAgain: Bool = true) {
         load(node) { [weak self] in
-            guard let self, let name = rest.first, let child = node.children?.first(where: { $0.name == name }) else { return }
+            guard let self, let name = rest.first else { return }
+            guard let child = node.children?.first(where: { $0.name == name }) else {
+                // Made since the folder was read (a file just saved, or an agent's): read it again, once.
+                guard readAgain, FileManager.default.fileExists(atPath: node.path + "/" + name) else { return }
+                let asked = self.reveals
+                return self.reread(node) { [weak self] in
+                    guard let self, self.reveals == asked else { return }
+                    self.revealStep(node, rest, expanding: expanding, readAgain: false)
+                }
+            }
             self.expandForSidebar(node)
             if rest.count == 1 {
                 let row = self.outline.row(forItem: child)
@@ -770,6 +780,25 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
                 if expanding, child.isDirectory { self.load(child) { self.expandForSidebar(child) } }
             } else if child.isDirectory {
                 self.revealStep(child, rest.dropFirst(), expanding: expanding)
+            }
+        }
+    }
+
+    /// Reads a folder already listed again, off the main thread, then goes on once its rows are up to date.
+    private func reread(_ node: FileNode, then next: @escaping () -> Void) {
+        let url = node.url, hiding = fileHiding, renamesAtRead = renames
+        DispatchQueue.global(qos: .userInitiated).async {
+            let listing = FileNode.read(url, hiding: hiding)
+            DispatchQueue.main.async { [weak self] in
+                self?.whenNotRenaming("reread") { [weak self] in
+                    guard let self, self.isShowing(node) else { return }
+                    if self.renames == renamesAtRead, node.install(listing) {
+                        self.syncHiddenRow(for: node)
+                        self.rowCache[ObjectIdentifier(node)] = nil
+                        self.outline.reloadItem(node, reloadChildren: true)
+                    }
+                    next()
+                }
             }
         }
     }
@@ -1415,9 +1444,19 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
     /// The row in place of the right-clicked one while a menu is built for it (`fill`), and while a command's key runs
     /// (the selection's first).
     private var menuRow: Int?
+    /// What the menu was opened on. Its commands act on these, not on the row clicked: rows move and go while a menu is
+    /// open (an agent's new file, a git status), and a New File then landed beside whatever was selected.
+    private var menuTargets: [FileNode] = []
 
     /// Right-click acts on the clicked row, or on the whole selection if the clicked row is part of it.
     private var menuNodes: [FileNode] {
+        // A folder listed again since has new nodes for the same files.
+        guard menuRow != nil else {
+            return menuTargets.map { node in
+                let folder = root?.node(at: (node.path as NSString).deletingLastPathComponent)
+                return folder?.children?.first { $0.path == node.path } ?? node
+            }
+        }
         let clicked = menuRow ?? outline.clickedRow
         if clicked >= 0, !outline.selectedRowIndexes.contains(clicked) {
             return (outline.item(atRow: clicked) as? FileNode).map { [$0] } ?? []
@@ -1449,6 +1488,7 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
     func fill(_ menu: NSMenu, forRow row: Int) {
         menuRow = row
         defer { menuRow = nil }
+        menuTargets = menuNodes
         menu.removeAllItems()
         let clicked = row >= 0 ? outline.item(atRow: row) : nil
         if let item = clicked as? DatabaseItem {
@@ -1674,8 +1714,14 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         outline.reloadItem(parent, reloadChildren: true)
         expandForSidebar(parent)
         // By name: a folder's URL read back from the disk ends in "/", the one it was made with does not.
-        if let node = parent.children?.first(where: { $0.name == name }) { beginRename(node) }
+        if let node = parent.children?.first(where: { $0.name == name }) {
+            beginRename(node)
+            if !isFolder, isRenaming { created = node.path }
+        }
     }
+
+    /// The New File whose first name is being edited: once named, it opens.
+    private var created: String?
 
     @objc private func renameFromMenu() {
         if let node = menuNodes.first { beginRename(node) }
@@ -1831,6 +1877,17 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
     }
 
     private var renameCancelled = false
+    /// ⌘S ended the name: it counts as Return.
+    private var renameSaved = false
+
+    /// ⌘S while a name is edited in the tree: the name is done, as with Return. False when none is.
+    func saveName() -> Bool {
+        guard isRenaming else { return false }
+        renameSaved = true
+        window?.makeFirstResponder(outline)
+        renameSaved = false
+        return true
+    }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if selector == #selector(NSResponder.cancelOperation(_:)) {
@@ -1853,11 +1910,17 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
             // What waited for the name: after this, not inside the field giving up the keyboard.
             DispatchQueue.main.async { [weak self] in self?.runHeld() }
         }
-        guard !renameCancelled, newName != node.name else { return }
         // Return, as the field says it ended (not a click on another row): however the key came, which the
         // event being handled need not say.
-        let byKey = (notification.userInfo?["NSTextMovement"] as? Int) == NSTextMovement.return.rawValue
-        rename(node.url, to: newName)
+        let byKey = renameSaved || (notification.userInfo?["NSTextMovement"] as? Int) == NSTextMovement.return.rawValue
+        let isNew = created == node.path
+        created = nil
+        guard !renameCancelled else { return }
+        guard newName != node.name else {
+            if isNew, byKey { openCreated(node.url) } // named "untitled", as offered
+            return
+        }
+        guard let renamed = rename(node.url, to: newName) else { return }
         renames += 1
         // Named with Return, it stays selected, as in Finder: the folder's new listing makes it a new node,
         // which the outline would otherwise drop from the selection.
@@ -1874,12 +1937,21 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
                 }
             }
         }
+        if isNew, byKey { openCreated(renamed) }
+    }
+
+    /// After the field has given the keyboard up and the row is in its place, so the editor can take it.
+    private func openCreated(_ url: URL) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isRenaming else { return }
+            self.delegate?.sidebar(self, didCreate: url)
+        }
     }
 
     // MARK: the rows hold still while a name is edited
 
     /// Whether a file or folder's name is being edited in the tree: its field has the keyboard.
-    private var isRenaming: Bool {
+    var isRenaming: Bool {
         guard let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor,
               let field = editor.delegate as? NSTextField, let cell = field.superview as? FileCellView else { return false }
         return cell.isRenaming && cell.isDescendant(of: outline)
@@ -1913,15 +1985,18 @@ final class ProjectSidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDe
         if outline.selectedRowIndexes.isEmpty, !rows.isEmpty { outline.selectRowIndexes(rows, byExtendingSelection: false) }
     }
 
-    func rename(_ url: URL, to newName: String) {
+    @discardableResult
+    func rename(_ url: URL, to newName: String) -> URL? {
         do {
             let renamed = try FileOps.rename(url, to: newName)
             registerUndo("Rename") { [weak self] in self?.rename(renamed, to: url.lastPathComponent) }
             refreshParent(of: url)
             delegate?.sidebar(self, didMove: canonicalPath(url.deletingLastPathComponent().path) + "/" + url.lastPathComponent,
                               to: canonicalPath(renamed.path))
+            return renamed
         } catch {
             report(error)
+            return nil
         }
     }
 

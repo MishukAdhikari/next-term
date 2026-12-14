@@ -715,7 +715,7 @@ enum SelfTest {
               "a self-test's tabs read its own zsh config, never the user's", "test config \(ownConfig): " + zdotTab.screenTail(4).joined(separator: " | "))
         c.remove(zdotTab)
         #if DEBUG
-        // One part on the project set up so far (NEXTTERM_SELFTEST_ONLY=gitAndViewKeys, filePolish, safety, composerButtons, messageQueue, imagePaste, import, rollback, places, held, closeWorktree, mcpWorktrees, links, moveTab, worktreeStrip, worktrees, markdown, markdownPreview, mcpWrite, parallel (with scrollback), skills, notifications, services, runGroup, localModels, secrets, agentSession, mcpHub, mcpHubSettings, mcpHubOAuth (only when asked), opencode, tasks, welcome, tabList, terminalPosition, completion, ghostText, textEditing, gitRefresh, clicks, mouse, remote, mcp, newTerminal, cellSnap, projectColor, windowNav, windowColumn, hints, settingsSections, commandW, menus, agentsSettings, agentScratch, layoutPicker, copyOutput, nerdSymbols or database), for its own failures
+        // One part on the project set up so far (NEXTTERM_SELFTEST_ONLY=gitAndViewKeys, filePolish, safety, composerButtons, messageQueue, imagePaste, import, rollback, places, held, closeWorktree, mcpWorktrees, links, newFile, goToFile, moveTab, worktreeStrip, worktrees, markdown, markdownPreview, mcpWrite, parallel (with scrollback), skills, notifications, services, runGroup, localModels, secrets, agentSession, mcpHub, mcpHubSettings, mcpHubOAuth (only when asked), opencode, tasks, welcome, tabList, terminalPosition, completion, ghostText, textEditing, gitRefresh, clicks, mouse, remote, mcp, newTerminal, cellSnap, projectColor, windowNav, windowColumn, hints, settingsSections, commandW, menus, agentsSettings, agentScratch, layoutPicker, copyOutput, nerdSymbols or database), for its own failures
         // without the whole run's 25 minutes.
         switch ProcessInfo.processInfo.environment["NEXTTERM_SELFTEST_ONLY"] {
         case "gitAndViewKeys": return await gitAndViewKeyChecks(c, proj: proj)
@@ -747,6 +747,8 @@ enum SelfTest {
         case "held": return await heldWorktreeChecks(c)
         case "closeWorktree": return await closeWorktreeChecks()
         case "mcpWorktrees": return await mcpWorktreeChecks() // list_worktrees and remove_worktrees over the MCP
+        case "newFile": return await newFileChecks(c) // New File in the project tree, and an Untitled tab's first save
+        case "goToFile": return await goToFileChecks(c, proj: proj) // ⌘P
         case "links": return await linkChecks(c) // ⌘-click on paths in the output
         case "moveTab": return await moveTabChecks() // a tab moved live into another window: same process, output, scrollback, draft
         case "worktreeStrip": return await worktreeStripChecks() // the strip offering Open as Project above an agent's pane in another worktree
@@ -918,9 +920,9 @@ enum SelfTest {
         // Row tooltips: the path of the row under the pointer, and nothing outside the visible rows.
         c.sidebar.outline.layoutSubtreeIfNeeded()
         let firstRow = c.sidebar.outline.rect(ofRow: 0)
-        let tipInside = c.sidebar.view(c.sidebar.outline, stringForToolTip: 0, point: NSPoint(x: firstRow.midX, y: firstRow.midY), userData: nil)
+        let tipInside = RowToolTips.toolTip(for: c.sidebar.outline, at: NSPoint(x: firstRow.midX, y: firstRow.midY))
         let above = NSPoint(x: firstRow.midX, y: c.sidebar.outline.visibleRect.minY - 10)
-        let tipAbove = c.sidebar.view(c.sidebar.outline, stringForToolTip: 0, point: above, userData: nil)
+        let tipAbove = RowToolTips.toolTip(for: c.sidebar.outline, at: above)
         check(tipInside.hasPrefix(proj.path) && tipAbove.isEmpty, "row tooltips show the row's path, and never outside the visible rows",
               "inside \(tipInside.debugDescription), above \(tipAbove.debugDescription)")
         // A cell reused for a file's row after a folder's "… N more items" row keeps none of that row's tooltip.
@@ -1857,7 +1859,7 @@ enum SelfTest {
                   let cell = sidebar.outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? DatabaseCellView else { continue }
             shown += [cell.tipText, cell.accessibilityLabel() ?? "", cell.nameText, cell.badge.text]
             let rect = sidebar.outline.rect(ofRow: row)
-            shown.append(sidebar.view(sidebar.outline, stringForToolTip: 0, point: NSPoint(x: rect.midX, y: rect.midY), userData: nil))
+            shown.append(RowToolTips.toolTip(for: sidebar.outline, at: NSPoint(x: rect.midX, y: rect.midY)))
             if let db = (item as? DatabaseItem)?.database { shown += sidebar.databaseMenu(for: db).items.map(\.title) }
         }
         shown += [DatabaseHandOff.confirmation(for: remote).title, DatabaseHandOff.confirmation(for: remote).detail, String(describing: sidebar.databaseScan)]
@@ -3989,6 +3991,35 @@ enum SelfTest {
             if !FileManager.default.fileExists(atPath: url.path) { try? text.write(to: url, atomically: true, encoding: .utf8) }
         }
         let finder = c.fileFinder
+        // The first time, the list is being read: what is typed meanwhile says it is searching, and is found after.
+        #if DEBUG
+        GoToFileController.forgetList(of: proj.path)
+        GoToFileController.listingDelay = 1
+        finder.show(root: proj.path, recent: [], over: window)
+        check(await wait(0.8) { finder.isSpinning && finder.messageText == "Listing the project’s files…" }, "⌘P says it is listing the files, with a spinner",
+              "\(finder.isSpinning) \(finder.messageText)")
+        finder.query = "usrctl"
+        check(await wait(0.5) { finder.isSpinning && finder.messageText == "Searching…" }, "and that it is searching once you type",
+              "\(finder.isSpinning) \(finder.messageText)")
+        await screenshot(finder.panelWindow, suffix: "goto-searching")
+        check(await wait(10) { finder.shownPaths.first == "src/Http/Controllers/UserController.php" && !finder.isSpinning && finder.messageText.isEmpty },
+              "then shows what it found, the spinner gone", "\(finder.isSpinning) \(finder.messageText)")
+        // A list known from before is searched at once, however long reading it again takes.
+        finder.close()
+        GoToFileController.listingDelay = 3
+        finder.show(root: proj.path, recent: [], over: window)
+        finder.query = "usrctl"
+        check(await wait(1) { finder.shownPaths.first == "src/Http/Controllers/UserController.php" }, "a search never waits for the list being read again")
+        finder.close()
+        GoToFileController.listingDelay = 0
+        await pause(3.5)
+        finder.show(root: proj.path, recent: [], over: window)
+        finder.query = "zzqqxxnothing"
+        check(await wait(10) { finder.messageText == "No files match “zzqqxxnothing”" && !finder.isSpinning }, "nothing found says so",
+              "\(finder.isSpinning) \(finder.messageText)")
+        await screenshot(finder.panelWindow, suffix: "goto-none")
+        finder.close()
+        #endif
         finder.show(root: proj.path, recent: c.recentFiles, over: window)
         check(finder.isVisible && window.childWindows?.isEmpty == false, "⌘P opens over the window")
         check(await wait(10) { finder.footerText.contains("files") }, "it lists the project's files", finder.footerText)

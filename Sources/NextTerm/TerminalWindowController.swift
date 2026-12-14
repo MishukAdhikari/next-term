@@ -1714,7 +1714,9 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         if item.action == #selector(goToAgent(_:)) { return HerdrAgentMenu.hasAgents }
         if item.action == #selector(setProjectColor(_:)) { return validateProjectColor(item) }
         if item.action == #selector(openServedURL(_:)) { return activeTab?.servedURL != nil }
-        if item.action == #selector(saveDocument(_:)) { return editorArea.activeEditor != nil || editorArea.activeDatabase?.hasDraft == true }
+        if item.action == #selector(saveDocument(_:)) {
+            return sidebar.isRenaming || editorArea.activeEditor != nil || editorArea.activeDatabase?.hasDraft == true
+        }
         if item.action == #selector(saveAllDocuments(_:)) { return !editorArea.dirtyDocuments.isEmpty }
         if item.action == #selector(goToLine(_:)) { return editorArea.activeEditor != nil }
         if item.action == #selector(goToHeading(_:)) { return editorArea.activeEditor?.markdown != nil }
@@ -2217,6 +2219,11 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
     /// A single click: never another app, and the keyboard stays in the tree to click or arrow on.
     func sidebar(_ sidebar: ProjectSidebarView, previewFile url: URL) {
         openFile(url, focus: false, preview: true, handOff: false)
+    }
+
+    /// Never another app: a new "logo.png" is an empty file no image viewer opens.
+    func sidebar(_ sidebar: ProjectSidebarView, didCreate url: URL) {
+        openFile(url, handOff: false)
     }
 
     func sidebar(_ sidebar: ProjectSidebarView, didMove from: String, to: String) {
@@ -2835,7 +2842,10 @@ final class TerminalWindowController: NSWindowController, NSWindowDelegate, NSSp
         editorArea.openGitDiff(root: top, scope: .uncommitted, only: AllFilesView.Only(title: scope.title, paths: paths), reveal: revealed)
     }
 
-    @objc func saveDocument(_ sender: Any?) { editorArea.saveActive() }
+    /// ⌘S. While a file's name is edited in the project tree, it finishes the name, as Return does.
+    @objc func saveDocument(_ sender: Any?) {
+        if !sidebar.saveName() { editorArea.saveActive() }
+    }
     @objc func saveAllDocuments(_ sender: Any?) { editorArea.saveAll() }
 
     /// ⌃`: between the editor and the terminal, as in VS Code.
