@@ -172,6 +172,10 @@ public struct BuiltInSkill: Sendable, Equatable {
         2. Say here where the work goes on (the window, the tab and the agent), and stop working on that task here. Don't close this tab, commit, merge or remove anything unless the user asks.
 
         Never start an agent with a flag that skips its permission prompts unless the user asked.
+
+        ## When worktrees should go (disk space, cleanup)
+
+        Look first with `list_worktrees` (`sizes: true` when space is the reason): each worktree's branch, the tabs (by id) and windows in it, `can_go` or `why_not`, its size, and `disk_free`. Name the ones that can go to the user, biggest first, with their branches. On their yes, `remove_worktrees` with those folders: Next Term weighs each again, asks the user once on the Mac, never forces, and keeps every branch. Never `git worktree remove` or `rm` a worktree yourself, and never one listed with `why_not`: say why it stays instead.
         """# + "\n\n" + connectedServers, offersTabs: false,
         when: "when the user pastes a repo, branch or PR the project has a branch for, or your sync is elsewhere")
 
