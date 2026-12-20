@@ -715,7 +715,7 @@ enum SelfTest {
               "a self-test's tabs read its own zsh config, never the user's", "test config \(ownConfig): " + zdotTab.screenTail(4).joined(separator: " | "))
         c.remove(zdotTab)
         #if DEBUG
-        // One part on the project set up so far (NEXTTERM_SELFTEST_ONLY=gitAndViewKeys, filePolish, safety, composerButtons, messageQueue, imagePaste, import, rollback, places, held, closeWorktree, mcpWorktrees, links, newFile, goToFile, moveTab, worktreeStrip, worktrees, markdown, markdownPreview, mcpWrite, parallel (with scrollback), skills, notifications, services, runGroup, localModels, secrets, agentSession, mcpHub, mcpHubSettings, mcpHubOAuth (only when asked), opencode, tasks, welcome, tabList, terminalPosition, completion, ghostText, textEditing, gitRefresh, clicks, mouse, remote, mcp, newTerminal, cellSnap, projectColor, windowNav, windowColumn, hints, settingsSections, commandW, menus, agentsSettings, agentScratch, layoutPicker, copyOutput, nerdSymbols or database), for its own failures
+        // One part on the project set up so far (NEXTTERM_SELFTEST_ONLY=gitAndViewKeys, filePolish, safety, composerButtons, messageQueue, imagePaste, import, rollback, places, held, closeWorktree, mcpWorktrees, links, runButton, newFile, goToFile, moveTab, worktreeStrip, worktrees, markdown, markdownPreview, mcpWrite, parallel (with scrollback), skills, notifications, services, runGroup, localModels, secrets, agentSession, mcpHub, mcpHubSettings, mcpHubOAuth (only when asked), opencode, tasks, welcome, tabList, terminalPosition, completion, ghostText, textEditing, gitRefresh, clicks, mouse, remote, mcp, newTerminal, cellSnap, projectColor, windowNav, windowColumn, hints, settingsSections, commandW, menus, agentsSettings, agentScratch, layoutPicker, copyOutput, nerdSymbols or database), for its own failures
         // without the whole run's 25 minutes.
         switch ProcessInfo.processInfo.environment["NEXTTERM_SELFTEST_ONLY"] {
         case "gitAndViewKeys": return await gitAndViewKeyChecks(c, proj: proj)
@@ -750,6 +750,7 @@ enum SelfTest {
         case "newFile": return await newFileChecks(c) // New File in the project tree, and an Untitled tab's first save
         case "goToFile": return await goToFileChecks(c, proj: proj) // ⌘P
         case "links": return await linkChecks(c) // ⌘-click on paths in the output
+        case "runButton": return await runButtonChecks(c) // the Run button on a `! command` line an agent printed
         case "moveTab": return await moveTabChecks() // a tab moved live into another window: same process, output, scrollback, draft
         case "worktreeStrip": return await worktreeStripChecks() // the strip offering Open as Project above an agent's pane in another worktree
         case "drawing": return await drawingChecks(c) // terminals draw only what can be seen, and background windows at 30 frames a second

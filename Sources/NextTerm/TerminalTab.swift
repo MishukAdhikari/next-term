@@ -131,8 +131,18 @@ final class NextTermView: LocalProcessTerminalView {
 
     override func scrolled(source: TerminalView, position: Double) {
         super.scrolled(source: source, position: position)
+        runButton?.hide()
         onScrolled?()
     }
+
+    // MARK: the Run button on a `! command` line (RunLineButton)
+
+    var runButton: RunLineButton?
+    var runPointer: RunLinePointer?
+    /// Whether `! command` lines get a Run button here: while an agent runs in the tab.
+    var runsPrintedCommands: () -> Bool = { false }
+    /// Runs a `! command` line's command, in a new pane below the tab.
+    var runPrinted: ((String) -> Void)?
 
     override func selectionChanged(source: Terminal) {
         super.selectionChanged(source: source)
@@ -407,6 +417,7 @@ final class NextTermView: LocalProcessTerminalView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window != nil { installRunButton() }
         if let window {
             visibilityObservers = NSWindow.visibilityNotifications.map { name, ofApp in
                 NotificationCenter.default.addObserver(forName: name, object: ofApp ? NSApp : window, queue: .main) { [weak self] _ in
@@ -872,6 +883,11 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             { [weak self] in self.flatMap { MCPControl.controller(of: $0)?.project } },
         ]
         view.opensFiles = remote == nil
+        view.runsPrintedCommands = { [weak self] in self.map { $0.status.running && $0.status.kind == .agent } ?? false }
+        view.runPrinted = { [weak self] command in
+            guard let self else { return }
+            MainActor.assumeIsolated { MCPWriteControl.runPrinted(command, beside: self) }
+        }
         // On a server, a drop or a pasted image is copied there first: this Mac's paths mean nothing to it.
         if remote != nil {
             view.onRemoteDrop = { [weak self] urls in
