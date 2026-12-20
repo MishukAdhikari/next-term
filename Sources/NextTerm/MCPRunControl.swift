@@ -103,6 +103,24 @@ extension MCPWriteControl {
         }
     }
 
+    /// A `! command` line's Run button or Run item (RunLineButton): the user's click is their choice of it, so nothing
+    /// asks again. It runs as run_command's command does once Run is clicked: in a new pane below `tab` (on its host for
+    /// a remote tab), with the keyboard, closing by itself a few seconds after it ends well. Nothing goes back to the
+    /// agent; an agent that wants the outcome calls run_command.
+    static func runPrinted(_ command: String, beside tab: TerminalTab) {
+        guard SecretRun.isOneLine(command), command.count <= RunnableLine.maxLength else { return NSSound.beep() }
+        if SecretMask.current.masked(command).count > 0 {
+            return tab.view.showNote("This command holds a stored key's value, so Next Term doesn't run it from here.")
+        }
+        guard let pane = openPane(beside: tab, directory: nil) else { return NSSound.beep() }
+        MCPControl.whenReady(pane, until: TerminalTab.now + 10) {
+            guard MCPControl.canType(pane) else { return }
+            let before = pane.status.commandsAtPrompt
+            MCPControl.type(command, into: pane, submit: true)
+            CommandPaneAutoClose.watch(pane, before: before)
+        }
+    }
+
     /// The pane the command runs in, with the keyboard: below the caller's pane (on its host for a remote tab), or a new
     /// tab in `directory` for a caller outside the tabs. Nil when the caller's tab has closed.
     private static func openPane(beside caller: TerminalTab?, directory: String?) -> TerminalTab? {

@@ -76,6 +76,12 @@ extension TerminalWindowController {
             addLinkItems(to: menu, target, in: view)
             menu.addItem(.separator())
         }
+        // A `! command` line an agent printed for the user to run: Run, as its button does.
+        if let row, view.runsPrintedCommands(), let command = view.printedCommand(endingAt: view.lastRow(ofLineAt: row)) {
+            let shown = Typography.shortened(command, to: 40)
+            menu.addCommand("Run \u{201C}\(shown)\u{201D}", nil) { MCPWriteControl.runPrinted(command, beside: tab) }
+            menu.addItem(.separator())
+        }
         let selected = view.selectionActive
         // Whether there is text, an image or a file to paste, without reading it: macOS may ask you first when an app
         // reads the clipboard.
