@@ -74,6 +74,16 @@ extension SelfTest {
         check(wrote, "run button: the command runs in the pane")
         check(await wait(10) { c.tabs.count == tabsBefore }, "run button: the pane closes by itself once the command ends well")
 
+        // A button left up when its pane goes out of sight comes down at its next look.
+        button.pointerMoved(to: again)
+        let shown = !button.isHidden
+        let other = c.addTab(directory: root.path)
+        c.show(other)
+        let cameDown = await wait(3) { button.isHidden }
+        check(shown && cameDown, "run button: it comes down once its pane is out of sight")
+        c.remove(other)
+        c.show(agent)
+
         // A tab with no agent running shows no button on the same line.
         let shell = c.addTab(directory: root.path)
         _ = await wait(20) { shell.status.integrated }

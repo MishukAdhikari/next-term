@@ -103,10 +103,13 @@ final class RunLineButton: NSButton {
         }
     }
 
-    /// Once a second while it shows: the line it sits on still asks for its command, where it was.
+    /// Once a second while it shows: its window is still in front and the line it sits on still asks for its command, where
+    /// it was.
     private func stillThere() {
         guard let terminal, let row, let command else { return hide() }
-        guard terminal.runsPrintedCommands(), terminal.printedCommand(endingAt: row) == command,
+        // Its window left the front or its pane went out of sight: the pointer is followed only in the key window, so
+        // nothing else would take the button down.
+        guard terminal.window?.isKeyWindow == true, !terminal.isHiddenOrHasHiddenAncestor, terminal.runsPrintedCommands(), terminal.printedCommand(endingAt: row) == command,
               let frame = terminal.runButtonFrame(row: row, size: intrinsicContentSize) else { return hide() }
         if frame != self.frame { self.frame = frame }
     }
