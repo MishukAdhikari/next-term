@@ -73,6 +73,36 @@ extension SelfTest {
                 check(await wait(3) { newFileRow(sidebar, named) >= 0 && !editingAName(sidebar) }, "new file: and the tree lists it under that name")
                 check(await wait(3) { sidebar.outline.selectedRowIndexes == IndexSet(integer: newFileRow(sidebar, named)) },
                       "new file: and it stays selected after Return, as in Finder")
+                let controller = AppDelegate.shared.controllers.first { $0.window === w }
+                check(await wait(3) { controller?.editorArea.activePath == canonicalPath(named.path) && controller?.isEditorFocused == true },
+                      "new file: and it opens in the editor with the keyboard, ready to write in", controller?.editorArea.activePath ?? "nothing open")
+                await screenshot(w, suffix: "-new-file-named")
+            }
+
+            // ⌘S while its name is edited: named and opened, as with Return.
+            if await newItem("New File", from: tmp.appendingPathComponent("new.env"), sidebar, expect: untitled, "a file's row, for ⌘S") {
+                typeName("saved.md", in: sidebar)
+                let controller = AppDelegate.shared.controllers.first { $0.window === w }
+                pressKey("s", code: 1, [.command], in: w)
+                let named = tmp.appendingPathComponent("saved.md")
+                check(await wait(3) { fm.fileExists(atPath: named.path) && !fm.fileExists(atPath: untitled.path) && !editingAName(sidebar) },
+                      "new file: ⌘S gives it the name typed", (try? fm.contentsOfDirectory(atPath: tmp.path).sorted().joined(separator: ", ")) ?? "")
+                check(await wait(3) { controller?.editorArea.activePath == canonicalPath(named.path)
+                          && sidebar.outline.selectedRowIndexes == IndexSet(integer: newFileRow(sidebar, named)) },
+                      "new file: and opens it, its row selected", controller?.editorArea.activePath ?? "nothing open")
+            }
+
+            // File › New File's Untitled tab, saved into a closed folder: the tree opens to it, though its list was read before.
+            if let controller = AppDelegate.shared.controllers.first(where: { $0.window === w }) {
+                if let node = sidebar.root?.node(at: src.path) { sidebar.outline.collapseItem(node) }
+                controller.newUntitledFile(nil)
+                controller.editorArea.activeEditor?.textView.insertText("# plan\n", replacementRange: NSRange(location: 0, length: 0))
+                let saved = src.appendingPathComponent("plan.md")
+                if let document = controller.editorArea.activeEditor?.document {
+                    check(document.isUntitled && controller.editorArea.write(document, to: saved), "an Untitled tab is saved under a name")
+                }
+                check(await wait(3) { let row = newFileRow(sidebar, saved); return row >= 0 && sidebar.outline.selectedRowIndexes == IndexSet(integer: row) },
+                      "and the tree shows the new file, selected", "row \(newFileRow(sidebar, saved)), selected \(Array(sidebar.outline.selectedRowIndexes))")
             }
 
             // The folder's own row, open: New Folder goes inside it. Escape keeps "untitled folder", selected.
@@ -119,6 +149,24 @@ extension SelfTest {
                 check(state == "editing", "new file outside a repository: its name is still edited while a file appears beside it", state)
                 press(sidebar, "\u{1b}", 53)
                 check(await wait(2) { fm.fileExists(atPath: untitled.path) && !editingAName(sidebar) }, "new file outside a repository: Escape keeps “untitled”")
+            }
+            // The rows change while a menu is open: its commands still act on what it was opened on. Here another row is
+            // selected and the clicked one is gone, as after a refresh; New File goes into lib, not beside the selection.
+            let row = newFileRow(sidebar, lib)
+            if let top = Optional(newFileRow(sidebar, plain.appendingPathComponent("top.txt"))), row >= 0, top >= 0 {
+                let menu = NSMenu()
+                sidebar.outline.selectRowIndexes([top], byExtendingSelection: false)
+                sidebar.fill(menu, forRow: row)
+                try? "another\n".write(to: plain.appendingPathComponent("another.txt"), atomically: true, encoding: .utf8)
+                _ = await wait(5) { newFileRow(sidebar, plain.appendingPathComponent("another.txt")) >= 0 }
+                if let item = menu.items.first(where: { $0.title == "New File" }), let action = item.action {
+                    NSApp.sendAction(action, to: item.target, from: item)
+                }
+                let made = lib.appendingPathComponent("untitled")
+                let state = nameEdit(sidebar, made)
+                check(fm.fileExists(atPath: made.path) && state == "editing", "new file: goes into the folder its menu was opened on, though the rows changed since", state)
+                press(sidebar, "\u{1b}", 53)
+                _ = await wait(2) { !editingAName(sidebar) }
             }
             if let node = sidebar.root?.node(at: lib.path) { sidebar.outline.collapseItem(node) }
             let folder = lib.appendingPathComponent("untitled folder")

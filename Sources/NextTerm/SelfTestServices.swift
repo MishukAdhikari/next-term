@@ -341,7 +341,7 @@ extension SelfTest {
     }
 
     private static func tipAt(_ sidebar: ProjectSidebarView, _ point: NSPoint) -> String {
-        sidebar.view(sidebar.outline, stringForToolTip: 0, point: point, userData: nil)
+        RowToolTips.toolTip(for: sidebar.outline, at: point)
     }
 
     /// Whether the window's hit-testing finds `view` at its centre, where the click goes: a detail for a failed click.

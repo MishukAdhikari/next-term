@@ -92,10 +92,27 @@ import Testing
         let listed = ProjectSearch.goToFiles(in: root.path, git: git)
         #expect(listed == [".env", ".env.local", ".gitignore", "api/.env.production", "src/a.swift"])
         #expect(ProjectSearch.files(in: root.path, git: git) == [".gitignore", "src/a.swift"])
+        #expect(Set(ProjectSearch.envFiles(in: root.path, git: git)) == [".env", ".env.local", "api/.env.production"])
+        #expect(ProjectSearch.envFiles(in: root.path, git: nil).isEmpty)
         for path in [".env", ".env.local", "api/.env.production"] {
             #expect(MCPProjects.secretReason(path) != nil)
         }
         #expect(ProjectSearch.isEnvFile(".env.local") && !ProjectSearch.isEnvFile("env.txt") && !ProjectSearch.isEnvFile(".envrc"))
+    }
+
+    @Test func goToFileSaysWhatItIsDoingWhileItsListIsEmpty() {
+        func said(_ query: String, rows: Int = 0, listed: Bool = true, listing: Bool = false, searching: Bool = false) -> String? {
+            ProjectSearch.goToFileMessage(query: query, rows: rows, listed: listed, listing: listing, searching: searching)
+                .map { $0.text + ($0.working ? " *" : "") }
+        }
+        #expect(said("", listed: false, listing: true) == "Listing the project’s files… *")
+        #expect(said("usr", listed: false, listing: true) == "Searching… *")
+        // Not missing while the list is being read again: the file may be new.
+        #expect(said("usr", listing: true) == "Searching… *")
+        #expect(said("usr", searching: true) == "Searching… *")
+        #expect(said("usr") == "No files match “usr”")
+        #expect(said("") == nil)
+        #expect(said("usr", rows: 3, listing: true, searching: true) == nil)
     }
 
     @Test func replaceOnlySelectedAndStillThere() throws {
