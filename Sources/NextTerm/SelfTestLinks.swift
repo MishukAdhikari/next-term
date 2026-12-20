@@ -78,6 +78,21 @@ extension SelfTest {
         let symbol = await click("./src/agent/graph.py:graph", onRowWith: nil)
         check(symbol?.file == "graph.py" && symbol?.line == 10, "a graph reference (graph.py:graph) opens at the name's definition", "\(String(describing: symbol))")
 
+        // A path that is not there: a note beside the click says so, and goes by itself. A web link, or another app's
+        // scheme, gets none.
+        tab.view.lastClickPoint = NSPoint(x: 60, y: tab.view.bounds.height - 30)
+        tab.view.requestOpenLink(source: tab.view, link: "tests/missing_test.py:12", params: [:])
+        let said = tab.view.noteView
+        check(said?.stringValue == "Not in this tab’s folder or project: tests/missing_test.py"
+              && said.map { tab.view.bounds.contains($0.frame) && $0.frame.width > 40 } == true,
+              "⌘-click on a path that is not there says so beside the click", "\(said?.stringValue ?? "no note") \(said?.frame ?? .zero)")
+        check(await wait(8) { tab.view.noteView == nil && said?.superview == nil }, "and the note goes by itself")
+        check(tab.view.notFoundNote(for: "vscode://file/x") == nil, "another app's scheme is refused as before, without a note")
+        // In a folder of its own, a path is still found from the project's.
+        tab.view.linkFolders = [{ "/usr/share" }, { root.path }]
+        let elsewhere = await click("tests/test_eval.py", onRowWith: nil)
+        check(elsewhere?.file == "test_eval.py", "a path not in the tab's folder is found in the next one", "\(String(describing: elsewhere))")
+
         // A dev server: its local address after the title while it runs, and only what it printed.
         tab.view.send(txt: "echo http://localhost:4111 >/dev/null; sleep 3\r")
         _ = await wait(5) { tab.status.running }
