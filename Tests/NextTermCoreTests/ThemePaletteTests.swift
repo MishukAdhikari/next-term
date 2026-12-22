@@ -12,6 +12,33 @@ import Testing
         #expect(ThemePalette.contrast(light.text, light.background) >= 7)
     }
 
+    /// On every light look the terminal's colours read as body text (APCA Lc 70, which is 5.3:1 or more on these
+    /// papers), white included, and each bright colour is a step darker than its normal one, so the two stay apart.
+    @Test func lightTerminalColoursReadAsBodyTextAndBrightIsStronger() {
+        for palette in ThemePalette.builtIn where !palette.isDark {
+            let t = palette.terminal
+            for slot in Array(1...7) + Array(9...15) {
+                #expect(ThemePalette.contrast(t.ansi[slot], t.background) >= 5.3, "\(palette.name) slot \(slot)")
+            }
+            for slot in 1...6 {
+                #expect(ThemePalette.contrast(t.ansi[slot + 8], t.background) > ThemePalette.contrast(t.ansi[slot], t.background) + 0.5,
+                        "\(palette.name) bright \(slot + 8)")
+            }
+        }
+    }
+
+    @Test func aLightTerminalKeepsTextReadableAndADarkOneIsLeftAsDrawn() {
+        for palette in ThemePalette.builtIn {
+            let floor = ThemePalette.terminalMinimumContrast(background: palette.terminal.background)
+            #expect(floor == (palette.isDark ? 1 : 4.5), "\(palette.name)")
+        }
+        // A user's own background decides, not the look: white and black, and the greys either side of the middle.
+        #expect(ThemePalette.terminalMinimumContrast(background: 0xFFFFFF) == 4.5)
+        #expect(ThemePalette.terminalMinimumContrast(background: 0x000000) == 1)
+        #expect(ThemePalette.terminalMinimumContrast(background: 0x808080) == 4.5)
+        #expect(ThemePalette.terminalMinimumContrast(background: 0x707070) == 1)
+    }
+
     @Test func itsTextAndTerminalColoursRead() {
         for colour in [light.text, light.textDim, light.accent, light.failed] {
             #expect(ThemePalette.contrast(colour, light.bar) >= 4.5)

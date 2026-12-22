@@ -1,5 +1,5 @@
 {
-  "originHash" : "bfc76b01e06e8f09cbd68e1036508d647ca2f16764fc93e7ef4756971866639a",
+  "originHash" : "3f71ba9b5d36b020fa2808a985acb6a54425459f0214f00a6ea722e517adbaed",
   "pins" : [
     {
       "identity" : "shiki-swift",
@@ -31,10 +31,10 @@
     {
       "identity" : "swiftterm",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/migueldeicaza/SwiftTerm.git",
+      "location" : "https://github.com/MishukAdhikari/SwiftTerm.git",
       "state" : {
-        "revision" : "5d14406844143538cd8f8851d2d8a67c1fe443e5",
-        "version" : "1.20.0"
+        "revision" : "db1f449b8b43391c9972b18ee3c9abf32263ef5b",
+        "version" : "1.21.1-contrast.1"
       }
     }
   ],
