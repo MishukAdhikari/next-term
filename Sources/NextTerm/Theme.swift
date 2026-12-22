@@ -342,6 +342,7 @@ enum Theme {
         view.nativeBackgroundColor = NSColor(hex: colours.background)
         view.caretColor = NSColor(hex: colours.cursor)
         view.selectedTextBackgroundColor = NSColor(hex: colours.selection)
+        view.minimumContrastRatio = ThemePalette.terminalMinimumContrast(background: colours.background)
         view.installColors(colours.ansi.map { rgb in
             SwiftTerm.Color(red8: UInt16((rgb >> 16) & 0xFF), green8: UInt16((rgb >> 8) & 0xFF), blue8: UInt16(rgb & 0xFF))
         })

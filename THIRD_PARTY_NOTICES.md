@@ -4,7 +4,7 @@ Next Term includes the following software. Each notice below applies to that sof
 
 ## SwiftTerm
 
-https://github.com/migueldeicaza/SwiftTerm, used under the MIT License:
+https://github.com/migueldeicaza/SwiftTerm, used under the MIT License. Built for now from https://github.com/MishukAdhikari/SwiftTerm, which is its v1.x branch plus one backported change, under the same license:
 
 ```
 Copyright (c) 2019-2026 Miguel de Icaza (https://github.com/migueldeicaza)

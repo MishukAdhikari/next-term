@@ -163,6 +163,15 @@ public struct ThemePalette: Equatable, Sendable {
         return (max(x, y) + 0.05) / (min(x, y) + 0.05)
     }
 
+    /// The least contrast a terminal on `background` keeps its text at, as a WCAG ratio (1 changes nothing). A program
+    /// picks its colours for a light or a dark background, and one that picked for dark (Claude Code in its dark theme
+    /// draws its diff's unchanged lines in near-white) is unreadable on a light one; so on a light background each
+    /// cell's text is darkened just enough to reach 4.5:1, as VS Code's terminal does. On a dark background nothing
+    /// changes, so the dark looks stay exactly as they are drawn.
+    public static func terminalMinimumContrast(background: UInt32) -> Double {
+        contrast(background, 0x000000) > contrast(background, 0xFFFFFF) ? 4.5 : 1
+    }
+
     /// `rgb` moved towards black (on a light background) or white (on a dark one), in small steps, until it reaches
     /// `ratio` against `background`; its hue stays.
     public static func readable(_ rgb: UInt32, on background: UInt32, ratio: Double = 4.5) -> UInt32 {
@@ -228,11 +237,13 @@ extension ThemePalette {
         blameText: 0x5E6270, blameHash: 0x7A7E88, blameRecent: 0x285FBC, blameNote: 0x7A7E88,
         currentLine: 0xE2E4E8, gutterAdded: 0x458F52, gutterModified: 0x4F7BCB, gutterDeleted: 0xC85A55,
         lineNumber: 0x838790, lineNumberCurrent: 0x4F535B,
-        // Every colour 4.5:1 on the paper at the least, yellow included, and white and bright white readable greys, as
-        // VS Code's light terminal has them: a program that writes in white for a dark terminal stays readable.
+        // Every colour reads as body text does on the paper (APCA Lc 70, 5.3:1 at the least), yellow included, each held
+        // to its hue and chroma in OKLCH and only darkened; the bright ones a clear step darker still (Lc 75), as "bright"
+        // on light paper means stronger, not paler; white and bright white readable greys, as VS Code's light terminal
+        // has them: a program that writes in white for a dark terminal stays readable.
         terminal: Terminal(ansi: [
-            0x2A2C31, 0xC4283A, 0x2A7A3B, 0x8A6200, 0x2557C0, 0x7E3FBF, 0x16757A, 0x5F646D,
-            0x4F535B, 0xA61E2E, 0x1F6B30, 0x744F00, 0x1D49A6, 0x6A2FA6, 0x0E6870, 0x646973,
+            0x2A2C31, 0xB5132E, 0x1A6D2F, 0x7D5901, 0x2557C0, 0x7C3DBD, 0x03696E, 0x565B64,
+            0x4F535B, 0x9E1328, 0x0E5F25, 0x704C00, 0x1D49A6, 0x6A2FA6, 0x015B63, 0x5C606A,
         ], foreground: 0x2A2C31, background: 0xEBECEF, cursor: 0x2557C0, selection: 0xC3D3EE),
         code: [
             "#BCBEC4": 0x2A2C31, // text, operators, types
@@ -353,8 +364,8 @@ extension ThemePalette {
         currentLine: 0xEAE3D9, gutterAdded: 0x5A8B4C, gutterModified: 0x6477C4, gutterDeleted: 0xC26052,
         lineNumber: 0x857F76, lineNumberCurrent: 0x585249,
         terminal: Terminal(ansi: [
-            0x2E2C28, 0xBD3733, 0x447635, 0x88631B, 0x4453B6, 0x8840AC, 0x297571, 0x66635F,
-            0x55524E, 0xA02C28, 0x38682A, 0x725014, 0x39469E, 0x733095, 0x206867, 0x6B6864,
+            0x2E2C28, 0xAF2827, 0x396A29, 0x7D590A, 0x4453B6, 0x863DA9, 0x1A6966, 0x5D5A56,
+            0x55524E, 0x982421, 0x2D5D1F, 0x6F4D10, 0x39469E, 0x733095, 0x0D5B5B, 0x625F5B,
         ], foreground: 0x312B23, background: 0xF2EBE1, cursor: 0x39638B, selection: 0xBED5ED),
         code: [
             "#BCBEC4": 0x312B23, "#7A7E85": 0x71695F, "#5F826B": 0x5E6E5A, "#67A37C": 0x4A6B45,
@@ -377,8 +388,8 @@ extension ThemePalette {
         currentLine: 0xE3E6D7, gutterAdded: 0x538C57, gutterModified: 0x4680BE, gutterDeleted: 0xBE644E,
         lineNumber: 0x808274, lineNumberCurrent: 0x535448,
         terminal: Terminal(ansi: [
-            0x2C2D27, 0xB93E2D, 0x3B7740, 0x826621, 0x0260B0, 0x6D4EBA, 0x2E7472, 0x63645E,
-            0x53544D, 0x9C3222, 0x306835, 0x6D5319, 0x045196, 0x5A3EA1, 0x256768, 0x696A63,
+            0x2C2D27, 0xAC3121, 0x306C36, 0x785C14, 0x015FAF, 0x6A4BB7, 0x226A68, 0x5B5C56,
+            0x53544D, 0x962C1C, 0x265E2C, 0x6A5016, 0x045196, 0x5A3EA1, 0x175C5D, 0x60615B,
         ], foreground: 0x2C2D22, background: 0xECEEDF, cursor: 0x3A6D40, selection: 0xC1DAC3),
         code: [
             "#BCBEC4": 0x2C2D22, "#7A7E85": 0x686D61, "#5F826B": 0x5A6E55, "#67A37C": 0x3F6B45,
