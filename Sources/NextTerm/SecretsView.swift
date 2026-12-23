@@ -261,13 +261,14 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         var maxWidth: CGFloat = 10_000
     }
 
-    /// The list's six columns. Their widths and gaps add up to under the list at the Secrets window's smallest size, so
+    /// The list's seven columns. Their widths and gaps add up to under the list at the Secrets window's smallest size, so
     /// the table fills the list from the start and its columns resize together: none is squeezed out, and the list
     /// never scrolls sideways. A cell cut short has its whole text as its tooltip.
     static let columns: [Column] = [Column(id: "name", title: "Name", width: 84, minWidth: 64),
                                     Column(id: "purpose", title: "What it’s for", width: 70, minWidth: 44),
                                     Column(id: "page", title: "Page", width: 78, minWidth: 48),
                                     Column(id: "writeOnly", title: "", width: 24, minWidth: 22, maxWidth: 30),
+                                    Column(id: "open", title: "", width: 24, minWidth: 22, maxWidth: 30),
                                     Column(id: "rotated", title: "Rotated", width: 66, minWidth: 48),
                                     Column(id: "used", title: "Last used", width: 64, minWidth: 48)]
 
@@ -283,6 +284,10 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
                 // No title, to stay narrow: VoiceOver reads the header as its tooltip says.
                 column.headerToolTip = SecretNewKeyDefaults.neverShownHelp
                 column.headerCell.setAccessibilityLabel(SecretNewKeyDefaults.neverShownHelp)
+            }
+            if spec.id == "open" {
+                column.headerToolTip = Self.openPageHelp
+                column.headerCell.setAccessibilityLabel(Self.openPageHelp)
             }
             table.addTableColumn(column)
         }
@@ -416,6 +421,10 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         case "writeOnly":
             // A key never shown has its lock; any other, an eye that reveals it (Touch ID first).
             return entry.writeOnly ? Self.neverShownCell(entry) : revealCell(entry, row: row)
+        case "open":
+            // After the eye: a link that opens the key's page, for a page that can be opened; else nothing.
+            guard case .success(let url)? = SecretsStore.shared.pageLink(of: entry.name) else { return NSView() }
+            return openPageCell(entry, url: url, row: row)
         case "rotated":
             Self.fillRotatedCell(cell, entry, now: Date())
         default:
@@ -767,6 +776,30 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         button.toolTip = help
         button.setAccessibilityLabel("Reveal \(entry.name)")
         return button
+    }
+
+    static let openPageHelp = "Open the key\u{2019}s page"
+
+    /// The link in a key's row, after the eye: opens its page, one click, as Open Page does.
+    private func openPageCell(_ entry: SecretVault.Entry, url: URL, row: Int) -> NSView {
+        let host = SecretLink.host(of: url) ?? url.absoluteString
+        let help = "Open \(host)"
+        let button = NSButton(image: NSImage(systemSymbolName: "link", accessibilityDescription: help) ?? NSImage(),
+                              target: self, action: #selector(openPageRow(_:)))
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.contentTintColor = .secondaryLabelColor
+        button.tag = row
+        button.toolTip = help
+        button.setAccessibilityLabel("Open \(entry.name)\u{2019}s page, \(host)")
+        return button
+    }
+
+    @objc private func openPageRow(_ sender: NSButton) {
+        guard entries.indices.contains(sender.tag) else { return }
+        table.selectRowIndexes(IndexSet(integer: sender.tag), byExtendingSelection: false)
+        refreshButtons()
+        openPage()
     }
 
     @objc private func revealRow(_ sender: NSButton) {
