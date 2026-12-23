@@ -188,7 +188,8 @@ final class SecretApprovalPanel: NSWindowController, NSWindowDelegate {
         statusLabel.isHidden = true
         statusLabel.font = .systemFont(ofSize: 12)
         statusLabel.textColor = .secondaryLabelColor
-        let pinned = NSStackView(views: [cardLabel, waitingRow(), rememberView(), statusLabel, buttonRow()].compactMap { $0 })
+        rememberGroup = rememberView()
+        let pinned = NSStackView(views: [cardLabel, waitingRow(), rememberGroup, statusLabel, buttonRow()].compactMap { $0 })
         pinned.orientation = .vertical
         pinned.alignment = .leading
         pinned.spacing = 10
@@ -226,6 +227,8 @@ final class SecretApprovalPanel: NSWindowController, NSWindowDelegate {
     }
 
     private var rowsStack: NSStackView?
+    /// Remember and its notes: gone once the request is answered and the panel stays to say so.
+    private var rememberGroup: NSView?
     /// "Up to: Always in app", beside Remember.
     private(set) var reachLabel: NSTextField?
     private var pinnedStack: NSStackView?
@@ -865,15 +868,21 @@ final class SecretApprovalPanel: NSWindowController, NSWindowDelegate {
     }
 
     /// The wrapper stopped waiting and the user allowed it: after "Only this time" a one-use approval waits 2 minutes; a
-    /// remembered choice holds for its whole time (`lateText`).
+    /// remembered choice holds for its whole time (`lateText`). Its choices are spent: Close is the one button left, still
+    /// the primary, and Return closes, as request_secret's window does after Save.
     func showStoppedDuringApproval(_ late: String? = nil) {
         let text = late ?? Self.stoppedDuringApprovalText
         answered = true
         window?.level = .normal // nothing waits on it any more
         setBusy(false)
-        for button in [allowButton, declineButton, stopButton, pauseButton, serverButton] { button?.isEnabled = false }
+        for button in [declineButton, stopButton, pauseButton, serverButton] { button?.isEnabled = false }
+        for view in [declineButton, stopButton, rememberGroup, waitingRowView] as [NSView?] { view?.isHidden = true }
         rememberPopUp?.isEnabled = false
         refreshQuick()
+        allowButton.title = "Close"
+        allowButton.keyEquivalent = "\r"
+        allowButton.action = #selector(closeAnswered)
+        allowButton.isEnabled = true
         cardLabel.stringValue = text
         cardLabel.isHidden = false
         rememberNote.isHidden = true
@@ -911,6 +920,8 @@ final class SecretApprovalPanel: NSWindowController, NSWindowDelegate {
         guard !answered, !isBusy, let bridge = content.always?.bridge else { return }
         onUseAsServer?(bridge)
     }
+
+    @objc private func closeAnswered() { close() }
 
     @objc private func allow() {
         guard !answered, !isBusy else { return }
