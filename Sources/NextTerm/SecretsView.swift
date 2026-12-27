@@ -427,11 +427,14 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
 
     /// "Selected key: OPENAI_KEY", the name as the list has it; the hint with none.
     static func selectionText(_ name: String?) -> NSAttributedString {
-        let secondary: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor]
+        let cut = NSMutableParagraphStyle()
+        cut.lineBreakMode = .byTruncatingMiddle
+        let secondary: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor,
+                                                        .paragraphStyle: cut]
         guard let name else { return NSAttributedString(string: selectHint, attributes: secondary) }
         let text = NSMutableAttributedString(string: "Selected key: ", attributes: secondary)
         text.append(NSAttributedString(string: name, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium),
-                                                                 .foregroundColor: NSColor.labelColor]))
+                                                                 .foregroundColor: NSColor.labelColor, .paragraphStyle: cut]))
         return text
     }
 

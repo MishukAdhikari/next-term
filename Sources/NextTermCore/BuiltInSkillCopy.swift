@@ -135,6 +135,6 @@ public enum BuiltInSkillCopy {
     /// The row's title and help in Settings › Secrets.
     public static let secretsTitle = "Agents look here first"
     public static let secretsHelp = "Next Term keeps the next-term-secrets skill in ~/.agents/skills, which Codex, Gemini CLI, Copilot CLI, "
-        + "Cursor, OpenCode and Qwen Code load themselves, with a link for Claude Code, so your agents check Secrets before they ask "
+        + "Cursor, OpenCode and Qwen Code load themselves, with a link for Claude Code.\nSo your agents check Secrets before they ask "
         + "you for a key or read your shell files, even outside Next Term.\nIt holds rules only, never a key\u{2019}s name or value."
 }

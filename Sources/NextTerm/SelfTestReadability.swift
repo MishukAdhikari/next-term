@@ -70,8 +70,36 @@ extension SelfTest {
             check(row > 0 && past.isEmpty, "readability: the key buttons fit the Secrets window at \(Int(width)) wide",
                   past.map(\.title).joined(separator: ", "))
             checkReadable(view, "Secrets at \(Int(width)) wide")
+            let line: NSTextField = view.selectionLabel
+            let cut = line.attributedStringValue.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+            check(line.bounds.height < 20 && line.bounds.width <= row + 4 && cut?.lineBreakMode == .byTruncatingMiddle,
+                  "readability: a name as long as can be stays on one line at \(Int(width)) wide, cut in its middle",
+                  "\(line.bounds.size)")
         }
         await readabilityPictures(view, "secrets-wide")
+
+        // Beside a button in too little room, help wraps and the button keeps its size.
+        let help = ApprovalLayout.help(SecretsView.revokeHelp)
+        let button = NSButton(title: "Revoke All", target: nil, action: nil)
+        let beside = NSStackView(views: [help, NSView(), button])
+        beside.widthAnchor.constraint(equalToConstant: window.minSize.width - 32).isActive = true
+        beside.layoutSubtreeIfNeeded()
+        check(button.alignmentRect(forFrame: button.frame).width + 0.5 >= button.intrinsicContentSize.width && help.frame.maxX <= button.frame.minX + 4,
+              "readability: help beside a button wraps, and leaves the button its size", "\(help.frame) \(button.frame)")
+
+        // Its text selected, as a click does: the field editor keeps the line height, and so does the label after.
+        if let shown = readabilityViews(view, HelpLabel.self).first(where: { !$0.isHiddenOrHasHiddenAncestor && $0.isSelectable }) {
+            shown.selectText(nil)
+            let editor = shown.currentEditor() as? NSTextView
+            let during = editor?.textStorage?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+            window.makeFirstResponder(nil)
+            let after = shown.attributedStringValue.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+            check(during?.lineHeightMultiple == 1.15 && after?.lineHeightMultiple == 1.15,
+                  "readability: help text keeps its line height when it is selected",
+                  "\(during?.lineHeightMultiple ?? -1), then \(after?.lineHeightMultiple ?? -1)")
+        } else {
+            check(false, "readability: help text can be selected")
+        }
     }
 
     private static func remoteAccessReadabilityChecks() async {

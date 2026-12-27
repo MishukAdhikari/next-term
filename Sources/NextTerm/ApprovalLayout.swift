@@ -39,11 +39,14 @@ enum ApprovalLayout {
         return label
     }
 
-    /// Wrapping text with a little more than the default leading (120% at the least, as body text reads best).
+    /// A little more than the default leading: 120% of the point size at the least, as body text reads best.
+    nonisolated static let lineHeight: CGFloat = 1.15
+
+    /// Wrapping text at that line height.
     static func styled(_ text: String, font: NSFont, color: NSColor, width: CGFloat) -> NSTextField {
         let label = NSTextField(wrappingLabelWithString: "")
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineHeightMultiple = 1.15
+        paragraph.lineHeightMultiple = lineHeight
         paragraph.lineBreakMode = .byWordWrapping
         label.attributedStringValue = NSAttributedString(string: text, attributes: [
             .font: font, .foregroundColor: color, .paragraphStyle: paragraph,
@@ -61,6 +64,8 @@ enum ApprovalLayout {
         let label = HelpLabel(wrappingLabelWithString: text)
         label.font = .systemFont(ofSize: 11)
         label.textColor = .secondaryLabelColor
+        // Selecting a plain label's text drops its line height: AppKit's field editor keeps styles only with this.
+        label.allowsEditingTextAttributes = true
         label.fit(min(width, helpWidth))
         return label
     }
@@ -183,18 +188,13 @@ enum ApprovalLayout {
 /// so this one puts it back each time. It wraps to the width it has, which a narrow window makes less than `fit`'s.
 @MainActor
 final class HelpLabel: NSTextField {
-    private var widest: NSLayoutConstraint?
-    private var preferred: NSLayoutConstraint?
-
-    /// As wide as `width`, or as the view it is in when that is narrower.
-    func fit(_ width: CGFloat) {
-        for constraint in [widest, preferred] { constraint?.isActive = false }
-        let most = widthAnchor.constraint(lessThanOrEqualToConstant: width)
+    /// As wide as `width`, or as the view it is in when that is narrower: it wraps before it squeezes a button beside it
+    /// or widens the window. Called once, by ApprovalLayout.help.
+    fileprivate func fit(_ width: CGFloat) {
         let wanted = widthAnchor.constraint(equalToConstant: width)
-        wanted.priority = .defaultHigh
-        for constraint in [most, wanted] { constraint.isActive = true }
+        wanted.priority = NSLayoutConstraint.Priority(NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 20)
+        NSLayoutConstraint.activate([widthAnchor.constraint(lessThanOrEqualToConstant: width), wanted])
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        (widest, preferred) = (most, wanted)
         preferredMaxLayoutWidth = width
     }
 
@@ -216,7 +216,7 @@ final class HelpLabel: NSTextField {
 
     private func restyle() {
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineHeightMultiple = 1.15
+        paragraph.lineHeightMultiple = ApprovalLayout.lineHeight
         paragraph.paragraphSpacing = 6
         paragraph.lineBreakMode = .byWordWrapping
         var attributes: [NSAttributedString.Key: Any] = [.paragraphStyle: paragraph]
