@@ -762,20 +762,24 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         opened.begin(on: window)
     }
 
-    /// The Touch ID it asks for ends with Reveal (`endReveal`), and an approval that comes after that shows nothing:
-    /// the value is dropped, its bytes wiped.
-    /// The eye in a key's row: Reveal for that key, one click.
-    private func revealCell(_ entry: SecretVault.Entry, row: Int) -> NSView {
-        let help = "Reveal \(entry.name) (asks for Touch ID or your password)"
-        let button = NSButton(image: NSImage(systemSymbolName: "eye", accessibilityDescription: help) ?? NSImage(),
-                              target: self, action: #selector(revealRow(_:)))
+    /// A symbol to click in a key's row, for that key.
+    private func rowButton(_ symbol: String, help: String, label: String, row: Int, action: Selector) -> NSButton {
+        let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: help) ?? NSImage(), target: self, action: action)
         button.isBordered = false
         button.imagePosition = .imageOnly
         button.contentTintColor = .secondaryLabelColor
         button.tag = row
         button.toolTip = help
-        button.setAccessibilityLabel("Reveal \(entry.name)")
+        button.setAccessibilityLabel(label)
         return button
+    }
+
+    /// The Touch ID it asks for ends with Reveal (`endReveal`), and an approval that comes after that shows nothing:
+    /// the value is dropped, its bytes wiped.
+    /// The eye in a key's row: Reveal for that key, one click.
+    private func revealCell(_ entry: SecretVault.Entry, row: Int) -> NSView {
+        rowButton("eye", help: "Reveal \(entry.name) (asks for Touch ID or your password)", label: "Reveal \(entry.name)",
+                  row: row, action: #selector(revealRow(_:)))
     }
 
     static let openPageHelp = "Open the key\u{2019}s page"
@@ -783,16 +787,8 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     /// The link in a key's row, after the eye: opens its page, one click, as Open Page does.
     private func openPageCell(_ entry: SecretVault.Entry, url: URL, row: Int) -> NSView {
         let host = SecretLink.host(of: url) ?? url.absoluteString
-        let help = "Open \(host)"
-        let button = NSButton(image: NSImage(systemSymbolName: "link", accessibilityDescription: help) ?? NSImage(),
-                              target: self, action: #selector(openPageRow(_:)))
-        button.isBordered = false
-        button.imagePosition = .imageOnly
-        button.contentTintColor = .secondaryLabelColor
-        button.tag = row
-        button.toolTip = help
-        button.setAccessibilityLabel("Open \(entry.name)\u{2019}s page, \(host)")
-        return button
+        return rowButton("link", help: "Open \(host)", label: "Open \(entry.name)\u{2019}s page, \(host)", row: row,
+                         action: #selector(openPageRow(_:)))
     }
 
     @objc private func openPageRow(_ sender: NSButton) {
