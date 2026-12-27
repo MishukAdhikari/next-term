@@ -49,7 +49,7 @@ final class RemoteAccessSettingsView: NSView {
     let trafficLabel = RemoteAccessSettingsView.note("")
     let toolLabel = NSTextField(wrappingLabelWithString: "")
     let checkAgainButton = NSButton(title: "Check Again", target: nil, action: nil)
-    let warningsLabel = NSTextField(wrappingLabelWithString: "")
+    let warningsLabel = RemoteAccessSettingsView.note("")
     let stepsStack = NSStackView()
     let tokenRow = NSStackView()
     let tokenField = NSSecureTextField()
@@ -57,7 +57,7 @@ final class RemoteAccessSettingsView: NSView {
     let tunnelIDLabel = NSTextField(labelWithString: "")
     let removeTokenButton = NSButton(title: "Remove Token", target: nil, action: nil)
     let tokenSavedRow = NSStackView()
-    let tokenMessage = NSTextField(wrappingLabelWithString: "")
+    let tokenMessage = RemoteAccessSettingsView.note("")
     let hostLabel = NSTextField(wrappingLabelWithString: "")
     let confirmRow = NSStackView()
     let confirmLabel = NSTextField(wrappingLabelWithString: "")
@@ -66,7 +66,7 @@ final class RemoteAccessSettingsView: NSView {
     let hostRow = NSStackView()
     let hostField = NSTextField()
     let saveHostButton = NSButton(title: "Save", target: nil, action: nil)
-    let hostMessage = NSTextField(wrappingLabelWithString: "")
+    let hostMessage = RemoteAccessSettingsView.note("")
     let serverBox = NSStackView()
     let serverPopup = NSPopUpButton()
     let serverPortLabel = NSTextField(labelWithString: "")
@@ -78,7 +78,7 @@ final class RemoteAccessSettingsView: NSView {
     let addressLabel = NSTextField(labelWithString: "")
     let copyAddressButton = NSButton(title: "Copy", target: nil, action: nil)
     let checklistLabel = NSTextField(wrappingLabelWithString: "")
-    let advancedWarning = NSTextField(wrappingLabelWithString: RemoteAccessTunnelConfig.advancedWarning)
+    let advancedWarning = RemoteAccessSettingsView.note(RemoteAccessTunnelConfig.advancedWarning)
 
     // MARK: the status
 
@@ -99,7 +99,7 @@ final class RemoteAccessSettingsView: NSView {
     let connectorLabel = NSTextField(labelWithString: "")
     let copyConnectorButton = NSButton(title: "Copy", target: nil, action: nil)
     let connectNote = RemoteAccessSettingsView.note(RemoteAccessSettingsText.connectNeedsHost)
-    let leakNotice = NSTextField(wrappingLabelWithString: RemoteAccessSettingsText.leakNotice)
+    let leakNotice = ApprovalLayout.body(RemoteAccessSettingsText.leakNotice, width: ApprovalLayout.helpWidth)
 
     // MARK: the rest
 
@@ -210,11 +210,9 @@ final class RemoteAccessSettingsView: NSView {
 
     // MARK: words and controls
 
-    static func note(_ text: String) -> NSTextField {
-        let note = NSTextField(wrappingLabelWithString: text)
-        note.font = .systemFont(ofSize: 11)
-        note.textColor = .secondaryLabelColor
-        return note
+    /// The pane's notes: the shared help style (ApprovalLayout.help), wide as `fit` says.
+    static func note(_ text: String) -> HelpLabel {
+        ApprovalLayout.help(text)
     }
 
     /// A bulleted list whose wrapped lines start under the words, not under the bullet.
@@ -223,7 +221,8 @@ final class RemoteAccessSettingsView: NSView {
         style.tabStops = [NSTextTab(textAlignment: .left, location: 12)]
         style.defaultTabInterval = 12
         style.headIndent = 12
-        style.paragraphSpacing = 3
+        style.paragraphSpacing = 4
+        style.lineHeightMultiple = 1.15
         return NSAttributedString(string: items.map { "•\t\($0)" }.joined(separator: "\n"), attributes: [
             .font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style,
         ])
@@ -235,9 +234,10 @@ final class RemoteAccessSettingsView: NSView {
         return title
     }
 
-    /// A wrapping label as wide as the column, less `indent`.
+    /// A wrapping label as wide as the column, less `indent`; a note stops at the help text's longest line.
     private func fit(_ label: NSTextField, indent: CGFloat = 0) {
         let width = Self.contentWidth - indent
+        if let help = label as? HelpLabel { return help.fit(min(width, ApprovalLayout.helpWidth)) }
         label.preferredMaxLayoutWidth = width
         label.widthAnchor.constraint(equalToConstant: width).isActive = true
     }
@@ -256,7 +256,7 @@ final class RemoteAccessSettingsView: NSView {
         return row
     }
 
-    private func column(_ views: [NSView], spacing: CGFloat = 8) -> NSStackView {
+    private func column(_ views: [NSView], spacing: CGFloat = ApprovalLayout.rowSpacing) -> NSStackView {
         let column = NSStackView(views: views)
         column.orientation = .vertical
         column.alignment = .leading
@@ -287,7 +287,7 @@ extension RemoteAccessSettingsView {
         for view in sections { stack.addArrangedSubview(view) }
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 22
+        stack.spacing = ApprovalLayout.sectionSpacing
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 24, right: 24)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
@@ -324,7 +324,7 @@ extension RemoteAccessSettingsView {
 
     /// A section: its title, then its views.
     private func section(_ title: String, _ views: [NSView]) -> NSStackView {
-        column([Self.title(title)] + views, spacing: 8)
+        column([Self.title(title)] + views)
     }
 
     private func buildSwitch() -> NSView {
@@ -355,10 +355,10 @@ extension RemoteAccessSettingsView {
         wire(modeButton, #selector(modeClicked))
         needsStack.orientation = .vertical
         needsStack.alignment = .leading
-        needsStack.spacing = 8
+        needsStack.spacing = ApprovalLayout.groupSpacing
         choicesStack.orientation = .vertical
         choicesStack.alignment = .leading
-        choicesStack.spacing = 6
+        choicesStack.spacing = ApprovalLayout.groupSpacing
         for kind in Kind.allCases {
             let radio = NSButton(radioButtonWithTitle: kind.label, target: self, action: #selector(choicePicked(_:)))
             radio.font = .systemFont(ofSize: 12, weight: .medium)
@@ -367,8 +367,8 @@ extension RemoteAccessSettingsView {
             fit(traffic, indent: 20)
             radio.setAccessibilityHelp(kind.traffic)
             let indented = NSStackView(views: [traffic])
-            indented.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 4, right: 0)
-            choicesStack.addArrangedSubview(column([radio, indented], spacing: 2))
+            indented.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 0, right: 0)
+            choicesStack.addArrangedSubview(column([radio, indented], spacing: 4))
         }
         return section("Tunnel", [lockedNote, guideTitle, guideWhy, useButton, needsStack, choicesStack, modeButton])
     }
@@ -376,9 +376,7 @@ extension RemoteAccessSettingsView {
     private func buildProvider() -> NSView {
         providerTitle.font = .systemFont(ofSize: 13, weight: .semibold)
         toolLabel.font = .systemFont(ofSize: 12)
-        warningsLabel.font = .systemFont(ofSize: 11)
         warningsLabel.textColor = .systemOrange
-        advancedWarning.font = .systemFont(ofSize: 11)
         advancedWarning.textColor = .systemOrange
         for label in [trafficLabel, warningsLabel, advancedWarning] { fit(label) }
         toolLabel.preferredMaxLayoutWidth = Self.contentWidth - 110
@@ -387,7 +385,7 @@ extension RemoteAccessSettingsView {
         let toolRow = row([toolLabel, checkAgainButton])
         stepsStack.orientation = .vertical
         stepsStack.alignment = .leading
-        stepsStack.spacing = 6
+        stepsStack.spacing = ApprovalLayout.rowSpacing
         let views: [NSView] = [
             providerTitle, trafficLabel, toolRow, warningsLabel, stepsStack, buildToken(), buildHost(),
             buildServer(), buildAddress(), advancedWarning,
@@ -395,7 +393,7 @@ extension RemoteAccessSettingsView {
         for view in views { providerBox.addArrangedSubview(view) }
         providerBox.orientation = .vertical
         providerBox.alignment = .leading
-        providerBox.spacing = 10
+        providerBox.spacing = ApprovalLayout.groupSpacing
         return providerBox
     }
 
@@ -418,13 +416,11 @@ extension RemoteAccessSettingsView {
         }
         tokenSavedRow.alignment = .firstBaseline
         tokenSavedRow.spacing = 8
-        tokenMessage.font = .systemFont(ofSize: 11)
         fit(tokenMessage)
-        checklistLabel.font = .systemFont(ofSize: 11)
-        checklistLabel.textColor = .secondaryLabelColor
-        fit(checklistLabel)
+        checklistLabel.preferredMaxLayoutWidth = ApprovalLayout.helpWidth
+        checklistLabel.widthAnchor.constraint(equalToConstant: ApprovalLayout.helpWidth).isActive = true
         let checks = Self.note("In the Cloudflare dashboard, check:")
-        return column([tokenRow, tokenSavedRow, tokenMessage, checks, checklistLabel], spacing: 6)
+        return column([tokenRow, tokenSavedRow, tokenMessage, checks, checklistLabel])
     }
 
     private func buildHost() -> NSView {
@@ -450,9 +446,8 @@ extension RemoteAccessSettingsView {
         for view in [label, hostField, saveHostButton] { hostRow.addArrangedSubview(view) }
         hostRow.alignment = .firstBaseline
         hostRow.spacing = 8
-        hostMessage.font = .systemFont(ofSize: 11)
         fit(hostMessage)
-        return column([hostLabel, confirmRow, hostRow, hostMessage], spacing: 6)
+        return column([hostLabel, confirmRow, hostRow, hostMessage])
     }
 
     private func buildServer() -> NSView {
@@ -479,7 +474,7 @@ extension RemoteAccessSettingsView {
         }
         serverBox.orientation = .vertical
         serverBox.alignment = .leading
-        serverBox.spacing = 6
+        serverBox.spacing = ApprovalLayout.rowSpacing
         return serverBox
     }
 
@@ -527,14 +522,13 @@ extension RemoteAccessSettingsView {
         connectorRow.alignment = .firstBaseline
         connectorRow.spacing = 8
         fit(connectNote)
-        leakNotice.font = .systemFont(ofSize: 12)
-        fit(leakNotice, indent: 26)
+        leakNotice.widthAnchor.constraint(equalToConstant: ApprovalLayout.helpWidth).isActive = true
         let mark = NSImageView()
         mark.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Warning")
         mark.contentTintColor = .systemOrange
         mark.setContentHuggingPriority(.required, for: .horizontal)
         let notice = NSStackView(views: [mark, leakNotice])
-        notice.alignment = .top
+        notice.alignment = .firstBaseline
         notice.spacing = 6
         return section("Connect a Client", [top, connectorRow, connectNote, notice])
     }
@@ -551,7 +545,7 @@ extension RemoteAccessSettingsView {
     private func buildLeaked() -> NSView {
         leakedBox.orientation = .vertical
         leakedBox.alignment = .leading
-        leakedBox.spacing = 4
+        leakedBox.spacing = ApprovalLayout.rowSpacing
         leakedBox.addArrangedSubview(Self.title(Text.leakedTokenTitle))
         for (index, step) in Text.leakedTokenSteps.enumerated() {
             let line = Self.note("\(index + 1). \(step)")
@@ -665,7 +659,7 @@ extension RemoteAccessSettingsView {
         }
         if let recommended = Guide.recommendation(facts) {
             guideTitle.stringValue = "Recommended: \(recommended.label)"
-            guideWhy.stringValue = Guide.why(recommended) + " " + recommended.traffic
+            guideWhy.stringValue = Guide.why(recommended) + "\n" + recommended.traffic
             useButton.title = "Use \(recommended.label)"
             useButton.isHidden = false
             useButton.isEnabled = !locked
@@ -692,7 +686,7 @@ extension RemoteAccessSettingsView {
             fit(needs, indent: 12)
             let indented = NSStackView(views: [needs])
             indented.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 0)
-            needsStack.addArrangedSubview(column([row([name, setUp]), indented], spacing: 2))
+            needsStack.addArrangedSubview(column([row([name, setUp]), indented], spacing: 4))
         }
         needsStack.isHidden = false
     }

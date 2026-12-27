@@ -7,30 +7,30 @@ import NextTermCore
 final class SecretsSkillSettingView: NSStackView {
     private(set) var restoreButton = NSButton(title: "Restore", target: nil, action: nil)
     private(set) var removeButton = NSButton(title: "Remove", target: nil, action: nil)
-    private(set) var stateLabel = NSTextField(wrappingLabelWithString: "")
+    private(set) var stateLabel = ApprovalLayout.help("")
+    private let buttonRow = NSStackView()
     private let skill: BuiltInSkill = .secrets
 
     init() {
         super.init(frame: .zero)
         orientation = .vertical
         alignment = .leading
-        spacing = 6
+        spacing = ApprovalLayout.groupSpacing
         let heading = NSTextField(labelWithString: BuiltInSkillCopy.secretsTitle)
         heading.font = .systemFont(ofSize: 13, weight: .semibold)
-        let help = SecretApprovalPanel.label(BuiltInSkillCopy.secretsHelp, size: 11)
-        help.textColor = .secondaryLabelColor
-        stateLabel.font = .systemFont(ofSize: 11)
-        stateLabel.textColor = .secondaryLabelColor
+        let help = ApprovalLayout.help(BuiltInSkillCopy.secretsHelp)
         restoreButton.target = self
         restoreButton.action = #selector(restore)
         restoreButton.setAccessibilityLabel("Restore the next-term-secrets skill for your agents")
         removeButton.target = self
         removeButton.action = #selector(remove)
         removeButton.setAccessibilityLabel("Remove the next-term-secrets skill from your agents")
-        let buttons = NSStackView(views: [restoreButton, removeButton])
-        buttons.spacing = 8
-        for view in [heading, help, stateLabel, buttons] { addArrangedSubview(view) }
-        for view in [help, stateLabel] { view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true }
+        for button in [restoreButton, removeButton] { buttonRow.addArrangedSubview(button) }
+        buttonRow.spacing = 8
+        for view in [heading, help, stateLabel, buttonRow] { addArrangedSubview(view) }
+        setCustomSpacing(ApprovalLayout.rowSpacing, after: heading)
+        setCustomSpacing(ApprovalLayout.rowSpacing, after: stateLabel)
+        for view in [help, stateLabel] { view.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor).isActive = true }
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: BuiltInSkillInstall.changed, object: nil)
         reload()
     }
@@ -49,6 +49,7 @@ final class SecretsSkillSettingView: NSStackView {
         stateLabel.setAccessibilityLabel(nil)
         restoreButton.isHidden = !(state == .absent && declined)
         removeButton.isHidden = !ours
+        buttonRow.isHidden = restoreButton.isHidden && removeButton.isHidden
     }
 
     /// A refusal or failure: shown and said, as the other Secrets views say theirs, and the row read again first.

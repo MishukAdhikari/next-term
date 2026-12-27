@@ -31,7 +31,7 @@ import Testing
         "SidebarCells.swift": 1,
         "AcknowledgementsWindow.swift": 2, "AddTaskDestinationViews.swift": 1, "AddTaskSheet.swift": 3,
         "AgentApprovalWindow.swift": 2, "AgentSessionSheet.swift": 1, "AgentsSettingsView.swift": 3,
-        "AlternativeAlert.swift": 4, "AppDelegate.swift": 1, "Appearance.swift": 3, "ApprovalLayout.swift": 17,
+        "AlternativeAlert.swift": 4, "AppDelegate.swift": 1, "Appearance.swift": 3, "ApprovalLayout.swift": 18,
         "CommandSuggestionPanel.swift": 1, "CommitSheet.swift": 7, "CompletionSettings.swift": 4,
         "ConnectTrackerSheetBuild.swift": 2, "GeneralSettingsView.swift": 1, "GhostSettings.swift": 1,
         "GitWorktrees.swift": 7, "HandoverPicker.swift": 1, "ImportUI.swift": 5, "KeyboardShortcuts.swift": 4,

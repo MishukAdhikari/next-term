@@ -42,10 +42,9 @@ extension SecretsView {
                 row.widthAnchor.constraint(equalTo: alwaysBox.widthAnchor).isActive = true
             }
         }
-        let help = SecretApprovalPanel.label(Self.alwaysHelp, size: 11)
-        help.textColor = .secondaryLabelColor
+        let help = ApprovalLayout.help(Self.alwaysHelp)
         alwaysBox.addArrangedSubview(help)
-        help.widthAnchor.constraint(equalTo: alwaysBox.widthAnchor).isActive = true
+        help.widthAnchor.constraint(lessThanOrEqualTo: alwaysBox.widthAnchor).isActive = true
     }
 
     static let alwaysHelp = "Each asks for Touch ID once each time Next Term opens, then no more. Changing, renaming or deleting a key "
