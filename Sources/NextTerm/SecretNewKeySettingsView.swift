@@ -53,17 +53,21 @@ final class SecretNewKeySettingsView: NSStackView {
         super.init(frame: .zero)
         orientation = .vertical
         alignment = .leading
-        spacing = 6
+        spacing = ApprovalLayout.groupSpacing
         let heading = NSTextField(labelWithString: Self.heading)
         heading.font = .systemFont(ofSize: 13, weight: .semibold)
         neverShowBox.target = self
         neverShowBox.action = #selector(neverShowChanged)
         asksBox.target = self
         asksBox.action = #selector(asksChanged)
-        let neverShowHelp: NSTextField = Self.help(Self.neverShowHelp)
-        let asksHelp: NSTextField = Self.help(Self.asksHelp)
-        for view in [heading, neverShowBox, neverShowHelp, asksBox, asksHelp] { addArrangedSubview(view) }
-        for view in [neverShowHelp, asksHelp] { view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true }
+        let neverShowHelp = ApprovalLayout.help(Self.neverShowHelp)
+        let asksHelp = ApprovalLayout.help(Self.asksHelp)
+        // Each checkbox with its own help, so which words go with which box is plain.
+        for view in [heading, ApprovalLayout.group([neverShowBox, neverShowHelp]), ApprovalLayout.group([asksBox, asksHelp])] {
+            addArrangedSubview(view)
+        }
+        setCustomSpacing(ApprovalLayout.rowSpacing, after: heading)
+        for view in [neverShowHelp, asksHelp] { view.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor).isActive = true }
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: Self.changed, object: nil)
         reload()
     }
@@ -71,12 +75,6 @@ final class SecretNewKeySettingsView: NSStackView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     deinit { NotificationCenter.default.removeObserver(self) }
-
-    private static func help(_ text: String) -> NSTextField {
-        let label = SecretApprovalPanel.label(text, size: 11)
-        label.textColor = .secondaryLabelColor
-        return label
-    }
 
     /// The settings as saved.
     @objc func reload() {

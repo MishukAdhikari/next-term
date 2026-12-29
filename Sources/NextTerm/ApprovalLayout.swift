@@ -39,16 +39,34 @@ enum ApprovalLayout {
         return label
     }
 
-    /// Wrapping text with a little more than the default leading (120% at the least, as body text reads best).
+    /// A little more than the default leading: 120% of the point size at the least, as body text reads best.
+    nonisolated static let lineHeight: CGFloat = 1.15
+
+    /// Wrapping text at that line height.
     static func styled(_ text: String, font: NSFont, color: NSColor, width: CGFloat) -> NSTextField {
         let label = NSTextField(wrappingLabelWithString: "")
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineHeightMultiple = 1.15
+        paragraph.lineHeightMultiple = lineHeight
         paragraph.lineBreakMode = .byWordWrapping
         label.attributedStringValue = NSAttributedString(string: text, attributes: [
             .font: font, .foregroundColor: color, .paragraphStyle: paragraph,
         ])
         label.preferredMaxLayoutWidth = width
+        return label
+    }
+
+    /// Help text's longest line: about 80 characters at 11 points. A wider window leaves it as it is.
+    nonisolated static let helpWidth: CGFloat = 460
+
+    /// Help under a control or a section, in Secrets and Settings: secondary text, no wider than `helpWidth`. A line
+    /// break in `text` starts a new paragraph. Its words and colour may change later (HelpLabel keeps the rest).
+    static func help(_ text: String, width: CGFloat = helpWidth) -> HelpLabel {
+        let label = HelpLabel(wrappingLabelWithString: text)
+        label.font = .systemFont(ofSize: 11)
+        label.textColor = .secondaryLabelColor
+        // Selecting a plain label's text drops its line height: AppKit's field editor keeps styles only with this.
+        label.allowsEditingTextAttributes = true
+        label.fit(min(width, helpWidth))
         return label
     }
 
@@ -93,6 +111,20 @@ enum ApprovalLayout {
     }
 
     static let groupSpacing: CGFloat = 16
+
+    /// A heading to its section, and rows of controls or lines to each other.
+    nonisolated static let rowSpacing: CGFloat = 8
+
+    /// A window or pane of several sections: they sit this far apart, more than anything inside one, so where a section
+    /// ends reads at a glance with no box or rule.
+    static let sectionSpacing: CGFloat = 28
+
+    /// A vertical stack of a section's groups, or (`spacing`) of a pane's sections.
+    static func stack(_ views: [NSView], spacing: CGFloat = groupSpacing) -> NSStackView {
+        let stack = group(views)
+        stack.spacing = spacing
+        return stack
+    }
 
     // MARK: buttons
 
@@ -149,6 +181,56 @@ enum ApprovalLayout {
             primary.bezelColor = nil
             primary.hasDestructiveAction = true
         }
+    }
+}
+
+/// Help text whose words or colour change after it is made: a plain label loses its line height when its string is set,
+/// so this one puts it back each time. It wraps to the width it has, which a narrow window makes less than `fit`'s.
+@MainActor
+final class HelpLabel: NSTextField {
+    /// As wide as `width`, or as the view it is in when that is narrower: it wraps before it squeezes a button beside it
+    /// or widens the window. Called once, by ApprovalLayout.help.
+    fileprivate func fit(_ width: CGFloat) {
+        let wanted = widthAnchor.constraint(equalToConstant: width)
+        wanted.priority = NSLayoutConstraint.Priority(NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 20)
+        NSLayoutConstraint.activate([widthAnchor.constraint(lessThanOrEqualToConstant: width), wanted])
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        preferredMaxLayoutWidth = width
+    }
+
+    override var stringValue: String {
+        get { super.stringValue }
+        set {
+            super.stringValue = newValue
+            restyle()
+        }
+    }
+
+    override var font: NSFont? {
+        didSet { restyle() }
+    }
+
+    override var textColor: NSColor? {
+        didSet { restyle() }
+    }
+
+    private func restyle() {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineHeightMultiple = ApprovalLayout.lineHeight
+        paragraph.paragraphSpacing = 6
+        paragraph.lineBreakMode = .byWordWrapping
+        var attributes: [NSAttributedString.Key: Any] = [.paragraphStyle: paragraph]
+        attributes[.font] = font
+        attributes[.foregroundColor] = textColor
+        super.attributedStringValue = NSAttributedString(string: super.stringValue, attributes: attributes)
+    }
+
+    override func layout() {
+        super.layout()
+        // Its layout width: a text field's frame goes a little past it on each side.
+        let width = alignmentRect(forFrame: frame).width
+        guard width > 1, abs(preferredMaxLayoutWidth - width) > 0.5 else { return }
+        preferredMaxLayoutWidth = width
     }
 }
 

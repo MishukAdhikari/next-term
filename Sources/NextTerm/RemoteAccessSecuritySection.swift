@@ -15,7 +15,7 @@ final class RemoteAccessSecuritySection: NSStackView {
     private let changeButton = NSButton(title: "Change…", target: nil, action: nil)
     private let recoverButton = NSButton(title: "Use Recovery Key…", target: nil, action: nil)
     private let rowsStack = NSStackView()
-    private let ruleNote = NSTextField(wrappingLabelWithString: "")
+    private let ruleNote = ApprovalLayout.help("", width: RemoteAccessSecuritySection.textWidth)
     /// The connections the checklist counts, from the Connections section.
     var connections: () -> [RemoteAccessConnectionRow] = { [] }
     /// Opens the tunnel choice and the connections, in the pane this section is in.
@@ -31,7 +31,7 @@ final class RemoteAccessSecuritySection: NSStackView {
         super.init(frame: .zero)
         orientation = .vertical
         alignment = .leading
-        spacing = 8
+        spacing = ApprovalLayout.rowSpacing
         let title = NSTextField(labelWithString: "Security")
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         for (button, action) in [(setButton, #selector(setKey)), (changeButton, #selector(changeKey)), (recoverButton, #selector(recoverKey))] {
@@ -42,13 +42,9 @@ final class RemoteAccessSecuritySection: NSStackView {
         for button in [setButton, changeButton, recoverButton] { button.controlSize = .small }
         rowsStack.orientation = .vertical
         rowsStack.alignment = .leading
-        rowsStack.spacing = 10
-        ruleNote.textColor = .secondaryLabelColor
-        ruleNote.font = .systemFont(ofSize: 11)
-        ruleNote.preferredMaxLayoutWidth = Self.textWidth
+        rowsStack.spacing = ApprovalLayout.groupSpacing
         ruleNote.isHidden = true
         for view in [title, rowsStack, ruleNote] { addArrangedSubview(view) }
-        setCustomSpacing(10, after: title)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -93,14 +89,11 @@ final class RemoteAccessSecuritySection: NSStackView {
             let headingRow = NSStackView(views: heading)
             headingRow.alignment = .firstBaseline
             headingRow.spacing = 6
-            let detail = NSTextField(wrappingLabelWithString: row.detail)
-            detail.textColor = .secondaryLabelColor
-            detail.font = .systemFont(ofSize: 11)
-            detail.preferredMaxLayoutWidth = Self.textWidth
+            let detail = ApprovalLayout.help(row.detail, width: Self.textWidth)
             let text = NSStackView(views: [headingRow, detail])
             text.orientation = .vertical
             text.alignment = .leading
-            text.spacing = 2
+            text.spacing = 4
             text.widthAnchor.constraint(equalToConstant: Self.textWidth).isActive = true
             var buttons: [NSButton] = []
             if row.id == "master-key" {
@@ -119,6 +112,8 @@ final class RemoteAccessSecuritySection: NSStackView {
             actionsColumn.widthAnchor.constraint(equalToConstant: Self.actionsWidth).isActive = true
             let line = NSStackView(views: [mark, text, actionsColumn])
             line.alignment = .top
+            // As tall as the title, so the mark is centred on it.
+            mark.heightAnchor.constraint(equalTo: headingRow.heightAnchor).isActive = true
             line.spacing = 8
             line.setAccessibilityLabel("\(row.title): " + (row.state == .done ? "done" : row.state == .suggested ? "suggested" : "not checked"))
             rowsStack.addArrangedSubview(line)
@@ -151,7 +146,7 @@ final class RemoteAccessSecuritySection: NSStackView {
             guard let host = RemoteAccess.shared.settings.host else { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(RemoteAccessChecklist.edgeRule(host: host), forType: .string)
-            ruleNote.stringValue = "Copied. In Cloudflare, add it as a WAF custom rule with the action Block. First create an IP "
+            ruleNote.stringValue = "Copied. In Cloudflare, add it as a WAF custom rule with the action Block.\nFirst create an IP "
                 + "list named \(RemoteAccessChecklist.listName) from \(RemoteAccessChecklist.openAIRangesURL.absoluteString), "
                 + "and refresh it from time to time: OpenAI's addresses change."
             ruleNote.isHidden = false

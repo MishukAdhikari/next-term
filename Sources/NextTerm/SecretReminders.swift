@@ -251,13 +251,12 @@ final class SecretReminderSettingsView: NSStackView {
         super.init(frame: .zero)
         orientation = .vertical
         alignment = .leading
-        spacing = 6
+        spacing = ApprovalLayout.groupSpacing
         let heading = NSTextField(labelWithString: "Reminders")
         heading.font = .systemFont(ofSize: 13, weight: .semibold)
         notifyBox.target = self
         notifyBox.action = #selector(notifyChanged)
-        let help = SecretApprovalPanel.label(Self.notifyHelp, size: 11)
-        help.textColor = .secondaryLabelColor
+        let help = ApprovalLayout.help(Self.notifyHelp)
         newKeysPopUp.target = self
         newKeysPopUp.action = #selector(newKeysChanged)
         newKeysPopUp.setAccessibilityLabel(Self.newKeysTitle)
@@ -265,8 +264,10 @@ final class SecretReminderSettingsView: NSStackView {
         caption.font = .systemFont(ofSize: 12)
         let newKeys = NSStackView(views: [caption, newKeysPopUp, NSView()])
         newKeys.spacing = 8
-        for view in [heading, notifyBox, help, newKeys] { addArrangedSubview(view) }
-        for view in [help, newKeys] { view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true }
+        for view in [heading, ApprovalLayout.group([notifyBox, help]), newKeys] { addArrangedSubview(view) }
+        setCustomSpacing(ApprovalLayout.rowSpacing, after: heading)
+        help.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor).isActive = true
+        newKeys.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: Self.changed, object: nil)
         reload()
     }

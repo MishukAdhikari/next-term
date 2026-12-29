@@ -70,6 +70,7 @@ extension SelfTest {
         await secretSourcesChecks(c, base: base)
         #endif
         await secretsRemoteChecks(proj: proj)
+        await readabilityChecks()
         check(secretsFolderDate(realFolder.url) == realBefore, "secrets: the real Secrets.noindex is untouched (unchanged, or not there)",
               "\(String(describing: realBefore)) → \(String(describing: secretsFolderDate(realFolder.url)))")
     }
