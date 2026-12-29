@@ -23,7 +23,7 @@ enum AgentSessionSocket {
 
     struct Report: Equatable {
         var agent: String
-        /// working, attention, done or idle.
+        /// working, attention, done, failed or idle.
         var state: String
         var stopReason: String?
         /// The agent's last message of the current or last turn, whole (masked when it leaves).

@@ -17,6 +17,9 @@ public enum AgentActivity: Equatable, Sendable {
     /// The screen shows nothing at all: the agent is between screens (Codex updating itself clears it). No sign either
     /// way, so the tab stays as it was, and output going quiet ends no turn.
     case blank
+    /// The agent reported that its turn ended on an error, with its own words for it, if any (ProgramStatus). Never read
+    /// from a screen.
+    case failed(String?)
     /// None of the above: waiting for your next prompt.
     case idle
 }

@@ -162,6 +162,8 @@ public struct ACPSession: Sendable {
     /// The index in `items` where the current (or last) turn starts.
     public private(set) var turnStart = 0
     public private(set) var lastStop: StopReason?
+    /// Why the last turn failed, on one line, until the next prompt: nil when it ended by itself or was stopped.
+    public private(set) var lastFailure: String?
     /// The agent's commands, for the input line's "/" (R12).
     public private(set) var commands: [String] = []
     /// The context used and its size, and the cost so far, when the agent sends them.
@@ -193,6 +195,7 @@ public struct ACPSession: Sendable {
         items.append(.prompt(text))
         working = true
         lastStop = nil
+        lastFailure = nil
     }
 
     /// The agent answered the prompt: the turn is over. An open permission request is gone with it.
@@ -204,6 +207,7 @@ public struct ACPSession: Sendable {
         if reason == .cancelled { stopOpenCalls() }
         working = false
         lastStop = reason
+        lastFailure = nil
         items.append(.turnEnded(reason))
     }
 
@@ -213,7 +217,9 @@ public struct ACPSession: Sendable {
         if pending != nil { answered("Cancelled") }
         working = false
         lastStop = nil
-        items.append(.note("The agent answered with an error: " + Self.oneLine(message, limit: Self.wholeLimit)))
+        let words = Self.oneLine(message, limit: Self.wholeLimit)
+        lastFailure = words
+        items.append(.note("The agent answered with an error: " + words))
     }
 
     public mutating func note(_ text: String) {

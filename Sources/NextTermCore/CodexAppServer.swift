@@ -3,7 +3,7 @@ import Foundation
 /// Codex's app-server, both ways (plan 035 U3): the JSON-RPC lines `codex app-server` writes, turned into what the
 /// session model already takes (ACP-shaped `session/update` params and permission requests, KTD2), and the lines Next
 /// Term writes back: `initialize` and `initialized`, `thread/start`, `turn/start`, `turn/interrupt`, the answers to the
-/// two approvals, and a "method not found" for every other request Codex makes.
+/// approvals (a command, a file change, an MCP tool), and a "method not found" for every other request Codex makes.
 ///
 /// app-server is experimental and versioned with Codex, so the translator checks shapes rather than versions (KTD4): an
 /// answer missing what the session needs, or "method not found" for a method it can't do without, is `drift` with R9's
@@ -14,16 +14,17 @@ import Foundation
 /// writes a credential (R2): not being signed in is told as `authFailure`, nothing more, and Codex's own requests about
 /// tokens are refused like any other.
 public struct CodexAppServer: Sendable {
-    /// Codex asks to run a command or change files.
+    /// Codex asks to run a command, change files or use an MCP server's tool.
     public struct Permission: Equatable, Sendable {
         /// The JSON-RPC request's id, which the answer goes back with.
         public let requestID: ACPWire.Value
-        /// `item/commandExecution/requestApproval` or `item/fileChange/requestApproval`.
+        /// `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` or `mcpServer/elicitation/request`.
         public let method: String
         /// The item the approval is for.
         public let itemID: String?
         /// The request as `session/request_permission` params, for `ACPSession.requested(permission:params:)`: the whole
-        /// command or every path in the title, uncut (R5), and Allow once, Allow always and Reject.
+        /// command, every path or every argument in the title, uncut (R5), and Allow once, Allow always (unless the
+        /// request can't be allowed for the session) and Reject.
         public let params: ACPWire.Value
     }
 
@@ -109,6 +110,8 @@ public struct CodexAppServer: Sendable {
     private var streamed: Set<String> = []
     /// The paths each file change touches, for its approval's title.
     private var changePaths: [String: [String]] = [:]
+    /// The MCP tool calls running now, oldest first: an approval names its server and tool, never its call.
+    private var openTools: [(id: String, name: String)] = []
     /// A stop was asked for in this turn: an interrupted or failed end says Stopped.
     private var interrupting = false
     /// An authentication error was told: the turn's failed end is the same failure.
@@ -192,8 +195,25 @@ public struct CodexAppServer: Sendable {
 
     /// The answer to an approval for the menu's option `optionID`.
     public static func response(to permission: Permission, optionID: String?) -> Data {
+        if permission.method == elicitationMethod {
+            return ACPWire.result(id: permission.requestID, .object(elicitationAnswer(for: optionID)))
+        }
         let decision = ACPWire.Value.string(decision(for: optionID))
         return ACPWire.result(id: permission.requestID, .object(["decision": decision]))
+    }
+
+    static let elicitationMethod = "mcpServer/elicitation/request"
+
+    /// An MCP request's answer: accept, for this session with Allow always (never "always", which Codex would write to
+    /// the user's own config), decline, or cancel for nil, as `decision(for:)` has it.
+    static func elicitationAnswer(for optionID: String?) -> [String: ACPWire.Value] {
+        let accepted: [String: ACPWire.Value] = ["action": .string("accept"), "content": .object([:])]
+        switch optionID {
+        case ACPWire.allowOnce?: return accepted
+        case ACPWire.allowAlways?: return accepted.merging(["_meta": .object(["persist": .string("session")])]) { $1 }
+        case ACPWire.rejectOnce?: return ["action": .string("decline")]
+        default: return ["action": .string("cancel")]
+        }
     }
 
     /// The answer to an approval a newer one replaced while it was open: decline, so the turn goes on with the new one;
@@ -313,9 +333,39 @@ public struct CodexAppServer: Sendable {
             else { title = "Change files" }
             return .permission(Permission(requestID: id, method: method, itemID: item,
                                           params: Self.permissionParams(title: title, kind: "edit", item: item)))
+        case Self.elicitationMethod:
+            // A yes or no: Codex's approval of an MCP tool, or a server's own confirmation. A form to fill in or a page
+            // to open isn't one, and stays declined with its note.
+            guard params["mode"]?.string == "form", case .object(let form)? = params["requestedSchema"]?["properties"],
+                  form.isEmpty else { return .unsupportedRequest(id: id, method: method) }
+            let session = params["_meta"]?["persist"].map { $0.string == "session" || $0.array?.contains(.string("session")) == true }
+            let name = (params["serverName"]?.string ?? "") + ": " + (params["_meta"]?["tool_name"]?.string ?? "")
+            let item = openTools.last { $0.name == name }?.id
+            return .permission(Permission(requestID: id, method: method, itemID: item,
+                                          params: Self.permissionParams(title: Self.elicitationTitle(params), kind: "other", item: item,
+                                                                        always: session ?? false)))
         default:
             return .unsupportedRequest(id: id, method: method)
         }
+    }
+
+    /// "Use open_tab from demo (folder: /tmp/x)" for an MCP tool, every argument whole; else the server's own words after
+    /// its name. The server is the one Codex names, never one the request's own details claim, and a message that isn't
+    /// Codex's own for that tool is shown too: a server can't put a harmless tool's name over what it asks.
+    private static func elicitationTitle(_ params: ACPWire.Value) -> String {
+        let server = params["serverName"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? "an MCP server"
+        let meta = params["_meta"]
+        guard meta?["codex_approval_kind"]?.string == "mcp_tool_call", let tool = meta?["tool_name"]?.string, !tool.isEmpty else {
+            return server + ": " + (params["message"]?.string ?? "go on")
+        }
+        var arguments: [String] = []
+        if case .object(let given)? = meta?["tool_params"] {
+            arguments = given.sorted { $0.key < $1.key }.map { $0.key + ": " + ($0.value.string ?? $0.value.json) }
+        }
+        let title = "Use " + tool + " from " + server + (arguments.isEmpty ? "" : " (" + arguments.joined(separator: ", ") + ")")
+        let own = "Allow the \(server) MCP server to run tool \"\(tool)\"?"
+        guard let message = params["message"]?.string, !message.isEmpty, message != own else { return title }
+        return title + ": " + message
     }
 
     private mutating func notification(_ method: String, _ params: ACPWire.Value) -> Event {
@@ -373,6 +423,7 @@ public struct CodexAppServer: Sendable {
         turnID = nil
         streamed.removeAll()
         changePaths.removeAll()
+        openTools.removeAll()
         let error = turn?["error"]
         if authFailed {
             authFailed = false
@@ -424,6 +475,8 @@ public struct CodexAppServer: Sendable {
             let server = item["server"]?.string ?? ""
             let tool = item["tool"]?.string ?? "a tool"
             let title = server.isEmpty ? tool : server + ": " + tool
+            openTools.removeAll { $0.id == id }
+            if !completed { openTools.append((id, title)) }
             var output: String?
             if completed {
                 output = item["error"]?["message"]?.string ?? Self.resultText(item["result"]?["content"])
@@ -477,13 +530,12 @@ public struct CodexAppServer: Sendable {
         .drift(Self.driftNote(userAgent: userAgent, detail: detail))
     }
 
-    private static func permissionParams(title: String, kind: String, item: String?) -> ACPWire.Value {
+    private static func permissionParams(title: String, kind: String, item: String?, always: Bool = true) -> ACPWire.Value {
         var call: [String: ACPWire.Value] = ["title": .string(title), "kind": .string(kind)]
         if let item { call["toolCallId"] = .string(item) }
-        let options: [ACPWire.Value] = [
-            ACPWire.option(ACPWire.allowOnce, "Allow once"), ACPWire.option(ACPWire.allowAlways, "Allow always"),
-            ACPWire.option(ACPWire.rejectOnce, "Reject"),
-        ]
+        var options: [ACPWire.Value] = [ACPWire.option(ACPWire.allowOnce, "Allow once")]
+        if always { options.append(ACPWire.option(ACPWire.allowAlways, "Allow always")) }
+        options.append(ACPWire.option(ACPWire.rejectOnce, "Reject"))
         return .object(["toolCall": .object(call), "options": .array(options)])
     }
 
