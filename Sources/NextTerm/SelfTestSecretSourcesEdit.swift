@@ -343,9 +343,22 @@ extension SelfTest {
         view.sheet?.cancelButton.performClick(nil)
         _ = await wait(5) { view.sheet == nil }
         ServiceLinks.opened = []
+        // The link after the eye: one click opens the page; a key with no page shows none.
+        guard let open = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "open" }),
+              let eye = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "writeOnly" }) else {
+            return check(false, "secret sources: the list has a link column")
+        }
+        let link = table.view(atColumn: open, row: row, makeIfNecessary: true) as? NSButton
+        let noPage = view.entries.firstIndex { $0.link == nil }.map { table.view(atColumn: open, row: $0, makeIfNecessary: true) is NSButton }
+        link?.performClick(nil)
+        _ = await wait(5) { !ServiceLinks.opened.isEmpty }
+        let viaLink: [String] = ServiceLinks.opened.map { (url: URL) -> String in url.absoluteString }
+        check(open == eye + 1 && link?.image != nil && viaLink == [page] && noPage != true,
+              "secret sources: the link after the eye opens the key's page, and a key with no page has none", "\(viaLink)")
+        ServiceLinks.opened = []
     }
 
-    /// The six columns fit the list, none under its least width, at the Secrets window's smallest width and as it opens:
+    /// The seven columns fit the list, none under its least width, at the Secrets window's smallest width and as it opens:
     /// the list never scrolls sideways.
     static func secretSourcesColumnChecks(_ window: NSWindow, _ view: SecretsView) {
         let frame: NSRect = window.frame
@@ -366,7 +379,7 @@ extension SelfTest {
             }.joined(separator: ", ")
             let sideways: Bool = table.enclosingScrollView?.hasHorizontalScroller ?? true
             check(clip > 0 && last.maxX <= clip + 0.5 && squeezed.isEmpty && !sideways,
-                  "secret sources: the list's six columns fit the Secrets window at \(Int(width)) wide",
+                  "secret sources: the list's seven columns fit the Secrets window at \(Int(width)) wide",
                   "a list \(Int(clip)) wide: \(widths)")
         }
     }

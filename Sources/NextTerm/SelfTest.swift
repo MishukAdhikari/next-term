@@ -715,7 +715,7 @@ enum SelfTest {
               "a self-test's tabs read its own zsh config, never the user's", "test config \(ownConfig): " + zdotTab.screenTail(4).joined(separator: " | "))
         c.remove(zdotTab)
         #if DEBUG
-        // One part on the project set up so far (NEXTTERM_SELFTEST_ONLY=gitAndViewKeys, filePolish, safety, composerButtons, messageQueue, imagePaste, import, rollback, places, held, closeWorktree, mcpWorktrees, links, runButton, contrast, newFile, goToFile, moveTab, worktreeStrip, worktrees, markdown, markdownPreview, mcpWrite, parallel (with scrollback), skills, notifications, services, runGroup, localModels, secrets, agentSession, mcpHub, mcpHubSettings, mcpHubOAuth (only when asked), opencode, tasks, welcome, tabList, terminalPosition, completion, ghostText, textEditing, gitRefresh, clicks, mouse, remote, mcp, newTerminal, cellSnap, projectColor, windowNav, windowColumn, hints, settingsSections, commandW, menus, agentsSettings, agentScratch, layoutPicker, copyOutput, nerdSymbols or database), for its own failures
+        // One part on the project set up so far (NEXTTERM_SELFTEST_ONLY=gitAndViewKeys, filePolish, safety, composerButtons, messageQueue, imagePaste, import, rollback, places, held, closeWorktree, mcpWorktrees, links, runButton, contrast, newFile, goToFile, moveTab, worktreeStrip, worktrees, markdown, markdownPreview, mcpWrite, parallel (with scrollback), skills, notifications, services, runGroup, localModels, secrets, readability, agentSession, mcpHub, mcpHubSettings, mcpHubOAuth (only when asked), opencode, tasks, welcome, tabList, terminalPosition, completion, ghostText, textEditing, gitRefresh, clicks, mouse, remote, mcp, newTerminal, cellSnap, projectColor, windowNav, windowColumn, hints, settingsSections, commandW, menus, agentsSettings, agentScratch, layoutPicker, copyOutput, nerdSymbols or database), for its own failures
         // without the whole run's 25 minutes.
         switch ProcessInfo.processInfo.environment["NEXTTERM_SELFTEST_ONLY"] {
         case "gitAndViewKeys": return await gitAndViewKeyChecks(c, proj: proj)
@@ -781,6 +781,7 @@ enum SelfTest {
         case "runGroup": return await runGroupChecks(c) // the Run group: tasks, an offer line, ▶ runs one in a tab, ⌘P's Run lines
         case "localModels": return await localModelsChecks(c) // Ollama in Services: row, offer, menu, pull in a tab, the up dot
         case "secrets": return await secretsChecks(c, proj: proj)
+        case "readability": return await readabilityChecks() // Secrets and Remote Access: sections, help text, which button is which
         case "secretsApproval": return await secretsApprovalChecks() // the panel's states and Always, with screenshots
         case "opencode": return await opencodeScreenChecks(c) // its screen, answers and own notices
         case "agentSession": return await agentSessionChecks(c) // nxtrm agent over ACP: its reports, its permission menu

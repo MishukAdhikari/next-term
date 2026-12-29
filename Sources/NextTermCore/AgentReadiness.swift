@@ -61,8 +61,8 @@ public final class AgentReadiness {
         }
     }
 
-    /// Done counts as ready: it is only the mark of work not yet looked at. Only idle and done are ready; any other
-    /// state, failed among them, leaves the prompt unknown.
+    /// Done counts as ready: it is only the mark of work not yet looked at. So does failed for an agent here, which still
+    /// runs: its last turn ended on an error, and it waits at its prompt.
     public static func check(_ tab: Tab) -> Verdict {
         if tab.exited { return .notReady(.exited) }
         if tab.herdr { return herdr(tab) }
@@ -70,7 +70,6 @@ public final class AgentReadiness {
         if tab.agent == nil { return .notReady(.notAgent) }
         if tab.state == .working || tab.busy || tab.starting { return .notReady(.working) }
         if tab.question != nil || tab.state == .attention { return .notReady(.asking) }
-        guard tab.state == .idle || tab.state == .done else { return .notReady(.unseenPrompt) }
         if tab.locked { return .notReady(.locked) }
         guard let hasText = tab.lineHasText else { return .notReady(.unseenPrompt) }
         return hasText ? .notReady(.hasText) : .ready

@@ -103,6 +103,11 @@ public struct TabStatus {
     public private(set) var exitCode: Int32?
     /// done / failed / attention the user has not seen yet.
     public private(set) var unseen: TabState?
+    /// The agent's last turn ended on an error, as it reported: from then until it works again or exits, seen or not, so
+    /// whoever waits on the tab is never told a failed turn finished.
+    public private(set) var turnFailed = false
+    /// The agent's own words for that error, if any.
+    public private(set) var turnFailure: String?
     /// The question an agent is waiting on you to answer, read from its screen.
     public private(set) var question: String?
     /// Counts the questions asked in this tab: a new question (even with the same words) gets a new
@@ -224,6 +229,7 @@ public struct TabStatus {
         running = false
         busy = false
         question = nil // whatever asked it is gone with the shell
+        clearFailure()
         screenSynced = false
         lastStop = nil
         jobs = 0
@@ -236,6 +242,7 @@ public struct TabStatus {
         running = false
         busy = false
         lastStop = nil
+        clearFailure()
         exitCode = code
         mark(.failed, duration: 0)
     }
@@ -309,7 +316,8 @@ public struct TabStatus {
                 stopRang = false
                 // Within a second of a stop: one frame without the hint, and the same turn goes on.
                 busySince = lastStop?.since ?? now
-                if unseen == .done { unseen = nil }
+                if unseen == .done || unseen == .failed { unseen = nil }
+                clearFailure()
             }
             lastStop = nil
         case .asking(let asked):
@@ -354,6 +362,11 @@ public struct TabStatus {
                 return
             }
             stopped(at: now)
+        case .failed(let words):
+            screenSynced = true
+            let asked = question != nil // a turn that failed while its question was open says no working in between
+            answered()
+            failed(words, turn: workingSeen || asked, at: now)
         case .blank:
             // Nothing on screen: it stays as it was (`screenBlank` keeps output timing from ending a turn).
             break
@@ -376,6 +389,27 @@ public struct TabStatus {
         guard busy else { return }
         busy = false
         lastStop = (now, busySince, marked(.done, duration: now - busySince))
+    }
+
+    /// The agent says its turn ended on an error: a stop marked failed, also when it asked or said it stopped just
+    /// before. `turn`: this run has had one; an error it starts with is on its screen.
+    private mutating func failed(_ words: String?, turn: Bool, at now: TimeInterval) {
+        if turnFailed {
+            turnFailure = words ?? turnFailure
+            return
+        }
+        guard turn else { return }
+        let since = lastStop?.since ?? (workingSeen ? busySince : now)
+        if unseen == .attention { unseen = nil } // a bell before it: the failure is the news
+        busy = false
+        turnFailed = true
+        turnFailure = words
+        lastStop = (now, since, marked(.failed, duration: now - since))
+    }
+
+    private mutating func clearFailure() {
+        turnFailed = false
+        turnFailure = nil
     }
 
     /// When the question now shown was asked (0: none yet): how long a needs-you has been set (StatusAccuracy).
@@ -411,7 +445,8 @@ public struct TabStatus {
         if running && kind != .command && !busy {
             busy = true
             busySince = now
-            if unseen == .done { unseen = nil }
+            if unseen == .done || unseen == .failed { unseen = nil }
+            clearFailure()
         }
     }
 
@@ -537,6 +572,7 @@ public struct TabStatus {
         screenBlank = false
         stopRang = false
         exitCode = nil
+        clearFailure()
         if unseen == .done || unseen == .failed { unseen = nil }
     }
 
@@ -545,6 +581,7 @@ public struct TabStatus {
         running = false
         busy = false
         lastStop = nil // the agent exited: that is the news, not its last stop
+        clearFailure()
         question = nil
         exitCode = code
         // Leaving vim or ssh is not news, nor leaving herdr (its agents' news is their own).

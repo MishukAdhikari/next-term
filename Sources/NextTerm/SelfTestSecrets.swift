@@ -70,6 +70,7 @@ extension SelfTest {
         await secretSourcesChecks(c, base: base)
         #endif
         await secretsRemoteChecks(proj: proj)
+        await readabilityChecks()
         check(secretsFolderDate(realFolder.url) == realBefore, "secrets: the real Secrets.noindex is untouched (unchanged, or not there)",
               "\(String(describing: realBefore)) → \(String(describing: secretsFolderDate(realFolder.url)))")
     }
@@ -740,6 +741,25 @@ extension SelfTest {
         let lingers = stoppingPanel?.window.map { $0.isVisible && texts($0.contentView).contains(SecretApprovalPanel.stoppedDuringApprovalText) }
         check(behind.panel != nil && lingers == true && requests.grants.contains { $0.kind == .oneUse },
               "secrets: a wrapper that leaves during Touch ID after Allow once gets a one-use approval, its panel says so, and the next request shows")
+        // The panel that stays offers one thing to do: Close, the primary (Return). Its spent choices (Remember's buttons,
+        // Decline, Don't Ask Again) are gone, so nothing greyed out is left to click; Details (its triangle and title) still opens.
+        func shownButtons(_ view: NSView?) -> [NSButton] {
+            guard let view, !view.isHidden else { return [] }
+            return ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { shownButtons($0) }
+        }
+        let closeOffered = stoppingPanel.map { panel in
+            panel.allowButton.title == "Close" && panel.allowButton.isEnabled && panel.allowButton.keyEquivalent == "\r"
+                && panel.declineButton.isHidden && panel.stopButton.isHidden
+                && shownButtons(panel.window?.contentView).allSatisfy { (button: NSButton) -> Bool in
+                    button === panel.allowButton || sequence(first: button as NSView, next: \.superview).contains { $0 is DisclosureRow }
+                }
+        }
+        let shownButtonTitles = shownButtons(stoppingPanel?.window?.contentView).map { $0.title.isEmpty ? "(untitled)" : $0.title }
+            .joined(separator: ", ")
+        stoppingPanel?.allowButton.performClick(nil)
+        check(closeOffered == true && stoppingPanel?.window?.isVisible == false,
+              "secrets: the panel left after a late Allow offers Close alone, without its spent choices, and Close closes it",
+              shownButtonTitles)
         stoppingPanel?.close()
         behind.panel?.declineButton.performClick(nil)
         let restartAnswers = SecretsAnswers()

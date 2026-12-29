@@ -42,8 +42,8 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     static let writeOnlyLine = "Never shown: Next Term never shows or copies this key. Replace it to change it."
     static let emptyLine = "No keys yet. Add one, or import them from a file or your MCP configs."
     static let footer = "A command you allow gets the key and can send it anywhere. While it runs, other programs and agents running as "
-        + "you can read it. Masking hides stored keys in what agents read through Next Term, but not keys under 12 characters or keys a "
-        + "program changes before printing. A key set to \u{201C}Never show this key\u{201D} is never shown or copied, even to you."
+        + "you can read it.\nMasking hides stored keys in what agents read through Next Term, but not keys under 12 characters or keys a "
+        + "program changes before printing.\nA key set to \u{201C}Never show this key\u{201D} is never shown or copied, even to you."
     static let revokeHelp = "Stops new starts. A server already running keeps the key until it quits."
 
     private let content = NSStackView()
@@ -52,14 +52,19 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     private(set) var agentControlLabel = NSTextField(wrappingLabelWithString: SecretsView.agentControlLine)
     private(set) var table = SettingsListTable()
     private let tableScroll = NSScrollView()
-    private(set) var emptyLabel = NSTextField(wrappingLabelWithString: SecretsView.emptyLine)
-    private(set) var writeOnlyLabel = NSTextField(wrappingLabelWithString: SecretsView.writeOnlyLine)
+    private(set) var emptyLabel = ApprovalLayout.help(SecretsView.emptyLine)
+    private(set) var writeOnlyLabel = ApprovalLayout.help(SecretsView.writeOnlyLine)
+    /// Over the buttons that act on a key: which key, or, with none selected, what to do first. It keeps its line either
+    /// way, so selecting a key never moves the buttons.
+    private(set) var selectionLabel = NSTextField(labelWithString: SecretsView.selectHint)
+    static let deleteTitle = "Delete…"
+    static let selectHint = "Select a key to edit, reveal or copy it."
     private(set) var actionLabel = NSTextField(wrappingLabelWithString: "")
     private(set) var addButton = NSButton(title: "Add…", target: nil, action: nil)
     private(set) var editButton = NSButton(title: "Edit…", target: nil, action: nil)
     private(set) var replaceButton = NSButton(title: "Replace…", target: nil, action: nil)
     private(set) var rotateButton = NSButton(title: "Rotate…", target: nil, action: nil)
-    private(set) var deleteButton = NSButton(title: "Delete…", target: nil, action: nil)
+    private(set) var deleteButton = NSButton(title: SecretsView.deleteTitle, target: nil, action: nil)
     private(set) var revealButton = NSButton(title: "Reveal", target: nil, action: nil)
     private(set) var copyButton = NSButton(title: "Copy", target: nil, action: nil)
     /// Never Show This Key…: in the row of value buttons, and in a key's right-click menu, which takes its title.
@@ -178,7 +183,7 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         addSubview(scroll)
         content.orientation = .vertical
         content.alignment = .leading
-        content.spacing = 10
+        content.spacing = ApprovalLayout.sectionSpacing
         content.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
         content.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(content)
@@ -201,10 +206,8 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         agentControlLabel.font = .systemFont(ofSize: 12)
         agentControlLabel.textColor = .systemOrange
         buildTable()
-        emptyLabel.font = .systemFont(ofSize: 12)
-        emptyLabel.textColor = .secondaryLabelColor
-        writeOnlyLabel.font = .systemFont(ofSize: 12)
-        writeOnlyLabel.textColor = .secondaryLabelColor
+        selectionLabel.lineBreakMode = .byTruncatingMiddle
+        selectionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         actionLabel.font = .systemFont(ofSize: 12)
         actionLabel.isHidden = true
         let keyActions: [(NSButton, Selector)] = [(addButton, #selector(add)), (editButton, #selector(edit)), (replaceButton, #selector(replace)),
@@ -216,20 +219,25 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             button.action = action
             button.bezelStyle = .rounded
         }
-        let keyButtons = NSStackView(views: [addButton, editButton, replaceButton, rotateButton, deleteButton])
-        keyButtons.spacing = 8
+        // Add… is the window's one filled button; what acts on the selected key sits together under its name.
+        ApprovalLayout.style(addButton, look: .accent)
         configureImportMenu()
-        let valueButtons = NSStackView(views: [revealButton, copyButton, writeOnlyButton, NSView(), importMenuButton])
+        let addRow = NSStackView(views: [addButton, NSView(), importMenuButton])
+        addRow.spacing = 8
+        let keyButtons = NSStackView(views: [editButton, replaceButton, rotateButton, deleteButton])
+        keyButtons.spacing = 8
+        let valueButtons = NSStackView(views: [revealButton, copyButton, writeOnlyButton])
         valueButtons.spacing = 8
+        let selectedKey = ApprovalLayout.stack([selectionLabel, keyButtons, valueButtons, writeOnlyLabel], spacing: ApprovalLayout.rowSpacing)
         for box in [allowedBox, alwaysBox, pausedBox, importsBox] {
             box.orientation = .vertical
             box.alignment = .leading
-            box.spacing = 6
+            box.spacing = ApprovalLayout.rowSpacing
         }
-        let footer = SecretApprovalPanel.label(Self.footer, size: 11)
-        footer.textColor = .secondaryLabelColor
+        let footer = ApprovalLayout.help(Self.footer)
         let docs = NSButton(title: "What Secrets protects, and what it doesn’t", target: self, action: #selector(openDocs))
-        docs.bezelStyle = .inline
+        docs.bezelStyle = .rounded
+        docs.controlSize = .small
         signInsLabel.font = .systemFont(ofSize: 12)
         signInsLabel.textColor = .secondaryLabelColor
         signOutAllButton.target = self
@@ -239,15 +247,19 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         signInsRow.setViews([signInsLabel, signOutAllButton], in: .leading)
         signInsRow.spacing = 8
         signInsRow.alignment = .firstBaseline
-        let rows: [NSView] = [statusLabel, startOverButton, agentControlLabel, tableScroll, emptyLabel, writeOnlyLabel, keyButtons,
-                              valueButtons, actionLabel, signInsRow, newKeySettings, skillSetting, reminderSettings, allowedBox, alwaysBox, importsBox,
-                              pausedBox, footer, docs]
-        for row in rows { content.addArrangedSubview(row) }
-        let wide: [NSView] = [statusLabel, agentControlLabel, tableScroll, emptyLabel, writeOnlyLabel, keyButtons, valueButtons,
-                              actionLabel, newKeySettings, skillSetting, reminderSettings, allowedBox, alwaysBox, importsBox, pausedBox, footer]
-        for row in wide {
-            row.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -32).isActive = true
+        let state = ApprovalLayout.stack([statusLabel, startOverButton, agentControlLabel], spacing: ApprovalLayout.rowSpacing)
+        let keys = ApprovalLayout.stack([state, tableScroll, emptyLabel, addRow, selectedKey, actionLabel, signInsRow])
+        let about = ApprovalLayout.stack([footer, docs], spacing: ApprovalLayout.rowSpacing)
+        let sections: [NSView] = [keys, newKeySettings, skillSetting, reminderSettings, allowedBox, alwaysBox, importsBox, pausedBox, about]
+        for section in sections {
+            content.addArrangedSubview(section)
+            section.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -32).isActive = true
         }
+        for row in [state, tableScroll, addRow, selectedKey, actionLabel] { row.widthAnchor.constraint(equalTo: keys.widthAnchor).isActive = true }
+        for label in [statusLabel, agentControlLabel] { label.widthAnchor.constraint(equalTo: state.widthAnchor).isActive = true }
+        for label in [selectionLabel, writeOnlyLabel] { label.widthAnchor.constraint(lessThanOrEqualTo: selectedKey.widthAnchor).isActive = true }
+        emptyLabel.widthAnchor.constraint(lessThanOrEqualTo: keys.widthAnchor).isActive = true
+        footer.widthAnchor.constraint(lessThanOrEqualTo: about.widthAnchor).isActive = true
         // At least six rows high.
         tableScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 6 * 24 + 28).isActive = true
     }
@@ -261,13 +273,14 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         var maxWidth: CGFloat = 10_000
     }
 
-    /// The list's six columns. Their widths and gaps add up to under the list at the Secrets window's smallest size, so
+    /// The list's seven columns. Their widths and gaps add up to under the list at the Secrets window's smallest size, so
     /// the table fills the list from the start and its columns resize together: none is squeezed out, and the list
     /// never scrolls sideways. A cell cut short has its whole text as its tooltip.
     static let columns: [Column] = [Column(id: "name", title: "Name", width: 84, minWidth: 64),
                                     Column(id: "purpose", title: "What it’s for", width: 70, minWidth: 44),
                                     Column(id: "page", title: "Page", width: 78, minWidth: 48),
                                     Column(id: "writeOnly", title: "", width: 24, minWidth: 22, maxWidth: 30),
+                                    Column(id: "open", title: "", width: 24, minWidth: 22, maxWidth: 30),
                                     Column(id: "rotated", title: "Rotated", width: 66, minWidth: 48),
                                     Column(id: "used", title: "Last used", width: 64, minWidth: 48)]
 
@@ -283,6 +296,10 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
                 // No title, to stay narrow: VoiceOver reads the header as its tooltip says.
                 column.headerToolTip = SecretNewKeyDefaults.neverShownHelp
                 column.headerCell.setAccessibilityLabel(SecretNewKeyDefaults.neverShownHelp)
+            }
+            if spec.id == "open" {
+                column.headerToolTip = Self.openPageHelp
+                column.headerCell.setAccessibilityLabel(Self.openPageHelp)
             }
             table.addTableColumn(column)
         }
@@ -394,7 +411,31 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         let shown = entry.map { !$0.writeOnly } ?? false
         for button in [editButton, replaceButton, rotateButton, deleteButton] { button.isEnabled = usable && entry != nil }
         for button in [revealButton, copyButton, writeOnlyButton] { button.isEnabled = usable && shown }
+        // Red only while it can be used. AppKit draws a destructive button red in an alert only, so its title says it here.
+        deleteButton.hasDestructiveAction = deleteButton.isEnabled
+        deleteButton.title = Self.deleteTitle
+        if deleteButton.isEnabled {
+            deleteButton.attributedTitle = NSAttributedString(string: Self.deleteTitle, attributes: [
+                .font: deleteButton.font ?? .systemFont(ofSize: NSFont.systemFontSize), .foregroundColor: NSColor.systemRed,
+            ])
+        }
         writeOnlyLabel.isHidden = entry?.writeOnly != true
+        selectionLabel.isHidden = entries.isEmpty || !usable
+        selectionLabel.attributedStringValue = Self.selectionText(entry?.name)
+        selectionLabel.toolTip = entry?.name // a long name is cut in its middle
+    }
+
+    /// "Selected key: OPENAI_KEY", the name as the list has it; the hint with none.
+    static func selectionText(_ name: String?) -> NSAttributedString {
+        let cut = NSMutableParagraphStyle()
+        cut.lineBreakMode = .byTruncatingMiddle
+        let secondary: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor,
+                                                        .paragraphStyle: cut]
+        guard let name else { return NSAttributedString(string: selectHint, attributes: secondary) }
+        let text = NSMutableAttributedString(string: "Selected key: ", attributes: secondary)
+        text.append(NSAttributedString(string: name, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium),
+                                                                 .foregroundColor: NSColor.labelColor, .paragraphStyle: cut]))
+        return text
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { entries.count }
@@ -416,6 +457,10 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         case "writeOnly":
             // A key never shown has its lock; any other, an eye that reveals it (Touch ID first).
             return entry.writeOnly ? Self.neverShownCell(entry) : revealCell(entry, row: row)
+        case "open":
+            // After the eye: a link that opens the key's page, for a page that can be opened; else nothing.
+            guard case .success(let url)? = SecretsStore.shared.pageLink(of: entry.name) else { return NSView() }
+            return openPageCell(entry, url: url, row: row)
         case "rotated":
             Self.fillRotatedCell(cell, entry, now: Date())
         default:
@@ -547,8 +592,7 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             row.widthAnchor.constraint(equalTo: allowedBox.widthAnchor).isActive = true
             allowedRows.append((grant, revoke))
         }
-        let help = SecretApprovalPanel.label(Self.revokeHelp, size: 11)
-        help.textColor = .secondaryLabelColor
+        let help = ApprovalLayout.help(Self.revokeHelp)
         let bottom = NSStackView(views: [help, NSView(), revokeAllButton])
         bottom.spacing = 8
         allowedBox.addArrangedSubview(bottom)
@@ -753,20 +797,40 @@ final class SecretsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         opened.begin(on: window)
     }
 
-    /// The Touch ID it asks for ends with Reveal (`endReveal`), and an approval that comes after that shows nothing:
-    /// the value is dropped, its bytes wiped.
-    /// The eye in a key's row: Reveal for that key, one click.
-    private func revealCell(_ entry: SecretVault.Entry, row: Int) -> NSView {
-        let help = "Reveal \(entry.name) (asks for Touch ID or your password)"
-        let button = NSButton(image: NSImage(systemSymbolName: "eye", accessibilityDescription: help) ?? NSImage(),
-                              target: self, action: #selector(revealRow(_:)))
+    /// A symbol to click in a key's row, for that key.
+    private func rowButton(_ symbol: String, help: String, label: String, row: Int, action: Selector) -> NSButton {
+        let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: help) ?? NSImage(), target: self, action: action)
         button.isBordered = false
         button.imagePosition = .imageOnly
         button.contentTintColor = .secondaryLabelColor
         button.tag = row
         button.toolTip = help
-        button.setAccessibilityLabel("Reveal \(entry.name)")
+        button.setAccessibilityLabel(label)
         return button
+    }
+
+    /// The Touch ID it asks for ends with Reveal (`endReveal`), and an approval that comes after that shows nothing:
+    /// the value is dropped, its bytes wiped.
+    /// The eye in a key's row: Reveal for that key, one click.
+    private func revealCell(_ entry: SecretVault.Entry, row: Int) -> NSView {
+        rowButton("eye", help: "Reveal \(entry.name) (asks for Touch ID or your password)", label: "Reveal \(entry.name)",
+                  row: row, action: #selector(revealRow(_:)))
+    }
+
+    static let openPageHelp = "Open the key\u{2019}s page"
+
+    /// The link in a key's row, after the eye: opens its page, one click, as Open Page does.
+    private func openPageCell(_ entry: SecretVault.Entry, url: URL, row: Int) -> NSView {
+        let host = SecretLink.host(of: url) ?? url.absoluteString
+        return rowButton("link", help: "Open \(host)", label: "Open \(entry.name)\u{2019}s page, \(host)", row: row,
+                         action: #selector(openPageRow(_:)))
+    }
+
+    @objc private func openPageRow(_ sender: NSButton) {
+        guard entries.indices.contains(sender.tag) else { return }
+        table.selectRowIndexes(IndexSet(integer: sender.tag), byExtendingSelection: false)
+        refreshButtons()
+        openPage()
     }
 
     @objc private func revealRow(_ sender: NSButton) {

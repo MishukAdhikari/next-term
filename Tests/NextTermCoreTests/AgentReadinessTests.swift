@@ -60,8 +60,12 @@ import Testing
         #expect(AgentReadiness.check(herdr) == .ready)
     }
 
-    @Test func aFailedAgentTabIsNotReady() {
-        #expect(AgentReadiness.check(agentTab(.failed)) == .notReady(.unseenPrompt))
+    /// An agent still running whose last turn failed waits at its prompt; one that exited has no agent to be ready.
+    @Test func anAgentWhoseTurnFailedIsReadyAndOneThatExitedIsNot() {
+        #expect(AgentReadiness.check(agentTab(.failed)) == .ready)
+        var gone = agentTab(.failed)
+        gone.agent = nil
+        #expect(AgentReadiness.check(gone) == .notReady(.notAgent))
     }
 
     @Test func reasonsReadAsShort() {

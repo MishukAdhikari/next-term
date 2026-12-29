@@ -1914,11 +1914,23 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         case nil: return nil
         case .working: return .working
         case .stopped: return .ready
+        case .failed(let message): return .failed(message.map(Self.reportWords))
         case .asking(let kind, let message):
             if case .asking(let shown) = agentActivity(liveTail(agentScreenLines)) { return .asking(shown) }
-            let words = message.map { $0.count > ProgramNotice.maxLength ? String($0.prefix(ProgramNotice.maxLength - 1)) + "\u{2026}" : $0 }
-            return .asking(words ?? ProgramStatus.words(for: kind))
+            return .asking(message.map(Self.reportWords) ?? ProgramStatus.words(for: kind))
         }
+    }
+
+    /// A report's words as shown: stored keys masked before the cut, so a key the cut goes through shows none of itself.
+    private static func reportWords(_ message: String) -> String {
+        let message = SecretMask.current.mask(message)
+        return message.count > ProgramNotice.maxLength ? String(message.prefix(ProgramNotice.maxLength - 1)) + "\u{2026}" : message
+    }
+
+    /// What the program says it waits for (permission, question or sign-in), while it reports being blocked.
+    var reportedKind: ProgramStatus.Kind? {
+        guard programReports, case .asking(let kind, _)? = programRecords.activity else { return nil }
+        return kind
     }
 
     /// The last screen read and what it says, with the masks it was read with: an agent that drew nothing new since
@@ -2091,7 +2103,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         case .idle: return status.running ? "Running \(status.program)" : "Idle"
         case .working: return "Working"
         case .done: return "Done"
-        case .failed: return status.exitCode.map { "Failed (exit \($0))" } ?? "Failed"
+        case .failed: return status.exitCode.map { "Failed (exit \($0))" } ?? status.turnFailure.map { "Failed: \($0)" } ?? "Failed"
         case .attention: return TabNotice.decisionState(action: blockedAction, question: status.question) ?? "Needs attention"
         }
     }

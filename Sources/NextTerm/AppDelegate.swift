@@ -2247,7 +2247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             content.title = TabNotice.decisionTitle(program)
             content.subtitle = [title, shownPlace].compactMap { $0 }.joined(separator: " — ")
             content.body = TabNotice.decisionBody(action: notice.action ?? tab.blockedAction, question: question)
-        } else if let message = notice.message {
+        } else if let message = notice.message, notice.state != .failed {
             // A program's own words, under its name, as a decision's question is: an agent's that came as its turn ended
             // ride on its finish, which then reads as they would alone (the same notification is not posted twice).
             content.title = program.isEmpty ? title : program
@@ -2263,7 +2263,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 content.body = notice.kind == .agent && notice.stillRunning
                     ? "\(program) is waiting for you" : "\(program.isEmpty ? "Command" : program) finished"
             case .failed:
-                content.body = "\(program.isEmpty ? "Command" : program) failed" + (tab.status.exitCode.map { " (exit \($0))" } ?? "")
+                // An agent still running stopped on an error, and can be told to go on (Reply).
+                content.body = notice.stillRunning ? "\(program) stopped on an error" + (tab.status.turnFailure.map { ": \($0)" } ?? "")
+                    : "\(program.isEmpty ? "Command" : program) failed" + (tab.status.exitCode.map { " (exit \($0))" } ?? "")
             case .attention:
                 content.body = "\(program.isEmpty ? "The terminal" : program) needs your attention"
             case .idle, .working:
@@ -2288,7 +2290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                let id = MCPControl.questionID(tab) {
                 content.categoryIdentifier = noticeCategory(tab.id.uuidString, choices: menu.choices) ?? ""
                 content.userInfo["question_id"] = id
-            } else if notice.question == nil, notice.state == .done {
+            } else if notice.question == nil, notice.state == .done || notice.state == .failed {
                 content.categoryIdentifier = noticeCategory(nil, choices: [])  ?? ""
             }
         }

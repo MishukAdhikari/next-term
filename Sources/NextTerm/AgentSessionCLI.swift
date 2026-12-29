@@ -394,17 +394,23 @@ final class AgentSessionRunner {
     }
 
     /// The state for the app (stop reason, last message), then OSC 7501 for the tab: working, blocked on a permission
-    /// (with the question's words), or done. In order, so wait_for_tab never finds a turn done before its last message.
+    /// (with the question's words), done, or an error (with its words). In order, so wait_for_tab never finds a turn done
+    /// before its last message.
     func report() {
         var fields = "app=nxtrm-agent"
+        // Cut by characters, never inside one: words that don't decode would drop the whole report.
+        func encoded(_ text: String) -> String {
+            var text = text
+            while text.utf8.count > 1500 { text.removeLast() }
+            return Data(text.utf8).base64EncodedString()
+        }
         if let permission = session.pending {
-            // Cut by characters, never inside one: words that don't decode would drop the whole report.
-            var asked = ACPTranscript.question(permission)
-            while asked.utf8.count > 1500 { asked.removeLast() }
-            let words = Data(asked.utf8).base64EncodedString()
-            fields = "state=blocked:kind=permission:msg=" + words + ":" + fields
+            let kind: ProgramStatus.Kind = permission.isQuestion ? .question : .permission
+            fields = "state=blocked:kind=\(kind.rawValue):msg=" + encoded(ACPTranscript.question(permission)) + ":" + fields
         } else if session.working {
             fields = "state=working:" + fields
+        } else if let failure = session.lastFailure {
+            fields = "state=error:msg=" + encoded(failure) + ":" + fields
         } else {
             fields = (session.lastStop == nil ? "state=idle:" : "state=done:") + fields
         }
@@ -415,8 +421,9 @@ final class AgentSessionRunner {
         lastReport = key
         let osc = "\u{1b}]7501;" + fields + "\u{1b}\\"
         guard appSocket != nil else { return write(osc) }
-        let state = session.pending != nil ? "attention" : (session.working ? "working" : (session.lastStop == nil ? "idle" : "done"))
-        if state == "done", stateChanged { turnsEnded += 1 }
+        let ended = session.lastFailure != nil ? "failed" : (session.lastStop == nil ? "idle" : "done")
+        let state = session.pending != nil ? "attention" : (session.working ? "working" : ended)
+        if state == "done" || state == "failed", stateChanged { turnsEnded += 1 }
         var update: [String: Any] = ["op": "report", "agent": agent.name, "state": state, "turns": turnsEnded,
                                      "last_message": session.lastMessage]
         if let stop = session.lastStop { update["stop_reason"] = stop.rawValue }

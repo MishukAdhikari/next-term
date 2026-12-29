@@ -281,7 +281,8 @@ extension SelfTest {
     """#
 
     /// A stand-in for `codex app-server` (JSON-RPC over stdio). It has no thread/resume, so a resume falls back to a new
-    /// thread. By prompt: "run" asks command approval, "other" makes a request Next Term doesn't take, "wait" starts a turn
+    /// thread. By prompt: "run" asks command approval, "use" asks to use an MCP
+    /// server's tool, "break" ends its turn on an error, "other" makes a request Next Term doesn't take, "wait" starts a turn
     /// that only turn/interrupt ends; anything else answers and runs a command. STANDIN_MODE=drift answers initialize in a
     /// shape Next Term doesn't know, STANDIN_MODE=nologin reports no account, STANDIN_MODE=noinit never answers initialize.
     static let codexStandIn = #"""
@@ -304,9 +305,9 @@ extension SelfTest {
     def command(cid, status, out=""):
         item = {"id": cid, "type": "commandExecution", "command": "make test" if cid.startswith("cmd-") else "ls", "status": status, "aggregatedOutput": out}
         notify("item/started" if status == "inProgress" else "item/completed", {"threadId": thread, "turnId": turn, "item": item})
-    def done(status="completed"):
+    def done(status="completed", failure=None):
         global turn
-        notify("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": status, "items": []}})
+        notify("turn/completed", {"threadId": thread, "turn": {"id": turn, "status": status, "items": [], "error": failure and {"message": failure}}})
         turn = None
     while True:
         line = sys.stdin.readline()
@@ -320,6 +321,9 @@ extension SelfTest {
             if "error" in m:
                 note("answer", i, "error", m["error"].get("code"))
                 say("Other request answered: %s" % m["error"].get("code"))
+            elif "action" in m.get("result", {}):
+                note("answer", i, m["result"]["action"], m["result"].get("_meta", {}).get("persist", "once"))
+                say("Tool: %s" % m["result"]["action"])
             else:
                 decision = m.get("result", {}).get("decision")
                 note("answer", i, decision)
@@ -351,6 +355,10 @@ extension SelfTest {
                 command(cid, "inProgress")
                 waiting[100 + turns] = cid
                 send({"jsonrpc": "2.0", "id": 100 + turns, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread, "turnId": turn, "itemId": cid, "command": "make test", "cwd": os.getcwd()}})
+            elif words.startswith("use"):
+                send({"jsonrpc": "2.0", "id": 300 + turns, "method": "mcpServer/elicitation/request", "params": {"threadId": thread, "turnId": turn, "serverName": "demo", "mode": "form", "message": "Allow the demo MCP server to run tool \"open_tab\"?", "_meta": {"codex_approval_kind": "mcp_tool_call", "persist": ["session", "always"], "tool_name": "open_tab", "tool_params": {"folder": "/tmp/x"}}, "requestedSchema": {"type": "object", "properties": {}}}})
+            elif words.startswith("break"):
+                done("failed", "The stand-in is out of credits")
             elif words.startswith("other"):
                 waiting[200 + turns] = None
                 send({"jsonrpc": "2.0", "id": 200 + turns, "method": "item/tool/requestUserInput", "params": {"threadId": thread, "turnId": turn, "questions": []}})
@@ -670,12 +678,40 @@ extension SelfTest {
         let declined = await wait(10) { answered("decline") && flatScreen(x).contains("Approval: decline") && x.status.state != .attention }
         check(!reject.isError && declined, "codex session: Reject sends decline", "\(reject.text): \(log().suffix(3))")
 
+        // An MCP tool asks like a command: what it is and every argument, answered as Codex takes it.
+        await prompt(x, "use the tool")
+        _ = await wait(10) { x.status.state == .attention }
+        let tool = MCPControl.stateFields(x)
+        check(x.status.question == "Do you want to allow: Use open_tab from demo (folder: /tmp/x)?"
+              && tool["choices"] as? [String] == ["Allow once", "Allow always", "Reject"] && tool["attention_kind"] as? String == "permission"
+              && tool["waiting_seconds"] is Int,
+              "codex session: an MCP tool's approval is the tab's question, never refused unasked", "\(tool)")
+        _ = await answerTab(x, "Allow once")
+        let used = await wait(10) { answered("accept once") && flatScreen(x).contains("Tool: accept") && x.status.state != .attention }
+        check(used, "codex session: Allow once lets the MCP tool run", "\(log().suffix(3))")
+        await prompt(x, "use it again")
+        _ = await wait(10) { x.status.state == .attention }
+        _ = await answerTab(x, "Reject")
+        let unused = await wait(10) { answered("decline once") && x.status.state != .attention }
+        check(unused, "codex session: Reject declines the MCP tool", "\(log().suffix(3))")
+
+        // A turn that ended on an error says so, to the user and to an agent that waits on the tab.
+        await prompt(x, "break now")
+        let failed = await wait(10) { MCPControl.stateFields(x)["state"] as? String == "failed" }
+        let why = MCPControl.stateFields(x)["error"] as? String
+        check(failed && why == "The stand-in is out of credits", "codex session: a failed turn is failed over MCP, with its words",
+              "\(MCPControl.stateFields(x))")
+        await prompt(x, "hello again")
+        let recovered = await wait(10) { flatScreen(x).contains("Codex says: hello again") && x.status.state != .working && !x.status.turnFailed }
+        check(recovered && MCPControl.stateFields(x)["error"] == nil, "codex session: the next turn clears the failure", "\(MCPControl.stateFields(x))")
+
         // R9: a request Next Term doesn't take gets -32601 and a note, so Codex never waits on it.
         await prompt(x, "other request")
         let refused = await wait(10) {
             log().contains { $0.hasPrefix("answer ") && $0.hasSuffix(" error -32601") } && x.status.state != .working
+                && flatScreen(x).contains("Codex asked for item/tool/requestUserInput")
         }
-        check(refused && flatScreen(x).contains("Codex asked for item/tool/requestUserInput"),
+        check(refused,
               "codex session: another server request is answered method-not-found, with a note", flatScreen(x).suffix(300).description)
 
         // AE3: ⌃C sends turn/interrupt and the turn says Stopped.

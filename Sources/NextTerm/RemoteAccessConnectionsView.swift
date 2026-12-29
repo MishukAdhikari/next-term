@@ -13,8 +13,8 @@ final class RemoteAccessConnectionsView: NSView, NSTableViewDataSource, NSTableV
 
     let table = NSTableView()
     let revokeAllButton = NSButton(title: "Revoke All", target: nil, action: nil)
-    let emptyLabel = NSTextField(wrappingLabelWithString: RemoteAccessSettingsText.noConnections)
-    let messageLabel = NSTextField(wrappingLabelWithString: "")
+    let emptyLabel = ApprovalLayout.help(RemoteAccessSettingsText.noConnections)
+    let messageLabel = ApprovalLayout.help("")
     /// The rows shown.
     private(set) var rows: [RemoteAccessConnectionRow] = []
     /// Edit… while its sheet is open.
@@ -54,11 +54,6 @@ final class RemoteAccessConnectionsView: NSView, NSTableViewDataSource, NSTableV
         scroll.autohidesScrollers = true
         scroll.borderType = .bezelBorder
 
-        for label in [emptyLabel, messageLabel] {
-            label.font = .systemFont(ofSize: 11)
-            label.textColor = .secondaryLabelColor
-            label.preferredMaxLayoutWidth = Self.width
-        }
         messageLabel.isHidden = true
         revokeAllButton.target = self
         revokeAllButton.action = #selector(revokeAll)
@@ -81,8 +76,6 @@ final class RemoteAccessConnectionsView: NSView, NSTableViewDataSource, NSTableV
             scroll.widthAnchor.constraint(equalToConstant: Self.width),
             scroll.heightAnchor.constraint(equalToConstant: Self.tableHeight),
             buttons.widthAnchor.constraint(equalToConstant: Self.width),
-            emptyLabel.widthAnchor.constraint(equalToConstant: Self.width),
-            messageLabel.widthAnchor.constraint(equalToConstant: Self.width),
         ])
     }
 

@@ -135,8 +135,10 @@ public enum ProgramStatus {
         case working
         /// Blocked: what it waits for, and its own words for it, if any.
         case asking(Kind?, String?)
-        /// At rest, finished, or stopped on an error: its turn is over.
+        /// At rest or finished: its turn is over.
         case stopped
+        /// Its turn ended on an error: its own words for it, if any.
+        case failed(String?)
     }
 
     /// One terminal's records, by id (the root's is ""), as its program's reports leave them. At most `limit`: the one
@@ -175,15 +177,17 @@ public enum ProgramStatus {
             if order.count > Self.limit { records[order.removeFirst()] = nil }
         }
 
-        /// Blocked anywhere waits for the user (the root's first); else working anywhere works; else any record says
-        /// it stopped. Nil with no records.
+        /// Blocked anywhere waits for the user (the root's first); else working anywhere works; else the program stopped,
+        /// on an error when its root says so (with no root, its latest record: a helper's error alone is the program's to
+        /// handle). Nil with no records.
         public var activity: Activity? {
             let all = order.reversed().compactMap { records[$0] } // most recent first
             if let blocked = records[""].flatMap({ $0.state == .blocked ? $0 : nil }) ?? all.first(where: { $0.state == .blocked }) {
                 return .asking(blocked.kind, blocked.message)
             }
             if all.contains(where: { $0.state == .working }) { return .working }
-            return all.isEmpty ? nil : .stopped
+            guard let last = records[""] ?? all.first else { return nil }
+            return last.state == .error ? .failed(last.message) : .stopped
         }
     }
 }

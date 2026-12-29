@@ -24,7 +24,7 @@ enum MCPWaitMatch {
             info["id"] = tab.id.uuidString.lowercased()
             info["matched"] = found
             info["timed_out"] = !found && !tab.exited
-            info["state"] = tab.status.state.rawValue
+            info.merge(MCPControl.stateFields(tab)) { $1 }
             return reply(MCPControl.ok(info))
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { look(tab, pattern: pattern, regex: regex, until: deadline, reply: reply) }
