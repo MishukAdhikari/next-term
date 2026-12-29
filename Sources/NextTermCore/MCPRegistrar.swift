@@ -24,7 +24,8 @@ public enum MCPRegistrar {
         case skipped(String)
     }
 
-    public enum Format: Sendable, Equatable { case json(strict: Bool), toml }
+    /// `toml`: Codex's `[mcp_servers.NAME]` tables. `tomlBlocks`: Vibe's `[[mcp_servers]]`. `yaml`: goose's `extensions`.
+    public enum Format: Sendable, Equatable { case json(strict: Bool), toml, tomlBlocks, yaml }
 
     /// One agent's user-level MCP configuration.
     public struct Target: Sendable {
@@ -47,6 +48,9 @@ public enum MCPRegistrar {
         /// XDG_CONFIG_HOME moves its folder): `register` and `unregister` take ours out of them.
         public var formerFiles: [String] = []
         public let format: Format
+        /// False for an agent whose file holds all its settings and is made by its own first run: a missing one is left
+        /// for it to make, and Next Term's entry goes in at a later launch.
+        public var createsFile = true
         /// JSON: the top-level key holding the servers (`mcpServers`, `mcp`, `amp.mcpServers`).
         public let container: String
         /// Top-level members a new file starts with (Qwen's `$version`, OpenCode's `$schema`), as JSON.
@@ -83,7 +87,17 @@ public enum MCPRegistrar {
         let unmoved = OpencodePaths.configFolder(home: home, environment: [:])
         let isMoved = (opencodeFolder as NSString).standardizingPath != (unmoved as NSString).standardizingPath
         let opencodeFormer = isMoved ? opencodeFiles(unmoved) : []
+        // Crush and goose take XDG_CONFIG_HOME too.
+        func config(_ relative: String) -> String {
+            ((opencodeFolder as NSString).deletingLastPathComponent as NSString).appendingPathComponent(relative)
+        }
         let amp = existing([path(".config/amp/settings.json"), path(".config/amp/settings.jsonc")])
+        // Devin CLI keeps its servers in mcp_config.json since v3000.3, and at startup moves those an older version left in
+        // config.json there. Until it has, ours goes beside them: a new file made first might stop the move.
+        let devinServers = path(".config/devin/mcp_config.json")
+        let devinSettings = path(".config/devin/config.json")
+        let devinHasMoved = FileManager.default.fileExists(atPath: devinServers) || !hasMember("mcpServers", in: devinSettings)
+        let devin = devinHasMoved ? devinServers : devinSettings
         return [
             Target(id: "codex", name: "Codex", programs: ["codex"], markers: [path(".codex")], apps: ["com.openai.codex"],
                    file: path(".codex/config.toml"), format: .toml, container: "mcp_servers", preamble: [:], entry: standard),
@@ -114,6 +128,25 @@ public enum MCPRegistrar {
             Target(id: "commandcode", name: "Command Code", programs: ["commandcode", "command-code"], file: path(".commandcode/mcp.json"),
                    format: .json(strict: true), container: "mcpServers", preamble: [:],
                    entry: { ["transport": "stdio", "command": $0, "args": ["mcp"], "enabled": true] }),
+            // The eight below: each agent's own docs or source, read 2026-12-30. The Kiro app reads Kiro CLI's file too.
+            Target(id: "kiro", name: "Kiro CLI", programs: ["kiro-cli"], file: path(".kiro/settings/mcp.json"),
+                   format: .json(strict: true), container: "mcpServers", preamble: [:], entry: standard),
+            Target(id: "crush", name: "Crush", programs: ["crush"], file: config("crush/crush.json"),
+                   format: .json(strict: true), container: "mcp", preamble: ["$schema": #""https://charm.land/crush.json""#],
+                   entry: { ["type": "stdio", "command": $0, "args": ["mcp"]] }),
+            Target(id: "droid", name: "Factory Droid", programs: ["droid"], file: path(".factory/mcp.json"),
+                   format: .json(strict: true), container: "mcpServers", preamble: [:],
+                   entry: { ["type": "stdio", "command": $0, "args": ["mcp"], "disabled": false] }),
+            Target(id: "auggie", name: "Auggie", programs: ["auggie"], file: path(".augment/settings.json"),
+                   format: .json(strict: false), container: "mcpServers", preamble: [:], entry: standard),
+            Target(id: "cline", name: "Cline", programs: ["cline"], file: path(".cline/data/settings/cline_mcp_settings.json"),
+                   format: .json(strict: true), container: "mcpServers", preamble: [:], entry: standard),
+            Target(id: "devin", name: "Devin CLI", programs: ["devin"], file: devin,
+                   format: .json(strict: false), container: "mcpServers", preamble: [:], entry: standard),
+            Target(id: "vibe", name: "Mistral Vibe", programs: ["vibe"], file: path(".vibe/config.toml"), format: .tomlBlocks,
+                   createsFile: false, container: "mcp_servers", preamble: [:], entry: standard),
+            Target(id: "goose", name: "Goose", programs: ["goose"], file: config("goose/config.yaml"), format: .yaml,
+                   createsFile: false, container: "extensions", preamble: [:], entry: standard),
             // The Claude app reads this file only when it starts, for its chats and the local sessions in its Code
             // tab (where this entry wins over Claude Code's). It keeps its preferences here too, saving the whole
             // file from the copy it read, so Next Term edits it only while Claude is closed (`whileClaudeAppIsOpen`).
@@ -125,6 +158,12 @@ public enum MCPRegistrar {
                    readOnceBy: claudeAppBundle, file: path(claudeAppFolder + "-3p/claude_desktop_config.json"),
                    format: .json(strict: true), container: "mcpServers", preamble: [:], entry: standard),
         ]
+    }
+
+    /// A JSON file with this member at its top.
+    private static func hasMember(_ key: String, in path: String) -> Bool {
+        guard let text = read(path)?.text, case .object(let root)? = JSONC(text)?.root else { return false }
+        return root.member(key) != nil
     }
 
     /// The command of an entry: `command` as a string, or the first word of a `command` array (OpenCode).
@@ -200,7 +239,7 @@ public enum MCPRegistrar {
     /// Registering `command`, or unregistering (nil).
     static func plan(_ target: Target, command: String?, programInstalled: Bool) -> Plan {
         let exists = FileManager.default.fileExists(atPath: target.file)
-        guard exists || (command != nil && programInstalled) else { return Plan(.notInstalled) }
+        guard exists || (command != nil && programInstalled && target.createsFile) else { return Plan(.notInstalled) }
         // A link to a file that is not there (on a volume not mounted): a write would put a file in its place.
         if !exists, (try? FileManager.default.destinationOfSymbolicLink(atPath: target.file)) != nil {
             return Plan(.skipped("a link to a file that is not there"))
@@ -219,6 +258,10 @@ public enum MCPRegistrar {
         switch (target.format, command) {
         case (.toml, let command?): return registerTOML(text ?? "", command: command)
         case (.toml, nil): return unregisterTOML(text ?? "")
+        case (.tomlBlocks, let command?): return registerTOMLBlock(text ?? "", command: command)
+        case (.tomlBlocks, nil): return unregisterTOMLBlock(text ?? "")
+        case (.yaml, let command?): return registerYAML(text ?? "", command: command)
+        case (.yaml, nil): return unregisterYAML(text ?? "")
         case (.json(let strict), let command?): return registerJSON(target, text, command: command, strict: strict)
         case (.json(let strict), nil): return unregisterJSON(target, text ?? "", strict: strict)
         }

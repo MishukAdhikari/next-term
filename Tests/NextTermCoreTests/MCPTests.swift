@@ -496,7 +496,8 @@ import Testing
     @Test func everyJSONAgentGetsItsOwnShape() throws {
         let home = try home()
         defer { try? FileManager.default.removeItem(atPath: home) }
-        for target in MCPRegistrar.targets(home: home) where target.format != .toml {
+        for target in MCPRegistrar.targets(home: home) {
+            guard case .json = target.format else { continue }
             #expect(MCPRegistrar.register(target, command: command, programInstalled: true) == .registered, "\(target.id)")
             let file = try #require(json(target.file), "\(target.id)")
             let entry = (file[target.container] as? [String: Any])?["next-term"] as? [String: Any]
