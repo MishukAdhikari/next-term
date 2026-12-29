@@ -467,14 +467,40 @@ enum MCPControl {
         return body(tab)
     }
 
-    /// What the tab is doing, in one word: the dot's state, or "running" for a plain command.
+    /// What the tab is doing, in one word: the dot's state, or "running" for a plain command. An agent whose last turn
+    /// failed is failed, whether or not the user has seen it, until it works again.
     private static func state(_ tab: TerminalTab) -> String {
         if tab.exited { return "exited" }
         if tab.disconnected { return "disconnected" }
         if tab.remote != nil && !tab.remoteConnected { return "connecting" }
         let state = tab.status.state
         if state == .idle && tab.status.running && tab.status.kind != .agent { return "running" }
+        if state == .idle && tab.status.turnFailed { return TabState.failed.rawValue }
         return state.rawValue
+    }
+
+    /// The tab's state and what it is about, as every tool that tells it says it (list_tabs, read_tab, wait_for_tab with
+    /// match or without): `state`, a question's fields, and a failed turn's `error`.
+    static func stateFields(_ tab: TerminalTab) -> [String: Any] {
+        let state = state(tab)
+        var info: [String: Any] = ["state": state]
+        info.merge(questionInfo(tab)) { $1 }
+        if state == TabState.attention.rawValue, let kind = attentionKind(tab) { info["attention_kind"] = kind }
+        if state == TabState.failed.rawValue, let words = tab.status.turnFailure, !words.isEmpty { info["error"] = field(words) }
+        return info
+    }
+
+    /// Why a tab needs the user: permission, question or sign_in as its program says, bell when it only rang; nil for a
+    /// question read off its screen, which tells neither.
+    private static func attentionKind(_ tab: TerminalTab) -> String? {
+        if tab.loginPrompt { return "sign_in" }
+        guard tab.status.question != nil else { return "bell" }
+        switch tab.reportedKind {
+        case .permission: return "permission"
+        case .question: return "question"
+        case .auth: return "sign_in"
+        case nil: return nil
+        }
     }
 
     static func describe(_ tab: TerminalTab, in controller: TerminalWindowController, caller: TerminalTab?,
@@ -483,7 +509,6 @@ enum MCPControl {
             "id": tab.id.uuidString.lowercased(),
             "title": field(tab.title),
             "directory": tab.directory,
-            "state": state(tab),
             "front": controller.activeTab === tab,
         ]
         // Panes split together in one tab of the tab bar share its number.
@@ -497,7 +522,7 @@ enum MCPControl {
             info["agent"] = tab.status.kind == .agent
             info["command"] = String(field(tab.status.command).prefix(300))
         }
-        info.merge(questionInfo(tab)) { $1 }
+        info.merge(stateFields(tab)) { $1 }
         info.merge(restoredFields(tab)) { $1 } // what a restart did to it (U13)
         // An agent session (plan 030): its agent, CLI version and model (plan 035); read_tab gives its last message.
         info.merge(MainActor.assumeIsolated { AgentSessionSocket.listFields(tab) }) { $1 }
@@ -592,8 +617,8 @@ enum MCPControl {
     /// say what the shell has.
     private static func readTab(_ tab: TerminalTab, lines: Int, reply: @escaping Reply) {
         whenLineReported(tab, until: TerminalTab.now + 0.2) {
-            var info: [String: Any] = ["id": tab.id.uuidString.lowercased(), "state": state(tab)]
-            info.merge(questionInfo(tab)) { $1 }
+            var info: [String: Any] = ["id": tab.id.uuidString.lowercased()]
+            info.merge(stateFields(tab)) { $1 }
             info.merge(restoredFields(tab)) { $1 }
             info.merge(MainActor.assumeIsolated { AgentSessionSocket.fields(tab) }) { $1 } // an agent session's own (plan 030)
             info.merge(screenFields(tab, lines: min(2000, max(1, lines)))) { $1 }
@@ -617,8 +642,8 @@ enum MCPControl {
         let starting = !saw && isStarting(tab)
         if tab.exited || (!busy && !starting) || now >= deadline || controller(of: tab) == nil {
             return whenLineReported(tab, until: TerminalTab.now + 0.2) {
-                var info: [String: Any] = ["id": tab.id.uuidString.lowercased(), "state": state(tab), "timed_out": busy || starting]
-                info.merge(questionInfo(tab)) { $1 }
+                var info: [String: Any] = ["id": tab.id.uuidString.lowercased(), "timed_out": busy || starting]
+                info.merge(stateFields(tab)) { $1 }
                 info.merge(restoredFields(tab)) { $1 }
                 info.merge(MainActor.assumeIsolated { AgentSessionSocket.fields(tab) }) { $1 } // stop_reason, last_message
                 info.merge(screenFields(tab, lines: 40)) { $1 }
@@ -978,6 +1003,7 @@ enum MCPControl {
     static func questionInfo(_ tab: TerminalTab) -> [String: Any] {
         guard let question = tab.status.question, let id = questionID(tab) else { return [:] }
         var info: [String: Any] = ["question": field(question), "question_id": id]
+        if tab.status.askedAt > 0 { info["waiting_seconds"] = max(0, Int(TerminalTab.now - tab.status.askedAt)) }
         if let menu = fieldMenu(tab, question: question) { info["choices"] = menu.choices.map(field) }
         return info
     }

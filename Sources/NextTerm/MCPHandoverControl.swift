@@ -212,10 +212,10 @@ enum MCPHandoverControl {
         !tab.exited && tab.remote == nil && tab.status.running && tab.status.kind == .agent && MCPControl.canType(tab)
     }
 
-    /// Idle or done, never working, asking or starting.
+    /// Idle, done or stopped on an error, never working, asking or starting.
     static func isReady(_ tab: TerminalTab) -> Bool {
         guard agentRuns(in: tab), !MCPControl.isStarting(tab) else { return false }
-        return tab.status.state == .idle || tab.status.state == .done
+        return [.idle, .done, .failed].contains(tab.status.state)
     }
 
     /// How long the target must stay ready before anything is typed: a freshly resumed agent can look idle for a moment

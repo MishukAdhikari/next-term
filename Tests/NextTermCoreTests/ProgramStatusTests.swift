@@ -109,4 +109,19 @@ import Testing
         #expect(ProgramStatus.words(for: .auth) == "Sign-in needed")
         #expect(ProgramStatus.words(for: nil) == "Waiting for you")
     }
+
+    @Test func anErrorIsAFailedTurnUnlessOnlyAHelperHadOne() {
+        var records = ProgramStatus.Records()
+        records.apply(ProgramStatus.Report(state: .error, message: "Out of credits"))
+        #expect(records.activity == .failed("Out of credits"))
+        records.apply(ProgramStatus.Report(state: .error, id: "a"))
+        records.apply(ProgramStatus.Report(state: .done))
+        #expect(records.activity == .stopped)
+        records.apply(ProgramStatus.Report(state: .working))
+        #expect(records.activity == .working)
+        var helpers = ProgramStatus.Records()
+        helpers.apply(ProgramStatus.Report(state: .done, id: "a"))
+        helpers.apply(ProgramStatus.Report(state: .error, id: "b"))
+        #expect(helpers.activity == .failed(nil))
+    }
 }

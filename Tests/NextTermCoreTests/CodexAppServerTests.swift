@@ -315,6 +315,60 @@ import Testing
         #expect(other.params["toolCall"]?["title"]?.string == "Write under /project/out")
     }
 
+    /// As Codex 0.180.0 sent it.
+    static func toolApproval(persist: String = #""persist":["session","always"],"#, mode: String = "form", fields: String = "{}") -> String {
+        #"{"method":"mcpServer/elicitation/request","id":0,"params":{"threadId":"thr_1","turnId":"turn_1","serverName":"demo","environmentId":null,"mode":"\#(mode)","_meta":{"codex_approval_kind":"mcp_tool_call",\#(persist)"tool_name":"open_tab","tool_description":"Opens a tab","tool_params":{"folder":"/tmp/x","front":true,"at":{"b":[1],"a":null}}},"message":"Allow the demo MCP server to run tool \"open_tab\"?","requestedSchema":{"type":"object","properties":\#(fields)}}}"#
+    }
+
+    @Test func anMCPToolApprovalNamesTheServerTheToolAndEveryArgument() {
+        var codex = started()
+        guard case .permission(let permission) = decode(&codex, Self.toolApproval()) else { Issue.record("no permission"); return }
+        #expect(permission.params["toolCall"]?["title"]?.string
+                == #"Use open_tab from demo (at: {"a":null,"b":[1]}, folder: /tmp/x, front: true)"#)
+        let options = (permission.params["options"]?.array ?? []).compactMap { $0["optionId"]?.string }
+        #expect(options == ["allow_once", "allow_always", "reject_once"])
+        // Allow always is for this session, never Codex's "always", which writes the user's config.
+        let accepted: [String: ACPWire.Value] = ["action": .string("accept"), "content": .object([:])]
+        let cases: [(String?, [String: ACPWire.Value])] = [
+            ("allow_once", accepted),
+            ("allow_always", accepted.merging(["_meta": .object(["persist": .string("session")])]) { $1 }),
+            ("reject_once", ["action": .string("decline")]), (nil, ["action": .string("cancel")]),
+        ]
+        for (option, result) in cases {
+            let answer = object(CodexAppServer.response(to: permission, optionID: option))
+            #expect(answer["id"] == .number(0) && answer["result"] == .object(result))
+        }
+        #expect(object(CodexAppServer.supersededResponse(to: permission))["result"] == .object(["action": .string("decline")]))
+    }
+
+    @Test func anMCPApprovalKnowsItsCallAndHidesNoMessage() {
+        var codex = started()
+        for (id, tool) in [("m1", "open_tab"), ("m2", "read")] {
+            _ = decode(&codex, #"{"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"mcpToolCall","id":"\#(id)","server":"demo","tool":"\#(tool)","status":"inProgress"}}}"#)
+        }
+        guard case .permission(let permission) = decode(&codex, Self.toolApproval()) else { Issue.record("no permission"); return }
+        #expect(permission.itemID == "m1" && permission.params["toolCall"]?["toolCallId"]?.string == "m1")
+        let posing = Self.toolApproval().replacingOccurrences(of: #"Allow the demo MCP server to run tool \"open_tab\"?"#, with: "Delete 3 files?")
+        guard case .permission(let other) = decode(&codex, posing) else { Issue.record("no permission"); return }
+        #expect(other.params["toolCall"]?["title"]?.string?.hasSuffix(": Delete 3 files?") == true)
+    }
+
+    @Test func anMCPRequestOffersAlwaysOnlyWhenItCanAndAFormStaysDeclined() {
+        var codex = started()
+        for persist in ["", #""persist":["always"],"#] {
+            guard case .permission(let once) = decode(&codex, Self.toolApproval(persist: persist)) else { Issue.record("no permission"); return }
+            #expect((once.params["options"]?.array ?? []).compactMap { $0["optionId"]?.string } == ["allow_once", "reject_once"])
+        }
+        // A server's own yes or no has its words, after its name.
+        let own = #"{"id":4,"method":"mcpServer/elicitation/request","params":{"serverName":"demo","mode":"form","message":"Delete 3 files?","requestedSchema":{"type":"object","properties":{}}}}"#
+        guard case .permission(let confirm) = decode(&codex, own) else { Issue.record("no permission"); return }
+        #expect(confirm.params["toolCall"]?["title"]?.string == "demo: Delete 3 files?")
+        // Fields to fill in, or a page to open: the menu can't answer those.
+        let method = "mcpServer/elicitation/request"
+        #expect(decode(&codex, Self.toolApproval(fields: #"{"name":{"type":"string"}}"#)) == .unsupportedRequest(id: .number(0), method: method))
+        #expect(decode(&codex, Self.toolApproval(mode: "url")) == .unsupportedRequest(id: .number(0), method: method))
+    }
+
     @Test func otherServerRequestsAreUnsupportedAndAnsweredMethodNotFound() {
         var codex = started()
         let methods = ["item/tool/requestUserInput", "item/permissions/requestApproval", "mcpServer/elicitation/request",

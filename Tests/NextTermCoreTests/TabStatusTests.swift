@@ -1075,3 +1075,90 @@ import Testing
         #expect(RecentProjects.abbreviate("/Users/meow", home: "/Users/me") == "/Users/meow")
     }
 }
+
+/// An agent's turn that ends on an error, as its reports say (OSC 7501's error).
+@Suite struct FailedTurnTests {
+    func working(visible: Bool = false) -> TabStatus {
+        var s = TabStatus()
+        s.setVisible(visible)
+        s.commandStarted("codex", at: 0)
+        s.observe(agentScreen: .working, at: 1)
+        return s
+    }
+
+    @Test func itIsRedWithItsNoticeUntilTheNextTurn() {
+        var s = working()
+        s.observe(agentScreen: .failed("Out of credits"), at: 10)
+        #expect(s.state == .failed && s.turnFailed && s.turnFailure == "Out of credits")
+        #expect(s.takeNotice() == nil) // settling
+        s.observe(agentScreen: .failed("Out of credits"), at: 11.5)
+        let notice = s.takeNotice()
+        #expect(notice?.state == .failed && notice?.stillRunning == true)
+        s.observe(agentScreen: .failed("Out of credits"), at: 13)
+        #expect(s.takeNotice() == nil)
+        // The agent at rest afterwards changes nothing; its next turn does.
+        s.observe(agentScreen: .ready, at: 14)
+        #expect(s.state == .failed && s.turnFailed)
+        s.observe(agentScreen: .working, at: 15)
+        #expect(s.state == .working && !s.turnFailed && s.turnFailure == nil)
+        s.observe(agentScreen: .ready, at: 30)
+        #expect(s.state == .done)
+    }
+
+    @Test func aTabInViewHasNoMarkButTheTurnStillFailed() {
+        var s = working(visible: true)
+        s.observe(agentScreen: .failed(nil), at: 10)
+        s.tick(at: 12)
+        #expect(s.state == .idle && s.turnFailed && s.takeNotice() == nil)
+        s.commandFinished(exitCode: 0, at: 13)
+        #expect(!s.turnFailed)
+    }
+
+    @Test func aStopThenItsErrorIsOneFailure() {
+        var s = working()
+        s.observe(agentScreen: .ready, at: 10)
+        s.observe(agentScreen: .failed("No network"), at: 10.2)
+        s.tick(at: 12)
+        #expect(s.state == .failed && s.takeNotice()?.state == .failed && s.takeNotice() == nil)
+    }
+
+    @Test func aFailureAfterAQuestionALateStopOrABellIsStillAFailure() {
+        var asked = working()
+        asked.observe(agentScreen: .asking("Allow it?"), at: 5)
+        _ = asked.takeNotice()
+        asked.observe(agentScreen: .failed("Lost the network"), at: 9)
+        asked.tick(at: 11)
+        #expect(asked.state == .failed && asked.turnFailed && asked.takeNotice()?.state == .failed)
+        var late = working()
+        late.observe(agentScreen: .ready, at: 10)
+        late.tick(at: 12)
+        #expect(late.takeNotice()?.state == .done)
+        late.observe(agentScreen: .failed(nil), at: 14)
+        #expect(late.state == .failed && late.turnFailed)
+        var rang = TabStatus()
+        rang.commandStarted("codex", at: 0)
+        rang.bell(at: 0.5)
+        #expect(rang.state == .attention)
+        rang.observe(agentScreen: .working, at: 1)
+        rang.observe(agentScreen: .failed(nil), at: 9)
+        #expect(rang.state == .failed)
+    }
+
+    @Test func anErrorBeforeAnyTurnMarksNothing() {
+        var s = TabStatus()
+        s.commandStarted("codex", at: 0)
+        s.observe(agentScreen: .failed("x"), at: 1)
+        #expect(s.state == .idle && !s.turnFailed)
+    }
+
+    @Test func aSessionKeepsWhyItsTurnFailedUntilTheNextPrompt() {
+        var session = ACPSession()
+        session.prompted("go")
+        session.turnFailed("Out\nof credits")
+        #expect(session.lastFailure == "Out of credits" && !session.working)
+        session.prompted("again")
+        #expect(session.lastFailure == nil)
+        session.turnEnded("end_turn")
+        #expect(session.lastFailure == nil && session.lastStop == .endTurn)
+    }
+}
