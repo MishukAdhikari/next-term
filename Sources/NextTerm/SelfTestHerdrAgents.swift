@@ -136,6 +136,11 @@ extension SelfTest {
         return ((try? JSONSerialization.jsonObject(with: Data(result.text.utf8))) as? [String: Any], result.text, result.isError)
     }
 
+    /// An item's words without its agent's mark, which macOS 27 counts as a character of its title and earlier ones don't.
+    static func words(_ item: NSMenuItem) -> String {
+        item.title.hasPrefix("\u{FFFC} ") ? String(item.title.dropFirst(2)) : item.title
+    }
+
     /// Go to Agent's items, its alternates, headings and the rows under an item (Answer, Acknowledge) left out.
     static func agentItems(_ menu: NSMenu) -> [NSMenuItem] {
         menu.items.filter { $0.representedObject != nil && !$0.isAlternate && $0.submenu == nil && $0.indentationLevel == 1 }
@@ -221,7 +226,7 @@ extension SelfTest {
         // One queue: herdr's two agents, and every agent tab of the self-test's own still running (the IDE links' stand-in
         // Claude in the launch run), each an item of its own.
         let menu = HerdrAgentMenu.menu()
-        let titles = agentItems(menu).map(\.title)
+        let titles = agentItems(menu).map(words)
         let queued = HerdrAgentMenu.queue().items
         let herdrNames = queued.compactMap { item -> String? in
             if case .herdr(tab: tab.id.uuidString, pane: _) = item.target { return item.name }
@@ -232,7 +237,7 @@ extension SelfTest {
               && titles.count == queued.count && digits == (0..<digits.count).map { String($0 + 1) },
               "herdr agents: Go to Agent… lists the agents, the one needing you first, with digits",
               titles.joined(separator: "; ") + " (herdr's: \(herdrNames))")
-        check(menu.items.contains { $0.isAlternate && $0.title.hasPrefix("Peek at codex") }, "herdr agents: ⌥ turns each item into Peek")
+        check(menu.items.contains { $0.isAlternate && words($0).hasPrefix("Peek at codex") }, "herdr agents: ⌥ turns each item into Peek")
         let waited = HerdrAgentMenu.queue().needsYou.first
         check(waited?.menuTitle(now: (waited?.needsSince ?? 0) + 70).hasSuffix("waiting 1 min") == true,
               "herdr agents: an item says how long its agent has waited", waited?.menuTitle(now: (waited?.needsSince ?? 0) + 70) ?? "none")

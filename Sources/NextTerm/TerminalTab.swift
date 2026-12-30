@@ -2353,6 +2353,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             programTitle = nil
             runningEcho = nil
             status.commandFinished(exitCode: code, at: Self.now)
+            endColourReports()
             sessionsMayHaveEnded()
             gitCommandEnded(code)
         case .directory(let dir):
@@ -2363,6 +2364,17 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
             return commandRunOutputEnded()
         }
         delegate?.tabDidChange(self)
+    }
+
+    /// A program that ended without ending its light and dark reports (mode 2031; it crashed, say) leaves them on, and the
+    /// next change of look would type one at the prompt. fish asks for them itself and reads them, so its stay. Not while
+    /// the mark that brought us here is still being read.
+    private func endColourReports() {
+        guard shellName != "fish", view.getTerminal().colorSchemeUpdatesEnabled else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.status.running else { return }
+            self.view.feed(text: "\u{1b}[?2031l")
+        }
     }
 
     private func attention(_ notice: ProgramNotice? = nil) {
@@ -2495,7 +2507,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         // focus reports, application cursor keys): back to plain. Leaving the alternate screen also
         // restores a saved cursor, so only when it is on (the note would land higher up otherwise).
         if view.getTerminal().isCurrentBufferAlternate { view.feed(text: "\u{1b}[?1049l") }
-        view.feed(text: "\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l\u{1b}[?1004l\u{1b}[?2004l\u{1b}[?1l\u{1b}>\u{1b}[=0;1u\u{1b}[?25h\u{1b}[0m")
+        view.feed(text: "\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l\u{1b}[?1004l\u{1b}[?2004l\u{1b}[?2031l\u{1b}[?1l\u{1b}>\u{1b}[=0;1u\u{1b}[?25h\u{1b}[0m")
         let name = remote.host.name
         let note: String
         if let refusal {
@@ -2822,7 +2834,7 @@ final class TerminalTab: NSObject, LocalProcessTerminalViewDelegate {
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
         env["TERM_PROGRAM"] = "NextTerm"
-        env["COLORFGBG"] = Theme.isLight ? "0;15" : "15;0" // light or dark, for programs that pick colours by it (plan 049)
+        env["COLORFGBG"] = Theme.terminalIsLight ? "0;15" : "15;0" // light or dark, for programs that pick colours by it (plan 049)
         env["TERM_PROGRAM_VERSION"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         // OpenTUI programs (OpenCode) send their notifications as OSC 777, which a tab reads, unless the user chose.
         ProgramNotice.prepare(&env)

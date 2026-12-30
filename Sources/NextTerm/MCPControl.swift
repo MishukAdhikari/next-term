@@ -838,7 +838,7 @@ enum MCPControl {
         }
         guard let command = sessionLine ?? arguments["command"] as? String, !command.trimmingCharacters(in: .whitespaces).isEmpty else { return answer() }
         guard sessionLine != nil || !command.contains("\n") else { return reply(fail("The command must be one line.")) }
-        let line = sessionLine ?? MCPServer.commandLine(command, prompt: arguments["prompt"] as? String)
+        let line = sessionLine ?? AgentLook.line(MCPServer.commandLine(command, prompt: arguments["prompt"] as? String))
         // Type it once the shell is at its first prompt (its integration reports in), or after 3 s.
         whenReady(tab, until: TerminalTab.now + 3) {
             if sessionLine == nil { MainActor.assumeIsolated { CommandPaneAutoClose.watchNewTab(tab, command: command) } } // closes after exit 0

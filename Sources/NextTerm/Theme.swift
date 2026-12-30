@@ -336,16 +336,30 @@ enum Theme {
 
     /// The terminal's colours: the user's own (Settings › Terminal › Colours) over Next Term's for the view's look.
     /// ThemeWatch applies them again when the look changes.
+    ///
+    /// A program that asked to hear of it (mode 2031: Codex, fish) is then told whether the terminal is light or dark, and
+    /// asks for the new colours. Only when they changed: one change of look comes here more than once.
     static func applyColours(to view: TerminalView) {
         let colours = terminalColours(Preferences.terminalPalette, base: terminalDefaults(for: MainActor.assumeIsolated { appearance(of: view) }))
-        view.nativeForegroundColor = NSColor(hex: colours.foreground)
-        view.nativeBackgroundColor = NSColor(hex: colours.background)
+        let foreground = NSColor(hex: colours.foreground), background = NSColor(hex: colours.background)
+        let changed: Bool = view.nativeForegroundColor != foreground || view.nativeBackgroundColor != background
+        defer {
+            let scheme: TerminalColorScheme = ThemePalette.isLight(background: colours.background) ? .light : .dark
+            view.getTerminal().updateColorScheme(scheme, notify: changed)
+        }
+        view.nativeForegroundColor = foreground
+        view.nativeBackgroundColor = background
         view.caretColor = NSColor(hex: colours.cursor)
         view.selectedTextBackgroundColor = NSColor(hex: colours.selection)
         view.minimumContrastRatio = ThemePalette.terminalMinimumContrast(background: colours.background)
         view.installColors(colours.ansi.map { rgb in
             SwiftTerm.Color(red8: UInt16((rgb >> 16) & 0xFF), green8: UInt16((rgb >> 8) & 0xFF), blue8: UInt16(rgb & 0xFF))
         })
+    }
+
+    /// Whether a new terminal's background is light: the user's own colours', else the look's.
+    static var terminalIsLight: Bool {
+        ThemePalette.isLight(background: terminalColours(Preferences.terminalPalette, base: terminalDefaults(palette())).background)
     }
 
     struct TerminalColours: Equatable {

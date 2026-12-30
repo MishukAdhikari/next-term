@@ -9,11 +9,12 @@ let package = Package(
     ],
     dependencies: [
         // SwiftTerm's 1.x line: a newer SwiftTerm changes the terminal view's API (1.99 removes getTerminal()), so it comes
-        // in on purpose. Pinned to the fork's tag: upstream v1.x plus one commit, the backport of minimumContrastRatio
-        // (upstream #747), proposed for v1.x as migueldeicaza/SwiftTerm#921. Once a 1.x release has it, go back to
+        // in on purpose. Pinned to the fork's tag: upstream v1.x plus two commits, backports of upstream's own
+        // minimumContrastRatio (#747; proposed for v1.x as migueldeicaza/SwiftTerm#921) and color-scheme reports (mode
+        // 2031). Once a 1.x release has both, go back to
         // .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", .upToNextMinor(from: <that release>)); the
-        // contrast self-test fails if the feature is lost on the way.
-        .package(url: "https://github.com/MishukAdhikari/SwiftTerm.git", exact: "1.21.1-contrast.1"),
+        // contrast self-test fails if the first is lost on the way, and the build without the second.
+        .package(url: "https://github.com/MishukAdhikari/SwiftTerm.git", exact: "1.21.1-nextterm.2"),
         // TextMate grammars (as in VS Code), tokenized natively. Exact: 0.x and one author, so updates are
         // reviewed by hand. Only its engine ships; grammars come from Resources/Highlighting (licence-checked).
         .package(url: "https://github.com/fayazara/shiki-swift.git", exact: "0.1.2"),

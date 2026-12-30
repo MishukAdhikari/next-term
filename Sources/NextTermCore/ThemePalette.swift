@@ -169,7 +169,12 @@ public struct ThemePalette: Equatable, Sendable {
     /// cell's text is darkened just enough to reach 4.5:1, as VS Code's terminal does. On a dark background nothing
     /// changes, so the dark looks stay exactly as they are drawn.
     public static func terminalMinimumContrast(background: UInt32) -> Double {
-        contrast(background, 0x000000) > contrast(background, 0xFFFFFF) ? 4.5 : 1
+        isLight(background: background) ? 4.5 : 1
+    }
+
+    /// Whether dark text reads better than light text on `background`: what a terminal's programs are told it is.
+    public static func isLight(background: UInt32) -> Bool {
+        contrast(background, 0x000000) > contrast(background, 0xFFFFFF)
     }
 
     /// `rgb` moved towards black (on a light background) or white (on a dark one), in small steps, until it reaches
