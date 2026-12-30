@@ -23,7 +23,7 @@ enum SetupWithAgent {
         // A tab in the window in front, if there is one: a new window only on a first launch with none open.
         let front: TerminalWindowController? = TerminalWindow.front?.windowController as? TerminalWindowController
         let controller: TerminalWindowController = front ?? AppDelegate.shared.openWindow(directory: home)
-        controller.runInNewTab(directory: home, command: agent.commandLine, title: nil)
+        controller.runInNewTab(directory: home, command: AgentLook.line(agent.commandLine), title: nil)
         controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

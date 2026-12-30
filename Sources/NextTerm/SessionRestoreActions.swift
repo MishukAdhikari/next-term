@@ -191,7 +191,7 @@ final class RestoreActions {
             }
             settle(tab, .applied)
         case .run(let command):
-            let typedCommand = tab.view.typeIn(command)
+            let typedCommand = tab.view.typeIn(AgentLook.line(command))
             var line = entry.line
             line.typed(writes: tab.view.inputWrites)
             typed[tab.id] = (line: line, command: typedCommand, plan: entry.plan)

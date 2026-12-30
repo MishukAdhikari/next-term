@@ -111,9 +111,9 @@ extension TerminalWindowController {
             let fork = action == .fork
             if !fork, let open = sidebar.sessionsGroup.tabs.tab(of: session) { return AppDelegate.shared.goTo(open.tab, in: open.controller) }
             let directory = FileManager.default.fileExists(atPath: session.cwd) ? session.cwd : folder
-            runInNewTab(directory: directory, command: SessionStore.commandPrefix + session.resumeCommand(fork: fork), title: nil)
+            runInNewTab(directory: directory, command: AgentLook.line(SessionStore.commandPrefix + session.resumeCommand(fork: fork)), title: nil)
         case .continueLatest(let agent):
-            runInNewTab(directory: folder, command: SessionStore.commandPrefix + agent.continueCommand, title: nil)
+            runInNewTab(directory: folder, command: AgentLook.line(SessionStore.commandPrefix + agent.continueCommand), title: nil)
         case .showAll:
             resumeSession(nil)
         }

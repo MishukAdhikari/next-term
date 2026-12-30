@@ -290,7 +290,7 @@ enum MCPHandoverControl {
 
     /// Types the session's resume command, then delivers once its agent has started.
     private static func runResume(_ item: ClosedItem, in tab: TerminalTab, then text: String, run: Run) {
-        MCPControl.type(SessionStore.commandPrefix + item.session.resumeCommand(), into: tab, submit: true)
+        MCPControl.type(AgentLook.line(SessionStore.commandPrefix + item.session.resumeCommand()), into: tab, submit: true)
         let deadline = TerminalTab.now + resumeWithin
         func look() {
             if agentRuns(in: tab) { return deliver(text, to: tab, candidate: item.candidate, resumed: true, run: run) }

@@ -274,6 +274,7 @@ extension SessionSnapshot.Agent {
                 continue
             case .known(_, _, let option):
                 if option.kind == .form || option.kind == .oneShot { continue }
+                if AgentLaunchTheme.isOwn(reading.given[index]) { continue } // Next Term's, for that launch alone
                 options.append(SessionSnapshot.LaunchOption(reading.given[index]))
             case .unknown(_, let value):
                 let next = reading.pieces.indices.contains(index + 1) ? reading.pieces[index + 1] : nil

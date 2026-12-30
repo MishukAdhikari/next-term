@@ -1479,7 +1479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         case .newTab: destination = openWindow(directory: path, project: path, tabInto: source)
         case .newWindow: destination = openWindow(directory: path, project: path)
         }
-        let session = destination.runInNewTab(directory: path, command: line, title: nil)
+        let session = destination.runInNewTab(directory: path, command: AgentLook.line(line), title: nil)
         destination.window?.makeKeyAndOrderFront(nil)
         AgentPlaces.shared.offerOpened(tab, worktree: worktree.path)
         source.refresh() // the strip goes: its offer is answered
