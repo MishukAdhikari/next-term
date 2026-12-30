@@ -338,7 +338,9 @@ enum HerdrAgentMenu {
                 let mask = SecretMask.current
                 let digit = AgentQueue.digit(shown) ?? ""
                 shown += 1
-                let entry = NSMenuItem(title: mask.mask(item.menuTitle(now: now)), action: #selector(Target.choose(_:)), keyEquivalent: digit)
+                // Kept apart from the item: once it has its mark, macOS 27 gives the mark back as a character of `title`.
+                let words: String = mask.mask(item.menuTitle(now: now)), peekWords = "Peek at " + words
+                let entry = NSMenuItem(title: words, action: #selector(Target.choose(_:)), keyEquivalent: digit)
                 entry.keyEquivalentModifierMask = []
                 entry.target = Target.shared
                 entry.representedObject = Choice(item.target, key: item.key)
@@ -348,17 +350,17 @@ enum HerdrAgentMenu {
                 entry.image = StatusGlyph.image(for: item.needsYou && !item.urgent ? .idle : item.state)
                 // Its agent's mark before its name, as the chat's header shows it (plan 050 U31).
                 let agent = AgentIdentity.of(name: item.name)
-                entry.attributedTitle = marked(entry.title, agent: agent)
+                entry.attributedTitle = marked(words, agent: agent)
                 menu.addItem(entry)
                 // Holding ⌥: Peek at it instead, which moves nothing.
-                let peek = NSMenuItem(title: "Peek at " + entry.title, action: #selector(Target.peek(_:)), keyEquivalent: digit)
+                let peek = NSMenuItem(title: peekWords, action: #selector(Target.peek(_:)), keyEquivalent: digit)
                 peek.keyEquivalentModifierMask = [.option]
                 peek.isAlternate = true
                 peek.target = Target.shared
                 peek.representedObject = entry.representedObject
                 peek.indentationLevel = 1
                 peek.image = entry.image
-                peek.attributedTitle = marked(peek.title, agent: agent)
+                peek.attributedTitle = marked(peekWords, agent: agent)
                 menu.addItem(peek)
                 if let answers = answerItem(item) { menu.addItem(answers) }
                 for row in triageItems(item, in: section) { menu.addItem(row) }
