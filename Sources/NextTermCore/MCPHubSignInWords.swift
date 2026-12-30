@@ -113,12 +113,18 @@ public enum MCPHubSignInWords {
     /// Who "an agent" is for R15: the agent kind the caller's tab runs, lowercased (`claude`, `codex`), or for an agent
     /// outside the known kinds its name as Next Term knows it. Any program named like that agent counts as it (D5).
     public static func agentKey(program: String) -> String {
-        AgentKind(program: program)?.rawValue.lowercased() ?? AgentName.of(program: program).lowercased()
+        if keyedByProgram.contains(program) { return program }
+        return AgentKind(program: program)?.rawValue.lowercased() ?? AgentName.of(program: program).lowercased()
     }
+
+    /// Agents that got a name of their own after sign-ins were first kept under their program's: the key stays, so nobody
+    /// is asked again.
+    private static let keyedByProgram: Set<String> = ["kiro-cli", "droid", "devin", "vibe"]
 
     /// An agent's name as the user knows it, from its lowercased key.
     public static func agentTitle(_ key: String) -> String {
-        AgentKind.allCases.first { $0.rawValue.lowercased() == key }?.name ?? key.prefix(1).uppercased() + key.dropFirst()
+        AgentKind.allCases.first { $0.rawValue.lowercased() == key }?.name
+            ?? (keyedByProgram.contains(key) ? AgentName.of(program: key) : key.prefix(1).uppercased() + key.dropFirst())
     }
 
     /// Revoking at the server isn't possible (GitHub has no revocation endpoint): the user ends it there.

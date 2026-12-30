@@ -83,7 +83,8 @@ website and documentation: **[nxtrm.mishuk.me](https://nxtrm.mishuk.me)**
   never shared; Settings turns it off.
 - **Orchestrate agents across projects (MCP).** Next Term is an MCP server for any agent: Claude Code and
   the Claude desktop app, Codex and the ChatGPT desktop app, Gemini CLI, Qwen Code, Cursor, OpenCode,
-  Copilot CLI, Amp, Junie and Command Code. One agent can run the others. It sees every project and tab
+  Copilot CLI, Amp, Junie, Command Code, Kimi Code CLI, Kiro CLI, Crush, Factory Droid, Auggie, Cline,
+  Devin CLI, Mistral Vibe and Goose. One agent can run the others. It sees every project and tab
   with each agent's state (working, done, waiting for a decision and the question), opens projects, starts
   an agent in a new tab, gives it a prompt, waits until it stops, reads its screen, answers its questions
   (only the question it saw, never a newer one), reads the projects' files, searches them and sees their

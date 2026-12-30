@@ -112,6 +112,7 @@ public enum SecretImport {
             switch target.format {
             case .toml: format = .toml
             case .json(let strict): format = strict ? .strictJSON : .json
+            case .tomlBlocks, .yaml: continue
             }
             list.append(Source(path: target.file, client: client, format: format,
                                containers: format == .toml ? [["mcp_servers"]] : [[target.container]], readOnceBy: target.readOnceBy))
